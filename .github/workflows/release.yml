@@ -47,7 +47,7 @@ jobs:
             archive_ext: tar.gz
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -71,7 +71,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: vx just package-release
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
@@ -81,7 +81,7 @@ jobs:
     needs: build-targets
     runs-on: macos-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*-apple-darwin
           path: raw-darwin
@@ -98,7 +98,7 @@ jobs:
             raw-darwin/dcc-buddy-darwin-aarch64 \
             raw-darwin/dcc-buddy-darwin-x86_64
           chmod +x dist-universal2/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-macos-universal2
           path: dist-universal2/*
@@ -108,7 +108,7 @@ jobs:
     needs: [build-targets, macos-universal2]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -149,7 +149,7 @@ jobs:
           fi
 
       - name: Upload GitHub Release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
           draft: false
