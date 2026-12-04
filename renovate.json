@@ -1,0 +1,36 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "Prioritize internal ecosystem IPC updates",
+      "matchPackageNames": ["ipckit", "loonghao/ipckit"],
+      "groupName": "ipckit",
+      "schedule": ["at any time"]
+    },
+    {
+      "matchManagers": ["cargo"],
+      "excludePackageNames": ["ipckit"],
+      "groupName": "rust dependencies",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions",
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "groupName": "python dependencies",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ]
+}

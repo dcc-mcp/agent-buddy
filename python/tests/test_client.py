@@ -380,6 +380,50 @@ class TestBuddyClientV2(unittest.TestCase):
             for h in handles:
                 kernel32.CloseHandle(h)
 
+    def test_rootless_docker_missing_home_and_expanduser_error_never_crashes(self) -> None:
+        from unittest import mock
+
+        saved_env = {
+            k: os.environ.get(k)
+            for k in ("HOME", "USERPROFILE", "XDG_RUNTIME_DIR", "DCC_BUDDY_ENDPOINT")
+        }
+        try:
+            for k in saved_env:
+                os.environ.pop(k, None)
+            os.environ["DCC_BUDDY_ENDPOINT"] = "~/.dcc-mcp/buddy.sock"
+            with mock.patch("os.path.expanduser", side_effect=RuntimeError("no passwd entry")):
+                resolved = dcc_buddy.resolve_endpoint()
+                self.assertFalse(resolved.startswith("~"))
+                client = BuddyClient.try_connect()
+                self.assertFalse(client.is_connected)
+                self.assertFalse(client.emit_status("cloud-agent", BuddyStatus.BUSY))
+                self.assertTrue(client.yield_overlay().yielded)
+        finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_thread_spawn_failure_under_container_pids_limit_degrades_to_noop(self) -> None:
+        from unittest import mock
+
+        emit_t = _MockTransport()
+        sync_t = _MockTransport()
+        with mock.patch(
+            "threading.Thread.start",
+            side_effect=RuntimeError("can't start new thread"),
+        ):
+            client = BuddyClient(
+                endpoint="mock://pids-limit",
+                emit_transport=emit_t,
+                sync_transport=sync_t,
+            )
+        self.assertFalse(client.is_connected)
+        self.assertIsNone(client.endpoint)
+        self.assertFalse(client.emit_status("cloud-agent", BuddyStatus.BUSY))
+        self.assertTrue(client.yield_overlay().yielded)
+
 
 if __name__ == "__main__":
     unittest.main()

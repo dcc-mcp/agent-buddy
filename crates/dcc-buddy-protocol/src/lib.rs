@@ -23,6 +23,9 @@ pub const ENV_ENDPOINT: &str = "DCC_BUDDY_ENDPOINT";
 /// Environment variable that disables buddy IPC (forces headless no-op).
 pub const ENV_DISABLE: &str = "DCC_BUDDY_DISABLE";
 
+/// Environment variable that forces `dcc-buddy-daemon` to use the zero-GUI headless renderer.
+pub const ENV_HEADLESS: &str = "DCC_BUDDY_HEADLESS";
+
 /// Environment variable that overrides the read-only HTTP/WS/SSE bind address.
 pub const ENV_HTTP_ADDR: &str = "DCC_BUDDY_HTTP_ADDR";
 
@@ -74,11 +77,23 @@ pub fn resolve_endpoint() -> String {
 }
 
 /// Resolve the `~/.dcc-mcp` runtime state directory.
+///
+/// Safe in rootless Docker / CI / Cloud sandboxes where `HOME` and `USERPROFILE`
+/// may be unset or empty: falls back to `XDG_RUNTIME_DIR/dcc-mcp` and then
+/// `std::env::temp_dir()/dcc-mcp`.
 pub fn resolve_runtime_dir() -> std::path::PathBuf {
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        let base = home.trim_end_matches(['/', '\\']);
+    for var in ["HOME", "USERPROFILE"] {
+        if let Ok(home) = std::env::var(var) {
+            let base = home.trim().trim_end_matches(['/', '\\']);
+            if !base.is_empty() {
+                return std::path::PathBuf::from(base).join(".dcc-mcp");
+            }
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+        let base = xdg.trim().trim_end_matches(['/', '\\']);
         if !base.is_empty() {
-            return std::path::PathBuf::from(base).join(".dcc-mcp");
+            return std::path::PathBuf::from(base).join("dcc-mcp");
         }
     }
     std::env::temp_dir().join("dcc-mcp")
@@ -94,13 +109,59 @@ pub fn resolve_lock_path() -> std::path::PathBuf {
     resolve_runtime_dir().join("buddy-daemon.lock")
 }
 
-fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-            return format!("{}/{}", home.trim_end_matches(['/', '\\']), rest);
+/// Expand leading `~/` safely even in rootless containers without `HOME`, and
+/// ensure Unix domain socket paths stay within `sockaddr_un.sun_path` bounds.
+pub fn expand_tilde(path: &str) -> String {
+    let expanded = if let Some(rest) = path.strip_prefix("~/") {
+        let mut resolved = None;
+        for var in ["HOME", "USERPROFILE"] {
+            if let Ok(home) = std::env::var(var) {
+                let base = home.trim().trim_end_matches(['/', '\\']);
+                if !base.is_empty() {
+                    resolved = Some(format!("{base}/{rest}"));
+                    break;
+                }
+            }
+        }
+        resolved.unwrap_or_else(|| {
+            if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+                let base = xdg.trim().trim_end_matches(['/', '\\']);
+                if !base.is_empty() {
+                    return format!("{base}/{rest}");
+                }
+            }
+            let tmp = std::env::temp_dir();
+            format!(
+                "{}/{}",
+                tmp.to_string_lossy().trim_end_matches(['/', '\\']),
+                rest.trim_start_matches('.')
+            )
+        })
+    } else {
+        path.to_string()
+    };
+
+    #[cfg(not(windows))]
+    {
+        const UNIX_SUN_PATH_SAFE_MAX: usize = 103;
+        if expanded.len() > UNIX_SUN_PATH_SAFE_MAX && !expanded.starts_with(r"\\.\pipe\") {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            expanded.hash(&mut hasher);
+            let digest = hasher.finish();
+            let tmp = std::env::temp_dir();
+            let candidate = format!(
+                "{}/dcc-buddy-{digest:016x}.sock",
+                tmp.to_string_lossy().trim_end_matches('/')
+            );
+            if candidate.len() <= UNIX_SUN_PATH_SAFE_MAX {
+                return candidate;
+            }
+            return format!("/tmp/dcc-buddy-{digest:016x}.sock");
         }
     }
-    path.to_string()
+
+    expanded
 }
 
 /// Seven core companion statuses defined by RFC-0002 §3.1.
@@ -723,5 +784,14 @@ mod tests {
         let qack_dec: QuerySnapshotAck =
             serde_json::from_str(&serde_json::to_string(&qack).unwrap()).unwrap();
         assert_eq!(qack, qack_dec);
+    }
+
+    #[test]
+    fn expand_tilde_never_leaves_literal_tilde_even_without_home() {
+        let out = expand_tilde("~/.dcc-mcp/buddy.sock");
+        assert!(
+            !out.starts_with('~'),
+            "expand_tilde must never leave literal leading '~': got {out}"
+        );
     }
 }

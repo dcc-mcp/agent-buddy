@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import hashlib
 import json
 import math
 import os
 import queue
 import socket
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -329,13 +331,56 @@ class PongAck:
         )
 
 
+def _shorten_unix_socket_path(path: str) -> str:
+    """Keep POSIX AF_UNIX socket paths within sockaddr_un.sun_path limits."""
+    if sys.platform == "win32" or path.startswith("\\\\.\\pipe\\"):
+        return path
+    encoded = path.encode("utf-8", errors="surrogateescape")
+    if len(encoded) <= 103:
+        return path
+    digest = hashlib.sha256(encoded).hexdigest()[:16]
+    try:
+        tmp_base = tempfile.gettempdir().rstrip("/\\")
+    except Exception:
+        tmp_base = "/tmp"
+    candidate = "{}/dcc-buddy-{}.sock".format(tmp_base or "/tmp", digest)
+    if len(candidate.encode("utf-8", errors="surrogateescape")) <= 103:
+        return candidate
+    return "/tmp/dcc-buddy-{}.sock".format(digest)
+
+
 def resolve_endpoint() -> str:
-    """Resolve the active IPC endpoint, honoring ``DCC_BUDDY_ENDPOINT``."""
+    """Resolve the active IPC endpoint safely even in rootless Docker/CI containers."""
     raw = os.environ.get(ENV_ENDPOINT, "").strip()
     target = raw if raw else DEFAULT_ENDPOINT
     if target.startswith("~/"):
-        return os.path.expanduser(target)
-    return target
+        rest = target[2:]
+        home = ""
+        for var in ("HOME", "USERPROFILE"):
+            val = os.environ.get(var, "").strip().rstrip("/\\")
+            if val:
+                home = val
+                break
+        if not home:
+            try:
+                expanded = os.path.expanduser("~").strip().rstrip("/\\")
+                if expanded and not expanded.startswith("~"):
+                    home = expanded
+            except Exception:
+                home = ""
+        if home:
+            return _shorten_unix_socket_path("{}/{}".format(home, rest))
+        xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip().rstrip("/\\")
+        if xdg:
+            return _shorten_unix_socket_path("{}/{}".format(xdg, rest))
+        try:
+            tmp_base = tempfile.gettempdir().rstrip("/\\")
+        except Exception:
+            tmp_base = "/tmp"
+        return _shorten_unix_socket_path(
+            "{}/{}".format(tmp_base or "/tmp", rest.lstrip("."))
+        )
+    return _shorten_unix_socket_path(target)
 
 
 def _is_disabled_by_env() -> bool:
@@ -490,8 +535,20 @@ class _OsTransport(_BaseTransport):
             _kernel32.SetNamedPipeHandleState(handle, ctypes.byref(mode), None, None)
             self._handle = handle
         else:
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.connect(endpoint)
+            af_unix = getattr(socket, "AF_UNIX", None)
+            if af_unix is None:
+                raise OSError("AF_UNIX is unavailable in this environment")
+            sock = socket.socket(af_unix, socket.SOCK_STREAM)
+            try:
+                sock.settimeout(0.05)
+                sock.connect(endpoint)
+                sock.settimeout(None)
+            except BaseException:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                raise
             self._sock = sock
 
     def write_frame(self, jsonl: str) -> None:
@@ -691,6 +748,52 @@ def _target_to_dict(target: Optional[Union[TargetRef, Dict[str, Any]]]) -> Optio
     return dict(target)
 
 
+class _IpckitFrameTransport(_BaseTransport):
+    """Adapter over native ``ipckit.LocalFrameStream`` when installed."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write_frame(self, jsonl: str) -> None:
+        if self._stream is None:
+            raise OSError("ipckit stream closed")
+        self._stream.write_all_timeout(jsonl.encode("utf-8"), 100)
+
+    def read_line_timeout(self, timeout_s: float) -> Optional[str]:
+        if self._stream is None:
+            return None
+        timeout_ms = max(1, int(max(0.0, timeout_s) * 1000))
+        return self._stream.read_line_timeout(timeout_ms, MAX_FRAME_BYTES)
+
+    def close(self) -> None:
+        if self._stream is not None:
+            try:
+                close_fn = getattr(self._stream, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except Exception:
+                pass
+            self._stream = None
+
+
+def _open_best_transport(endpoint: str) -> _BaseTransport:
+    """Prefer native ``ipckit.LocalFrameStream`` when installed; else stdlib."""
+    try:
+        import ipckit as _ipckit  # type: ignore[import-not-found]
+
+        frame_cls = getattr(_ipckit, "LocalFrameStream", None)
+        if frame_cls is not None and hasattr(frame_cls, "connect"):
+            connect_ms = 2 if sys.platform == "win32" else 50
+            return _IpckitFrameTransport(frame_cls.connect(endpoint, connect_ms))
+    except ImportError:
+        pass
+    except Exception:
+        # Native ipckit is installed and rejected the connection (e.g. daemon absent):
+        # raise immediately so try_connect degrades to noop without probing twice.
+        raise OSError("ipckit LocalFrameStream connect failed")
+    return _OsTransport(endpoint)
+
+
 class BuddyClient:
     """Thin non-blocking visual companion client with automatic headless no-op."""
 
@@ -712,14 +815,30 @@ class BuddyClient:
         self._queue: Optional[queue.Queue] = None
 
         if self._connected and emit_transport is not None:
-            self._queue = queue.Queue(maxsize=self._QUEUE_CAPACITY)
+            q: queue.Queue = queue.Queue(maxsize=self._QUEUE_CAPACITY)
             worker = threading.Thread(
                 target=self._emit_worker,
-                args=(emit_transport, self._queue),
+                args=(emit_transport, q),
                 name="dcc-buddy-emit",
                 daemon=True,
             )
-            worker.start()
+            try:
+                worker.start()
+                self._queue = q
+            except Exception:
+                # Container pids.max exhaustion or restricted runtime: never raise!
+                self._connected = False
+                self._endpoint = None
+                self._sync_transport = None
+                try:
+                    emit_transport.close()
+                except Exception:
+                    pass
+                if sync_transport is not None:
+                    try:
+                        sync_transport.close()
+                    except Exception:
+                        pass
 
     @classmethod
     def noop(cls) -> "BuddyClient":
@@ -728,20 +847,20 @@ class BuddyClient:
 
     @classmethod
     def try_connect(cls, endpoint: Optional[str] = None) -> "BuddyClient":
-        """Attempt to connect to ``dcc-buddy-daemon``; fall back to no-op."""
-        if _is_disabled_by_env():
-            return cls.noop()
-        target = endpoint if endpoint is not None else resolve_endpoint()
+        """Attempt to connect to ``dcc-buddy-daemon``; fall back to no-op on any error."""
         try:
-            emit_t = _OsTransport(target)
+            if _is_disabled_by_env():
+                return cls.noop()
+            target = endpoint if endpoint is not None else resolve_endpoint()
+            emit_t = _open_best_transport(target)
             try:
-                sync_t = _OsTransport(target)
-            except OSError:
+                sync_t = _open_best_transport(target)
+            except BaseException:
                 emit_t.close()
                 raise
-        except OSError:
+            return cls(endpoint=target, emit_transport=emit_t, sync_transport=sync_t)
+        except Exception:
             return cls.noop()
-        return cls(endpoint=target, emit_transport=emit_t, sync_transport=sync_t)
 
     @property
     def is_connected(self) -> bool:

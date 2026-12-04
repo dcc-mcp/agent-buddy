@@ -12,7 +12,7 @@ use std::time::Duration;
 use dcc_buddy_client::BuddyClient;
 use dcc_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT, DEFAULT_HTTP_ADDR,
-    ENV_HTTP_ADDR, PROTOCOL_VERSION, resolve_endpoint,
+    ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, resolve_endpoint,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -65,6 +65,72 @@ pub fn default_http_addr() -> String {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_HTTP_ADDR.to_owned())
+}
+
+fn env_flag_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
+        })
+        .unwrap_or(false)
+}
+
+/// Pure, testable decision helper for whether `dcc-buddy-daemon` should bypass
+/// native GUI window/layer initialization and use [`HeadlessRenderer`].
+pub fn detect_headless_environment(
+    explicit_headless: bool,
+    env_headless: bool,
+    env_disable: bool,
+    has_unix_display: bool,
+    is_windows_session_zero: bool,
+) -> bool {
+    if explicit_headless || env_headless || env_disable || is_windows_session_zero {
+        return true;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if !has_unix_display {
+            return true;
+        }
+    }
+    let _ = has_unix_display;
+    false
+}
+
+/// Determines at runtime whether `dcc-buddy-daemon` must run in zero-GUI
+/// [`HeadlessRenderer`] mode (e.g. `--headless`, `DCC_BUDDY_HEADLESS=1`,
+/// headless Linux Docker/CI without `DISPLAY`/`WAYLAND_DISPLAY`, or Windows
+/// non-interactive Session 0 services).
+pub fn should_use_headless_renderer(explicit_headless: bool) -> bool {
+    let env_headless = env_flag_truthy(ENV_HEADLESS);
+    let env_disable = env_flag_truthy(ENV_DISABLE);
+    let has_unix_display = std::env::var("DISPLAY")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+        || std::env::var("WAYLAND_DISPLAY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+
+    #[cfg(windows)]
+    let is_windows_session_zero = {
+        unsafe extern "system" {
+            fn ProcessIdToSessionId(dwProcessId: u32, pSessionId: *mut u32) -> i32;
+        }
+        let mut session_id = u32::MAX;
+        let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session_id) != 0 };
+        ok && session_id == 0
+    };
+    #[cfg(not(windows))]
+    let is_windows_session_zero = false;
+
+    detect_headless_environment(
+        explicit_headless,
+        env_headless,
+        env_disable,
+        has_unix_display,
+        is_windows_session_zero,
+    )
 }
 
 pub fn parse_cli_args<I: IntoIterator<Item = String>>(
@@ -280,11 +346,12 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
         CliCommand::Emit(opts) => run_emit(opts),
         CliCommand::Daemon(opts) => {
             if opts.stdio {
-                let renderer: Arc<dyn OverlayRenderer> = if opts.headless {
-                    Arc::new(HeadlessRenderer::new())
-                } else {
-                    Arc::new(NativeOverlayRenderer::new(opts.skin.as_deref()))
-                };
+                let renderer: Arc<dyn OverlayRenderer> =
+                    if should_use_headless_renderer(opts.headless) {
+                        Arc::new(HeadlessRenderer::new())
+                    } else {
+                        Arc::new(NativeOverlayRenderer::new(opts.skin.as_deref()))
+                    };
                 if let Err(err) = run_stdio_loop(DaemonCore::new(renderer)) {
                     eprintln!("{bin_name}: stdio loop error: {err}");
                     return 1;
@@ -480,7 +547,13 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
         }
     };
 
-    let renderer: Arc<dyn OverlayRenderer> = if opts.headless {
+    let use_headless = should_use_headless_renderer(opts.headless);
+    if use_headless && !opts.headless {
+        tracing::info!(
+            "headless environment detected (no interactive display); using HeadlessRenderer"
+        );
+    }
+    let renderer: Arc<dyn OverlayRenderer> = if use_headless {
         Arc::new(HeadlessRenderer::new())
     } else {
         Arc::new(NativeOverlayRenderer::new(opts.skin.as_deref()))
@@ -945,5 +1018,21 @@ mod tests {
         let _ = shutdown_tx.send(true);
         let _ = ipc_task.await;
         let _ = http_task.await;
+    }
+
+    #[test]
+    fn headless_detection_covers_flags_env_and_session_zero() {
+        assert!(detect_headless_environment(true, false, false, true, false));
+        assert!(detect_headless_environment(false, true, false, true, false));
+        assert!(detect_headless_environment(false, false, true, true, false));
+        assert!(detect_headless_environment(false, false, false, true, true));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert!(detect_headless_environment(
+            false, false, false, false, false
+        ));
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(!detect_headless_environment(
+            false, false, false, false, false
+        ));
     }
 }
