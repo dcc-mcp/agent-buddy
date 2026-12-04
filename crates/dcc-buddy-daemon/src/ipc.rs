@@ -289,8 +289,29 @@ pub fn acquire_or_adopt(endpoint: &str) -> io::Result<LockAcquisition> {
         return Ok(LockAcquisition::Adopted(pong));
     }
 
-    let lock_path = lock_path_for_endpoint(endpoint);
-    match try_open_exclusive_lock(&lock_path) {
+    let mut lock_path = lock_path_for_endpoint(endpoint);
+    let open_res = match try_open_exclusive_lock(&lock_path) {
+        Ok(f) => Ok(f),
+        Err(err)
+            if err.kind() == io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(30) =>
+        {
+            // Read-only rootfs Docker container where HOME is read-only (/root)
+            // while /tmp is a writable tmpfs: fall back to temp_dir()/dcc-mcp.
+            let fallback_name = lock_path
+                .file_name()
+                .map(|n| n.to_owned())
+                .unwrap_or_else(|| "buddy-daemon.lock".into());
+            let fallback = std::env::temp_dir().join("dcc-mcp").join(fallback_name);
+            if fallback != lock_path {
+                lock_path = fallback;
+                try_open_exclusive_lock(&lock_path)
+            } else {
+                Err(err)
+            }
+        }
+        Err(err) => Err(err),
+    };
+    match open_res {
         Ok(file) => {
             #[cfg(not(windows))]
             let endpoint_to_cleanup = {

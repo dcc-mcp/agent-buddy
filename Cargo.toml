@@ -24,5 +24,7 @@ base64 = "0.22"
 png = "0.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ipckit = { git = "https://github.com/loonghao/ipckit.git", branch = "main" }
 dcc-buddy-protocol = { path = "crates/dcc-buddy-protocol" }
 dcc-buddy-client = { path = "crates/dcc-buddy-client" }
+
