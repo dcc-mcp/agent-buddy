@@ -372,13 +372,19 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         && !v.trim().is_empty()
     {
         env_layer.default_skin = Some(v.trim().to_owned());
-        sources.insert("default_skin".to_owned(), "env:DCC_CUA_SKIN_PATH".to_owned());
+        sources.insert(
+            "default_skin".to_owned(),
+            "env:DCC_CUA_SKIN_PATH".to_owned(),
+        );
     }
     if let Ok(v) = std::env::var("DCC_CUA_SKIN_JSON")
         && !v.trim().is_empty()
     {
         env_layer.default_skin = Some(v.trim().to_owned());
-        sources.insert("default_skin".to_owned(), "env:DCC_CUA_SKIN_JSON".to_owned());
+        sources.insert(
+            "default_skin".to_owned(),
+            "env:DCC_CUA_SKIN_JSON".to_owned(),
+        );
     }
     if let Ok(v) = std::env::var("DCC_CUA_CURSOR_STYLE")
         && let Some(style) = parse_cursor_style_str(&v)
@@ -414,10 +420,7 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         && let Ok(parsed) = v.trim().parse::<f32>()
     {
         env_layer.font_scale = Some(parsed);
-        sources.insert(
-            "font_scale".to_owned(),
-            "env:DCC_CUA_FONT_SCALE".to_owned(),
-        );
+        sources.insert("font_scale".to_owned(), "env:DCC_CUA_FONT_SCALE".to_owned());
     }
     if let Ok(v) = std::env::var("DCC_CUA_ADAPTIVE_RESOLUTION")
         && let Some(flag) = parse_bool_str(&v)
@@ -533,14 +536,20 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
     for dir in &merged.skin_search_paths {
         push_unique_path(&mut skin_search_paths, PathBuf::from(dir));
     }
-    push_unique_path(&mut skin_search_paths, PathBuf::from(".dcc-mcp").join("skins"));
+    push_unique_path(
+        &mut skin_search_paths,
+        PathBuf::from(".dcc-mcp").join("skins"),
+    );
     if let Some(ref h) = home_dir {
         push_unique_path(&mut skin_search_paths, h.join("skins"));
     }
     if let Some(uh) = user_home_dir() {
         push_unique_path(&mut skin_search_paths, uh.join(".dcc-mcp").join("skins"));
     }
-    push_unique_path(&mut skin_search_paths, PathBuf::from("assets").join("skins"));
+    push_unique_path(
+        &mut skin_search_paths,
+        PathBuf::from("assets").join("skins"),
+    );
 
     // Ordered Codex Desktop Pet roots: CLI -> Env -> Config -> CODEX_HOME -> DCC_CUA_HOME -> ~/.codex/pets
     let mut codex_pet_paths = Vec::new();
@@ -716,7 +725,10 @@ fn load_codex_pet_from_roots(
     codex_roots: &[PathBuf],
     skin_roots: &[PathBuf],
 ) -> Result<SwarmSkinSpec, String> {
-    if pet_id.contains("..") || pet_id.contains('/') || pet_id.contains('\\') || pet_id.contains(':')
+    if pet_id.contains("..")
+        || pet_id.contains('/')
+        || pet_id.contains('\\')
+        || pet_id.contains(':')
     {
         return Err(format!("invalid Codex pet id '{pet_id}'"));
     }
@@ -930,10 +942,8 @@ mod tests {
 
     #[test]
     fn resolves_custom_skin_slug_from_search_paths() {
-        let dir = std::env::temp_dir().join(format!(
-            "dcc_cua_search_path_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("dcc_cua_search_path_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let skin_path = dir.join("studio-neo.skin.json");

@@ -159,7 +159,9 @@ pub(crate) fn target_subd_ratio(
             | SwarmCursorImpression::Extrude
             | SwarmCursorImpression::Boolean
             | SwarmCursorImpression::Click => return 0.28,
-            SwarmCursorImpression::Sculpt | SwarmCursorImpression::Done => return subd_idle.max(0.62),
+            SwarmCursorImpression::Sculpt | SwarmCursorImpression::Done => {
+                return subd_idle.max(0.62);
+            }
             SwarmCursorImpression::Type => return 0.24,
             _ => {}
         }
@@ -520,12 +522,15 @@ impl SwarmSceneState {
             } else {
                 self.skin.swarm_split.mother_radius
             };
-            let init_mood = event.mood.unwrap_or_else(|| match event.signal.as_ref().map(|s| s.impression) {
-                Some(SwarmCursorImpression::Done) => SwarmGoopMood::Happy,
-                Some(SwarmCursorImpression::Warn) => SwarmGoopMood::Warn,
-                Some(SwarmCursorImpression::Idle) | None => SwarmGoopMood::Idle,
-                Some(_) => SwarmGoopMood::Work,
-            });
+            let init_mood =
+                event
+                    .mood
+                    .unwrap_or_else(|| match event.signal.as_ref().map(|s| s.impression) {
+                        Some(SwarmCursorImpression::Done) => SwarmGoopMood::Happy,
+                        Some(SwarmCursorImpression::Warn) => SwarmGoopMood::Warn,
+                        Some(SwarmCursorImpression::Idle) | None => SwarmGoopMood::Idle,
+                        Some(_) => SwarmGoopMood::Work,
+                    });
             let init_subd = target_subd_ratio(
                 event.signal.as_ref(),
                 init_mood,
@@ -920,7 +925,11 @@ mod tests {
         // Spawned right at Mother Voxy's coordinates for smooth `smin` split!
         assert!((c.x - 500.0).abs() < 1.0 && (c.y - 200.0).abs() < 1.0);
         assert!((c.target_x - 800.0).abs() < 1.0 && (c.target_y - 600.0).abs() < 1.0);
-        assert!(c.subd_ratio < 0.20, "SubD-0 should start crisp, got {}", c.subd_ratio);
+        assert!(
+            c.subd_ratio < 0.20,
+            "SubD-0 should start crisp, got {}",
+            c.subd_ratio
+        );
 
         // Now send Smooth SubD-3 signal and verify corner ratio smoothly rounds up!
         let mut smooth_upd = base_event("voxy_smooth", 0.8, 0.6);
@@ -934,7 +943,11 @@ mod tests {
             scene.step(0.016, t0 + Duration::from_millis(48 + step * 16));
         }
         let c_after = scene.cursors.get("voxy_smooth").expect("child alive");
-        assert!(c_after.subd_ratio > 0.68, "SubD-3 should smooth out, got {}", c_after.subd_ratio);
+        assert!(
+            c_after.subd_ratio > 0.68,
+            "SubD-3 should smooth out, got {}",
+            c_after.subd_ratio
+        );
     }
 
     #[test]
@@ -982,7 +995,11 @@ mod tests {
         assert!((c.y - 700.0).abs() < 4.0);
         assert!(c.display_progress > 0.94);
 
-        let mut pills = vec![[300, 300, 200, 44], [320, 310, 200, 44], [310, 320, 200, 44]];
+        let mut pills = vec![
+            [300, 300, 200, 44],
+            [320, 310, 200, 44],
+            [310, 320, 200, 44],
+        ];
         resolve_pill_repulsion(&mut pills, 1920, 1080, 6, 0);
         for i in 0..pills.len() {
             for j in (i + 1)..pills.len() {
@@ -990,7 +1007,10 @@ mod tests {
                 let b = pills[j];
                 let ox = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
                 let oy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
-                assert!(ox <= 0 || oy <= 0, "pills should not overlap: {a:?} vs {b:?}");
+                assert!(
+                    ox <= 0 || oy <= 0,
+                    "pills should not overlap: {a:?} vs {b:?}"
+                );
             }
         }
     }

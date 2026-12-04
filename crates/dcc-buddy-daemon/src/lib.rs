@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use dcc_buddy_client::BuddyClient;
 use dcc_buddy_protocol::{
-    resolve_endpoint, BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT,
-    DEFAULT_HTTP_ADDR, ENV_HTTP_ADDR, PROTOCOL_VERSION,
+    BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT, DEFAULT_HTTP_ADDR,
+    ENV_HTTP_ADDR, PROTOCOL_VERSION, resolve_endpoint,
 };
 use serde_json::json;
 use tokio::sync::watch;
 
-use crate::http::{bind_http, discovery_path_for_endpoint, serve_http, DiscoveryFileGuard};
-use crate::ipc::{acquire_or_adopt, serve_ipc, DaemonCore, LockAcquisition, DAEMON_VERSION};
+use crate::http::{DiscoveryFileGuard, bind_http, discovery_path_for_endpoint, serve_http};
+use crate::ipc::{DAEMON_VERSION, DaemonCore, LockAcquisition, acquire_or_adopt, serve_ipc};
 use crate::renderer::{HeadlessRenderer, NativeOverlayRenderer, OverlayRenderer};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -232,7 +232,9 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
         }
     }
     if opts.raw_json.is_none() && (opts.status.is_none() || opts.session.is_none()) {
-        return Err("emit requires either --json <FRAME> or --status <STATUS> --session <ID>".into());
+        return Err(
+            "emit requires either --json <FRAME> or --status <STATUS> --session <ID>".into(),
+        );
     }
     Ok(CliCommand::Emit(opts))
 }
@@ -269,8 +271,8 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
             0
         }
         CliCommand::Manifest => {
-            let pretty = serde_json::to_string_pretty(&manifest_json())
-                .unwrap_or_else(|_| "{}".into());
+            let pretty =
+                serde_json::to_string_pretty(&manifest_json()).unwrap_or_else(|_| "{}".into());
             println!("{pretty}");
             0
         }
@@ -340,7 +342,10 @@ fn run_status(opts: StatusOptions) -> i32 {
             });
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         } else {
-            println!("dcc-buddy-daemon: not running (endpoint: {})", opts.endpoint);
+            println!(
+                "dcc-buddy-daemon: not running (endpoint: {})",
+                opts.endpoint
+            );
         }
         return 1;
     }
@@ -757,7 +762,10 @@ mod tests {
         match adopted {
             LockAcquisition::Adopted(pong) => {
                 assert_eq!(pong.protocol_version, 2);
-                assert_eq!(pong.http_addr.as_deref(), Some(local_addr.to_string().as_str()));
+                assert_eq!(
+                    pong.http_addr.as_deref(),
+                    Some(local_addr.to_string().as_str())
+                );
             }
             LockAcquisition::Acquired(_) => panic!("second acquirer must adopt existing daemon"),
         }
@@ -807,7 +815,10 @@ mod tests {
             .await
             .unwrap();
         let mut health_resp = String::new();
-        health_stream.read_to_string(&mut health_resp).await.unwrap();
+        health_stream
+            .read_to_string(&mut health_resp)
+            .await
+            .unwrap();
         assert!(health_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(health_resp.contains("\"protocol_version\":2"));
 
@@ -827,7 +838,9 @@ mod tests {
         // Verify SSE /v1/events initial snapshot + live buddy_event push
         let mut sse_stream = tokio::net::TcpStream::connect(local_addr).await.unwrap();
         sse_stream
-            .write_all(b"GET /v1/events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n")
+            .write_all(
+                b"GET /v1/events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n",
+            )
             .await
             .unwrap();
         let mut sse_buf = vec![0u8; 4096];

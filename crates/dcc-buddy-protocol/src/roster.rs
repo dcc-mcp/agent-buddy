@@ -222,7 +222,10 @@ mod tests {
 
     #[test]
     fn all_roles_have_distinct_primary_colors_and_accessories() {
-        let colors: HashSet<_> = BuddyRole::ALL.iter().map(|r| r.spec().primary_hex).collect();
+        let colors: HashSet<_> = BuddyRole::ALL
+            .iter()
+            .map(|r| r.spec().primary_hex)
+            .collect();
         let props: HashSet<_> = BuddyRole::ALL
             .iter()
             .map(|r| format!("{:?}", r.spec().accessory))

@@ -3,8 +3,8 @@ use std::sync::Mutex;
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{LWA_ALPHA, SetLayeredWindowAttributes, SetPropW};
 
-use crate::renderer::{BannerActivity, BannerFailure, BannerFailureKind, IndicatorError};
 use super::OVERLAY_ACTIVITY_PROP;
+use crate::renderer::{BannerActivity, BannerFailure, BannerFailureKind, IndicatorError};
 
 pub(super) fn set_activity_property(
     window: HWND,

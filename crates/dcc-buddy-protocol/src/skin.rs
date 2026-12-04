@@ -1211,7 +1211,8 @@ impl SwarmSkinSpec {
 
     /// Parse and normalize a `dcc-cua.skin.v1` JSON string.
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
-        let parsed: Self = serde_json::from_str(raw).map_err(|e| format!("invalid skin json: {e}"))?;
+        let parsed: Self =
+            serde_json::from_str(raw).map_err(|e| format!("invalid skin json: {e}"))?;
         if parsed.schema != SWARM_SKIN_SCHEMA && parsed.schema != BUDDY_SKIN_SCHEMA {
             return Err(format!(
                 "unsupported skin schema '{}' (expected '{SWARM_SKIN_SCHEMA}')",
@@ -1311,36 +1312,36 @@ impl SwarmSkinSpec {
         // Multi-frame sprite atlas bounds & fail-closed source sanitization
         if let Some(mut atlas) = self.sprite_atlas.take() {
             if let Some(clean_img) = sanitize_atlas_source(&atlas.image) {
-            atlas.image = clean_img;
-            atlas.cols = atlas.cols.clamp(1, 32);
-            atlas.rows = match atlas.format {
-                SwarmAtlasFormat::CodexV1 => atlas.rows.clamp(1, 32),
-                SwarmAtlasFormat::CodexV2 => atlas.rows.clamp(1, 32),
-                SwarmAtlasFormat::CustomGrid => atlas.rows.clamp(1, 32),
-            };
-            atlas.fps = finite_clamp(atlas.fps, 1.0, 30.0, 9.0);
-            atlas.scale = finite_clamp(atlas.scale, 0.5, 2.5, 0.98);
-            let max_row = atlas.rows.saturating_sub(1);
-            let max_cols = atlas.cols.max(1);
-            atlas.states = atlas
-                .states
-                .into_iter()
-                .filter_map(|(k, v)| {
-                    let key = sanitize_display_text(&k, 24).to_ascii_lowercase();
-                    if key.is_empty() {
-                        return None;
-                    }
-                    Some((
-                        key,
-                        SwarmAtlasRow {
-                            row: v.row.min(max_row),
-                            frames: v.frames.clamp(1, max_cols),
-                        },
-                    ))
-                })
-                .take(24)
-                .collect();
-            self.sprite_atlas = Some(atlas);
+                atlas.image = clean_img;
+                atlas.cols = atlas.cols.clamp(1, 32);
+                atlas.rows = match atlas.format {
+                    SwarmAtlasFormat::CodexV1 => atlas.rows.clamp(1, 32),
+                    SwarmAtlasFormat::CodexV2 => atlas.rows.clamp(1, 32),
+                    SwarmAtlasFormat::CustomGrid => atlas.rows.clamp(1, 32),
+                };
+                atlas.fps = finite_clamp(atlas.fps, 1.0, 30.0, 9.0);
+                atlas.scale = finite_clamp(atlas.scale, 0.5, 2.5, 0.98);
+                let max_row = atlas.rows.saturating_sub(1);
+                let max_cols = atlas.cols.max(1);
+                atlas.states = atlas
+                    .states
+                    .into_iter()
+                    .filter_map(|(k, v)| {
+                        let key = sanitize_display_text(&k, 24).to_ascii_lowercase();
+                        if key.is_empty() {
+                            return None;
+                        }
+                        Some((
+                            key,
+                            SwarmAtlasRow {
+                                row: v.row.min(max_row),
+                                frames: v.frames.clamp(1, max_cols),
+                            },
+                        ))
+                    })
+                    .take(24)
+                    .collect();
+                self.sprite_atlas = Some(atlas);
             }
         }
         self
@@ -1844,7 +1845,10 @@ impl SwarmCuaConfig {
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self = serde_json::from_str(raw)
             .map_err(|err| format!("invalid dcc-cua config JSON: {err}"))?;
-        if !parsed.schema.trim().is_empty() && parsed.schema != SWARM_CONFIG_SCHEMA && parsed.schema != BUDDY_CONFIG_SCHEMA {
+        if !parsed.schema.trim().is_empty()
+            && parsed.schema != SWARM_CONFIG_SCHEMA
+            && parsed.schema != BUDDY_CONFIG_SCHEMA
+        {
             return Err(format!(
                 "unsupported config schema '{}' (expected '{SWARM_CONFIG_SCHEMA}')",
                 parsed.schema
@@ -2065,9 +2069,15 @@ pub struct SwarmCursorEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SwarmCursorCommand {
-    Control { cmd: SwarmControlVerb },
-    Configure { configure: Box<SwarmOverlaySettings> },
-    Batch { batch: Vec<SwarmCursorEvent> },
+    Control {
+        cmd: SwarmControlVerb,
+    },
+    Configure {
+        configure: Box<SwarmOverlaySettings>,
+    },
+    Batch {
+        batch: Vec<SwarmCursorEvent>,
+    },
     Event(Box<SwarmCursorEvent>),
 }
 
@@ -2308,7 +2318,10 @@ mod tests {
             SwarmCursorCommand::Configure { configure } => {
                 assert_eq!(configure.lod, Some(SwarmCursorLod::Hive));
                 assert_eq!(configure.dock, Some(SwarmDockMode::Feed));
-                assert_eq!(configure.hud_title.as_deref(), Some("MAYA PHOTO-FACE SWARM"));
+                assert_eq!(
+                    configure.hud_title.as_deref(),
+                    Some("MAYA PHOTO-FACE SWARM")
+                );
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -2381,8 +2394,14 @@ mod tests {
             "palette": {"primary": "#16B9E6", "secondary": "#0A74DA", "eye": "#E9F6FB"}
         }"##;
         let legacy = SwarmSkinSpec::from_json_str(minimal_v1).expect("legacy v1 json parses");
-        assert_eq!(legacy.motion.idle_animation, SwarmIdleAnimation::OrbitalHover);
-        assert_eq!(legacy.motion.celebrate_animation, SwarmCelebrateAnimation::ConfettiHop);
+        assert_eq!(
+            legacy.motion.idle_animation,
+            SwarmIdleAnimation::OrbitalHover
+        );
+        assert_eq!(
+            legacy.motion.celebrate_animation,
+            SwarmCelebrateAnimation::ConfettiHop
+        );
         assert_eq!(legacy.effects.click_burst, SwarmBurstKind::Voxels);
         assert!(legacy.sprites.is_none());
 
@@ -2432,8 +2451,14 @@ mod tests {
         }"##;
         let parsed = SwarmSkinSpec::from_json_str(open_json).expect("open skin json parses");
         assert_eq!(parsed.body_shape, SwarmBodyShape::CustomSprite);
-        assert_eq!(parsed.motion.idle_animation, SwarmIdleAnimation::Figure8Float);
-        assert_eq!(parsed.motion.celebrate_animation, SwarmCelebrateAnimation::SparkleRise);
+        assert_eq!(
+            parsed.motion.idle_animation,
+            SwarmIdleAnimation::Figure8Float
+        );
+        assert_eq!(
+            parsed.motion.celebrate_animation,
+            SwarmCelebrateAnimation::SparkleRise
+        );
         assert!((parsed.motion.hover_amp - 2.5).abs() < 1e-5);
         assert!((parsed.motion.hop_height - 0.0).abs() < 1e-5);
         assert!((parsed.motion.spring_omega - 48.0).abs() < 1e-5);
@@ -2468,10 +2493,20 @@ mod tests {
         assert_eq!(ov_mod.radius_scale, Some(2.0)); // clamped from 9.0
 
         let sprites = parsed.sprites.as_ref().expect("sprites");
-        assert!(sprites.idle.as_deref().unwrap().starts_with("data:image/png;base64,"));
+        assert!(sprites
+            .idle
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
         assert_eq!(sprites.work.as_deref(), Some("assets/work.png"));
-        assert!(sprites.look.is_none(), "remote URLs must be rejected fail-closed");
-        assert!(sprites.happy.is_none(), "path traversal must be rejected fail-closed");
+        assert!(
+            sprites.look.is_none(),
+            "remote URLs must be rejected fail-closed"
+        );
+        assert!(
+            sprites.happy.is_none(),
+            "path traversal must be rejected fail-closed"
+        );
         assert!((sprites.scale - 2.0).abs() < 1e-5);
 
         // Built-in open presets

@@ -48,19 +48,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
-          targets: ${{ matrix.target }}
+          version: "0.9.38"
+          cache-key-prefix: "vx-tools-v0.9.38"
+          setup: "true"
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
 
-      - name: Build release binaries
-        run: cargo build --release --target ${{ matrix.target }} -p dcc-buddy-daemon --bins
+      - name: Build release binaries via vx + just
+        run: vx just build-release ${{ matrix.target }}
 
       - name: Package release archive & install manifest
-        shell: python
         env:
           TARGET: ${{ matrix.target }}
           DAEMON_ASSET: ${{ matrix.daemon_asset }}
@@ -70,81 +68,7 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
           REPO: ${{ github.repository }}
-        run: |
-          import hashlib, json, os, shutil, tarfile, zipfile
-          from pathlib import Path
-
-          tag = os.environ.get("INPUT_TAG") or os.environ["GITHUB_REF_NAME"]
-          version = tag.lstrip("v")
-          target = os.environ["TARGET"]
-          ext = os.environ["BIN_EXT"]
-          bin_dir = Path("target") / target / "release"
-          dist = Path("dist")
-          stage = dist / "stage"
-          stage.mkdir(parents=True, exist_ok=True)
-
-          daemon_bin = f"dcc-buddy-daemon{ext}"
-          cli_bin = f"dcc-buddy{ext}"
-          shutil.copy2(bin_dir / daemon_bin, stage / daemon_bin)
-          shutil.copy2(bin_dir / cli_bin, stage / cli_bin)
-          shutil.copy2(bin_dir / daemon_bin, dist / os.environ["DAEMON_ASSET"])
-          shutil.copy2(bin_dir / cli_bin, dist / os.environ["CLI_ASSET"])
-          for doc in ("LICENSE", "README.md"):
-              shutil.copy2(doc, stage / doc)
-          shutil.copytree("assets", stage / "assets", dirs_exist_ok=True)
-
-          archive_name = f"dcc-buddy-{version}-{target}.{os.environ['ARCHIVE_EXT']}"
-          archive_path = dist / archive_name
-          if os.environ["ARCHIVE_EXT"] == "zip":
-              with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
-                  for p in sorted(stage.rglob("*")):
-                      if p.is_file():
-                          zf.write(p, p.relative_to(stage).as_posix())
-          else:
-              with tarfile.open(archive_path, "w:gz") as tf:
-                  for p in sorted(stage.rglob("*")):
-                      tf.add(p, arcname=p.relative_to(stage).as_posix())
-
-          def sha256(path: Path) -> str:
-              h = hashlib.sha256()
-              with path.open("rb") as f:
-                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                      h.update(chunk)
-              return h.hexdigest()
-
-          install_dirs = sorted(
-              p.relative_to(stage).as_posix()
-              for p in stage.rglob("*")
-              if p.is_dir()
-          )
-          install_files = [
-              {"path": p.relative_to(stage).as_posix(), "sha256": sha256(p)}
-              for p in sorted(stage.rglob("*"))
-              if p.is_file()
-          ]
-          repo = os.environ["REPO"]
-          url = f"https://github.com/{repo}/releases/download/{tag}/{archive_name}"
-          # Matches dcc-mcp-cli InstallManifest (#[serde(deny_unknown_fields)]):
-          # runtime metadata (protocol_version: 2, daemon.binary) is validated from
-          # `dcc-buddy-daemon manifest` stdout during `dccmcp components ensure dcc-buddy`.
-          manifest = {
-              "schema_version": 1,
-              "name": "dcc-buddy",
-              "version": version,
-              "target": target,
-              "asset": {
-                  "name": archive_name,
-                  "url": url,
-                  "sha256": sha256(archive_path),
-              },
-              "install": {
-                  "directories": install_dirs,
-                  "files": install_files,
-              },
-          }
-          manifest_path = dist / f"dcc-buddy-install-manifest-{target}.json"
-          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-          shutil.rmtree(stage)
+        run: vx just package-release
 
       - uses: actions/upload-artifact@v4
         with:

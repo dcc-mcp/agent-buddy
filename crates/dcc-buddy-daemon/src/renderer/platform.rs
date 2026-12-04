@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::renderer::interrupt::{broadcast_interrupt, interrupt_generation, interrupt_generation_changed};
+use crate::renderer::interrupt::{
+    broadcast_interrupt, interrupt_generation, interrupt_generation_changed,
+};
 use windows::Win32::Foundation::{
     COLORREF, ERROR_CLASS_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
@@ -452,7 +454,10 @@ impl PlatformBanner {
             },
             color: activity.color(),
             motion: self.motion,
-            avatar: crate::renderer::BannerAvatar::from_activity(activity, self.motion.motion_enabled),
+            avatar: crate::renderer::BannerAvatar::from_activity(
+                activity,
+                self.motion.motion_enabled,
+            ),
         }
     }
 
@@ -1174,8 +1179,9 @@ fn run_banner(
                 displayed_live_observation = indicators.live_observation;
             }
         }
-        let next_pose = crate::renderer::BannerAvatar::from_activity(next_activity, motion.motion_enabled)
-            .pose(pulse_started.elapsed().as_millis() as u64);
+        let next_pose =
+            crate::renderer::BannerAvatar::from_activity(next_activity, motion.motion_enabled)
+                .pose(pulse_started.elapsed().as_millis() as u64);
         if next_pose != avatar_pose {
             let x = i16::from(next_pose[0]) + 2;
             let y = i16::from(next_pose[1]) + 2;

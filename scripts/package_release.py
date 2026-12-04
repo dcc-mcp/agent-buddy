@@ -1,0 +1,88 @@
+"""Package release archive and verified install manifest for dcc-buddy."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import tarfile
+import zipfile
+from pathlib import Path
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def main() -> None:
+    tag = os.environ.get("INPUT_TAG") or os.environ["GITHUB_REF_NAME"]
+    version = tag.lstrip("v")
+    target = os.environ["TARGET"]
+    ext = os.environ.get("BIN_EXT", "")
+    archive_ext = os.environ["ARCHIVE_EXT"]
+    bin_dir = Path("target") / target / "release"
+    dist = Path("dist")
+    stage = dist / "stage"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True, exist_ok=True)
+
+    daemon_bin = f"dcc-buddy-daemon{ext}"
+    cli_bin = f"dcc-buddy{ext}"
+    shutil.copy2(bin_dir / daemon_bin, stage / daemon_bin)
+    shutil.copy2(bin_dir / cli_bin, stage / cli_bin)
+    shutil.copy2(bin_dir / daemon_bin, dist / os.environ["DAEMON_ASSET"])
+    shutil.copy2(bin_dir / cli_bin, dist / os.environ["CLI_ASSET"])
+    for doc in ("LICENSE", "README.md"):
+        shutil.copy2(doc, stage / doc)
+    shutil.copytree("assets", stage / "assets", dirs_exist_ok=True)
+
+    archive_name = f"dcc-buddy-{version}-{target}.{archive_ext}"
+    archive_path = dist / archive_name
+    if archive_ext == "zip":
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for item in sorted(stage.rglob("*")):
+                if item.is_file():
+                    zf.write(item, item.relative_to(stage).as_posix())
+    else:
+        with tarfile.open(archive_path, "w:gz") as tf:
+            for item in sorted(stage.rglob("*")):
+                tf.add(item, arcname=item.relative_to(stage).as_posix())
+
+    install_dirs = sorted(
+        item.relative_to(stage).as_posix() for item in stage.rglob("*") if item.is_dir()
+    )
+    install_files = [
+        {"path": item.relative_to(stage).as_posix(), "sha256": sha256(item)}
+        for item in sorted(stage.rglob("*"))
+        if item.is_file()
+    ]
+    repo = os.environ["REPO"]
+    url = f"https://github.com/{repo}/releases/download/{tag}/{archive_name}"
+    manifest = {
+        "schema_version": 1,
+        "name": "dcc-buddy",
+        "version": version,
+        "target": target,
+        "asset": {
+            "name": archive_name,
+            "url": url,
+            "sha256": sha256(archive_path),
+        },
+        "install": {
+            "directories": install_dirs,
+            "files": install_files,
+        },
+    }
+    manifest_path = dist / f"dcc-buddy-install-manifest-{target}.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    shutil.rmtree(stage)
+
+
+if __name__ == "__main__":
+    main()

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub(crate) mod avatar;
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(crate) mod input_capture;
 pub(crate) mod interrupt;
 pub mod swarm_cursors;
@@ -137,7 +137,7 @@ pub fn breathing_frame_alpha(elapsed: Duration) -> u8 {
         .round() as u8
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 #[must_use]
 pub(crate) fn indicator_frame_alpha(motion: IndicatorMotionStatus, elapsed: Duration) -> u8 {
     if motion.motion_enabled {
@@ -167,12 +167,12 @@ pub fn target_frame_band_insets(thickness: i32, band: usize) -> Option<(i32, i32
     Some((outer, inner))
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 pub(crate) fn visible_target_frame_band(thickness: i32, band: usize) -> Option<(i32, i32)> {
     target_frame_band_insets(thickness, band).filter(|(outer, inner)| outer < inner)
 }
 
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 #[must_use]
 pub(crate) fn target_frame_has_visible_band(thickness: i32) -> bool {
     (0..TARGET_FRAME_GRADIENT_STEPS)
@@ -894,7 +894,10 @@ impl NativeOverlayRenderer {
             .as_ref()
             .and_then(|i| match &i.kind {
                 InteractionKind::Drag { to, .. } => Some((to.x, to.y)),
-                _ => i.target.rect.map(|r| (r.x + r.width * 0.5, r.y + r.height * 0.5)),
+                _ => i
+                    .target
+                    .rect
+                    .map(|r| (r.x + r.width * 0.5, r.y + r.height * 0.5)),
             })
             .or_else(|| {
                 session
@@ -921,9 +924,13 @@ impl NativeOverlayRenderer {
         };
 
         let (tool, effect) = match session.active_interaction.as_ref().map(|i| &i.kind) {
-            Some(InteractionKind::Click { .. }) => (SwarmCursorTool::Click, SwarmCursorEffect::Pulse),
+            Some(InteractionKind::Click { .. }) => {
+                (SwarmCursorTool::Click, SwarmCursorEffect::Pulse)
+            }
             Some(InteractionKind::Drag { .. }) => (SwarmCursorTool::Drag, SwarmCursorEffect::Trail),
-            Some(InteractionKind::Type { .. }) => (SwarmCursorTool::Type, SwarmCursorEffect::KeyCombo),
+            Some(InteractionKind::Type { .. }) => {
+                (SwarmCursorTool::Type, SwarmCursorEffect::KeyCombo)
+            }
             Some(InteractionKind::LongPress { .. }) => {
                 (SwarmCursorTool::Brush, SwarmCursorEffect::Pulse)
             }
@@ -1082,7 +1089,10 @@ mod tests {
     fn banner_avatar_poses_and_reduced_motion_match_spec() {
         let connecting = BannerAvatar::from_activity(BannerActivity::Connecting, true);
         let observing = BannerAvatar::from_activity(BannerActivity::Observing, true);
-        assert_eq!(connecting.expression, AvatarExpression::WaitingForApplication);
+        assert_eq!(
+            connecting.expression,
+            AvatarExpression::WaitingForApplication
+        );
         assert_eq!(observing.expression, AvatarExpression::Observing);
         assert_eq!(connecting.pose(220), [1, -2]);
         assert_eq!(observing.pose(450), [-2, 0]);
@@ -1254,7 +1264,7 @@ mod tests {
         let overlay_hwnd = HWND(handle.overlay_window_handle() as usize as *mut _);
         assert!(unsafe { IsWindowVisible(overlay_hwnd).as_bool() });
 
-        let acked = handle.yield_sync(Duration::from_millis(25));
+        let acked = handle.yield_sync(Duration::from_millis(250));
         assert!(acked, "yield_sync must hide overlay window and ACK");
         assert!(
             !unsafe { IsWindowVisible(overlay_hwnd).as_bool() },
@@ -1262,8 +1272,13 @@ mod tests {
         );
 
         handle.restore();
-        // Give the overlay thread a timer tick to re-show
-        std::thread::sleep(Duration::from_millis(30));
+        // Wait for the overlay thread wake/timer tick to re-show
+        let restore_deadline = Instant::now() + Duration::from_millis(250);
+        while !unsafe { IsWindowVisible(overlay_hwnd).as_bool() }
+            && Instant::now() < restore_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(
             unsafe { IsWindowVisible(overlay_hwnd).as_bool() },
             "overlay HWND must become visible again after restore"

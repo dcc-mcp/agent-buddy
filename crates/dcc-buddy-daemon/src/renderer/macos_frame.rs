@@ -1,5 +1,5 @@
 //! Exact WindowServer exposure and an operation-owned AppKit renderer.
-use crate::{BannerActivity, TARGET_FRAME_THICKNESS_DIP};
+use crate::renderer::{BannerActivity, TARGET_FRAME_THICKNESS_DIP};
 use std::io;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};

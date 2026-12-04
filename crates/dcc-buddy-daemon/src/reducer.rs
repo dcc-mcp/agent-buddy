@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use dcc_buddy_protocol::{
-    BuddyEvent, BuddyRole, BuddyStatus, DaemonSnapshot, InteractionPhase, InteractionState,
-    SessionSnapshot, TargetRef, TimestampedBuddyEvent, YieldOverlayRequest,
-    DEFAULT_DONE_DECAY_MS, DEFAULT_FAILED_DECAY_MS, DEFAULT_INTERACTION_TTL_MS,
-    DEFAULT_SPAWN_STAGGER_MS, DEFAULT_YIELD_TTL_MS, PROTOCOL_VERSION, RECENT_EVENTS_CAPACITY,
+    BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_DONE_DECAY_MS, DEFAULT_FAILED_DECAY_MS,
+    DEFAULT_INTERACTION_TTL_MS, DEFAULT_SPAWN_STAGGER_MS, DEFAULT_YIELD_TTL_MS, DaemonSnapshot,
+    InteractionPhase, InteractionState, PROTOCOL_VERSION, RECENT_EVENTS_CAPACITY, SessionSnapshot,
+    TargetRef, TimestampedBuddyEvent, YieldOverlayRequest,
 };
 
 /// Configurable timing invariants for [`BuddyReducer`] (defaults match RFC-0002).
@@ -139,7 +139,10 @@ impl BuddyReducer {
                 changed = true;
             }
             if let Some(ref inter) = rec.snapshot.active_interaction
-                && now_ms >= inter.updated_at_ms.saturating_add(self.config.interaction_ttl_ms)
+                && now_ms
+                    >= inter
+                        .updated_at_ms
+                        .saturating_add(self.config.interaction_ttl_ms)
             {
                 rec.snapshot.active_interaction = None;
                 rec.snapshot.updated_at_ms = now_ms;
@@ -149,7 +152,8 @@ impl BuddyReducer {
 
         // 3. Sweep expired YieldOverlay leases.
         let before_yields = self.active_yields.len();
-        self.active_yields.retain(|_, lease| now_ms < lease.deadline_ms);
+        self.active_yields
+            .retain(|_, lease| now_ms < lease.deadline_ms);
         if self.active_yields.len() != before_yields {
             changed = true;
         }
@@ -347,9 +351,7 @@ impl BuddyReducer {
         let sessions = self
             .sessions
             .values()
-            .filter(|rec| {
-                filter_session.is_none_or(|wanted| rec.snapshot.session == wanted)
-            })
+            .filter(|rec| filter_session.is_none_or(|wanted| rec.snapshot.session == wanted))
             .map(|rec| rec.snapshot.clone())
             .collect();
 
@@ -406,14 +408,22 @@ fn apply_status_update(
     config: &ReducerConfig,
 ) {
     let current = rec.snapshot.status;
-    let clamped_progress = progress.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0));
+    let clamped_progress = progress
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0));
 
     let accept = match incoming {
         BuddyStatus::Idle => current == BuddyStatus::Idle,
         BuddyStatus::Failed => true,
         BuddyStatus::Done => current != BuddyStatus::Failed,
-        BuddyStatus::Capture | BuddyStatus::Busy | BuddyStatus::Search | BuddyStatus::Connecting => {
-            if matches!(current, BuddyStatus::Idle | BuddyStatus::Done | BuddyStatus::Failed) {
+        BuddyStatus::Capture
+        | BuddyStatus::Busy
+        | BuddyStatus::Search
+        | BuddyStatus::Connecting => {
+            if matches!(
+                current,
+                BuddyStatus::Idle | BuddyStatus::Done | BuddyStatus::Failed
+            ) {
                 true
             } else {
                 incoming.priority() >= current.priority()
@@ -431,7 +441,10 @@ fn apply_status_update(
     }
     if clamped_progress.is_some() {
         rec.snapshot.progress = clamped_progress;
-    } else if matches!(incoming, BuddyStatus::Idle | BuddyStatus::Done | BuddyStatus::Failed) {
+    } else if matches!(
+        incoming,
+        BuddyStatus::Idle | BuddyStatus::Done | BuddyStatus::Failed
+    ) {
         rec.snapshot.progress = None;
     }
     if target.is_some() {
@@ -515,7 +528,10 @@ mod tests {
             },
             140,
         );
-        assert_eq!(r.snapshot(140, None).sessions[0].status, BuddyStatus::Capture);
+        assert_eq!(
+            r.snapshot(140, None).sessions[0].status,
+            BuddyStatus::Capture
+        );
 
         r.apply_event(
             BuddyEvent::Status {
@@ -566,7 +582,10 @@ mod tests {
             },
             180,
         );
-        assert_eq!(r.snapshot(180, None).sessions[0].status, BuddyStatus::Failed);
+        assert_eq!(
+            r.snapshot(180, None).sessions[0].status,
+            BuddyStatus::Failed
+        );
 
         // New active retry (Search/Busy) supersedes Failed
         r.apply_event(
@@ -579,7 +598,10 @@ mod tests {
             },
             190,
         );
-        assert_eq!(r.snapshot(190, None).sessions[0].status, BuddyStatus::Search);
+        assert_eq!(
+            r.snapshot(190, None).sessions[0].status,
+            BuddyStatus::Search
+        );
     }
 
     #[test]
@@ -596,9 +618,15 @@ mod tests {
             1_000,
         );
         assert!(!r.tick(3_399));
-        assert_eq!(r.snapshot(3_399, None).sessions[0].status, BuddyStatus::Done);
+        assert_eq!(
+            r.snapshot(3_399, None).sessions[0].status,
+            BuddyStatus::Done
+        );
         assert!(r.tick(3_400));
-        assert_eq!(r.snapshot(3_400, None).sessions[0].status, BuddyStatus::Idle);
+        assert_eq!(
+            r.snapshot(3_400, None).sessions[0].status,
+            BuddyStatus::Idle
+        );
 
         r.apply_event(
             BuddyEvent::Status {
@@ -700,9 +728,17 @@ mod tests {
             },
             200,
         );
-        assert!(r.snapshot(200, None).sessions[0].active_interaction.is_some());
+        assert!(
+            r.snapshot(200, None).sessions[0]
+                .active_interaction
+                .is_some()
+        );
         assert!(r.tick(5_200));
-        assert!(r.snapshot(5_200, None).sessions[0].active_interaction.is_none());
+        assert!(
+            r.snapshot(5_200, None).sessions[0]
+                .active_interaction
+                .is_none()
+        );
 
         r.request_yield(
             &YieldOverlayRequest {

@@ -7,18 +7,18 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::Router;
 use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Json};
 use axum::routing::get;
-use axum::Router;
-use dcc_buddy_protocol::{resolve_discovery_path, PROTOCOL_VERSION};
+use dcc_buddy_protocol::{PROTOCOL_VERSION, resolve_discovery_path};
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
-use crate::ipc::{DaemonCore, StreamMessage, DAEMON_VERSION};
+use crate::ipc::{DAEMON_VERSION, DaemonCore, StreamMessage};
 
 /// Runtime discovery payload written atomically to `~/.dcc-mcp/buddy-daemon.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -39,11 +39,7 @@ pub struct DiscoveryFileGuard {
 }
 
 impl DiscoveryFileGuard {
-    pub fn write_atomic(
-        path: PathBuf,
-        endpoint: &str,
-        http_addr: SocketAddr,
-    ) -> io::Result<Self> {
+    pub fn write_atomic(path: PathBuf, endpoint: &str, http_addr: SocketAddr) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -121,7 +117,11 @@ async fn handle_sse(
     let initial = core.snapshot(None);
     let rx = core.subscribe();
     let stream = futures_util::stream::unfold(
-        (Some(initial), None::<dcc_buddy_protocol::DaemonSnapshot>, rx),
+        (
+            Some(initial),
+            None::<dcc_buddy_protocol::DaemonSnapshot>,
+            rx,
+        ),
         move |(pending_initial, pending_snapshot, mut rx)| async move {
             if let Some(snap) = pending_initial {
                 let data = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".into());
@@ -139,7 +139,9 @@ async fn handle_sse(
             }
             loop {
                 match rx.recv().await {
-                    Ok(StreamMessage::Event { event, snapshot, .. }) => {
+                    Ok(StreamMessage::Event {
+                        event, snapshot, ..
+                    }) => {
                         let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
                         return Some((
                             Ok(Event::default().event("buddy_event").data(data)),

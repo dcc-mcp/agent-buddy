@@ -43,6 +43,7 @@ mod win_pipe {
     use std::time::{Duration, Instant};
 
     use dcc_buddy_protocol::MAX_FRAME_BYTES;
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_PIPE_BUSY,
         GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -56,7 +57,6 @@ mod win_pipe {
     };
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-    use windows::core::PCWSTR;
 
     const CONNECT_WAIT_BUDGET_MS: u32 = 2;
     const WRITE_TIMEOUT_MS: u32 = 100;
@@ -126,8 +126,9 @@ mod win_pipe {
                         let code = err.code().0 as u32 & 0xFFFF;
                         if code == ERROR_PIPE_BUSY.0 && !waited {
                             waited = true;
-                            let available =
-                                unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), CONNECT_WAIT_BUDGET_MS) };
+                            let available = unsafe {
+                                WaitNamedPipeW(PCWSTR(wide.as_ptr()), CONNECT_WAIT_BUDGET_MS)
+                            };
                             if available.as_bool() {
                                 continue;
                             }
@@ -172,12 +173,7 @@ mod win_pipe {
                 let mut written = 0u32;
                 let slice = &bytes[offset..];
                 let res = unsafe {
-                    WriteFile(
-                        self.handle,
-                        Some(slice),
-                        Some(&mut written),
-                        Some(&mut ov),
-                    )
+                    WriteFile(self.handle, Some(slice), Some(&mut written), Some(&mut ov))
                 };
                 match res {
                     Ok(()) => {
@@ -225,7 +221,10 @@ mod win_pipe {
             Ok(())
         }
 
-        pub(super) fn read_line_timeout(&mut self, timeout: Duration) -> io::Result<Option<String>> {
+        pub(super) fn read_line_timeout(
+            &mut self,
+            timeout: Duration,
+        ) -> io::Result<Option<String>> {
             if let Some(pos) = self.read_buf.iter().position(|&b| b == b'\n') {
                 let line_bytes: Vec<u8> = self.read_buf.drain(..=pos).collect();
                 let line = String::from_utf8(line_bytes)
@@ -299,15 +298,15 @@ mod win_pipe {
                                 unsafe {
                                     let _ = CancelIoEx(self.handle, Some(&ov));
                                     let mut drained = 0u32;
-                                    let _ = GetOverlappedResult(self.handle, &ov, &mut drained, true);
+                                    let _ =
+                                        GetOverlappedResult(self.handle, &ov, &mut drained, true);
                                     if drained > 0 {
                                         let len = (drained as usize).min(chunk.len());
                                         self.read_buf.extend_from_slice(&chunk[..len]);
                                     }
                                 }
                                 if let Some(pos) = self.read_buf.iter().position(|&b| b == b'\n') {
-                                    let line_bytes: Vec<u8> =
-                                        self.read_buf.drain(..=pos).collect();
+                                    let line_bytes: Vec<u8> = self.read_buf.drain(..=pos).collect();
                                     let line = String::from_utf8(line_bytes).map_err(|e| {
                                         io::Error::new(io::ErrorKind::InvalidData, e)
                                     })?;
@@ -318,7 +317,8 @@ mod win_pipe {
                                 unsafe {
                                     let _ = CancelIoEx(self.handle, Some(&ov));
                                     let mut drained = 0u32;
-                                    let _ = GetOverlappedResult(self.handle, &ov, &mut drained, true);
+                                    let _ =
+                                        GetOverlappedResult(self.handle, &ov, &mut drained, true);
                                 }
                                 return Err(io::Error::other("WaitForSingleObject failed"));
                             }
@@ -502,7 +502,10 @@ impl BuddyClient {
             return Self::noop();
         }
         let endpoint = endpoint.into();
-        match (OsTransport::connect(&endpoint), OsTransport::connect(&endpoint)) {
+        match (
+            OsTransport::connect(&endpoint),
+            OsTransport::connect(&endpoint),
+        ) {
             (Ok(emit_transport), Ok(sync_transport)) => {
                 Self::from_transports(endpoint, Box::new(emit_transport), Box::new(sync_transport))
             }
@@ -891,7 +894,8 @@ impl BuddyClient {
         let Ok(mut transport) = inner.sync_transport.lock() else {
             return false;
         };
-        if transport.write_frame(&emit_frame).is_err() || transport.write_frame(&ping_frame).is_err()
+        if transport.write_frame(&emit_frame).is_err()
+            || transport.write_frame(&ping_frame).is_err()
         {
             self.connected.store(false, Ordering::Relaxed);
             return false;
@@ -1053,7 +1057,13 @@ mod tests {
             TargetRef::default(),
             InteractionPhase::Begin,
         ));
-        assert!(client.focus("rig-1", TargetRef { app: Some("maya".into()), ..Default::default() }));
+        assert!(client.focus(
+            "rig-1",
+            TargetRef {
+                app: Some("maya".into()),
+                ..Default::default()
+            }
+        ));
 
         let ack = client.yield_overlay_default(Some(42));
         assert_eq!(ack.token, 1);
@@ -1078,13 +1088,13 @@ mod tests {
     fn windows_overlapped_pipe_respects_15ms_timeout_on_silent_server() {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
         use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::Storage::FileSystem::{PIPE_ACCESS_DUPLEX, FILE_FLAG_OVERLAPPED};
+        use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
         use windows::Win32::System::Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
             PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
         };
-        use windows::core::PCWSTR;
 
         let pipe_name = format!(r"\\.\pipe\dcc-buddy-timeout-test-{}", std::process::id());
         let wide: Vec<u16> = OsStr::new(&pipe_name)
@@ -1127,7 +1137,10 @@ mod tests {
         let ack = client.yield_overlay_default(Some(1234));
         let elapsed = start.elapsed();
 
-        assert!(!ack.yielded, "silent server must time out instead of hanging");
+        assert!(
+            !ack.yielded,
+            "silent server must time out instead of hanging"
+        );
         assert!(
             elapsed < Duration::from_millis(80),
             "yield_overlay exceeded bounded timeout: {elapsed:?}"

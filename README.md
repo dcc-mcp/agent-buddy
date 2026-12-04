@@ -26,6 +26,9 @@ Standalone cross-platform visual AI companion daemon & thin IPC SDK for **DCC-MC
 ```text
 dcc-buddy/
 ├── Cargo.toml                              # Rust workspace
+├── vx.toml                                 # Unified VX toolchain manifest
+├── vx.lock                                 # Pinned VX toolchain lockfile
+├── justfile                                # Unified local & CI task runner recipes
 ├── crates/
 │   ├── dcc-buddy-protocol/                 # Wire types (BuddyEvent, BuddyCommand, YieldOverlay, endpoints)
 │   ├── dcc-buddy-client/                   # Thin non-blocking Rust client SDK with headless no-op
@@ -45,12 +48,12 @@ dcc-buddy/
 
 ## Quick Start
 
-### Rust Workspace
+### Development (`vx` + `just`)
 
 ```bash
-cargo test --workspace
-cargo run -p dcc-buddy-daemon -- --version
-cargo run -p dcc-buddy-daemon --bin dcc-buddy -- manifest
+vx just --list        # list unified local & CI recipes
+vx just test          # fmt-check + clippy + Rust tests + Python tests + daemon smoke
+vx just bench         # < 2 ns headless no-op benchmark
 ```
 
 ### Python Thin Client (Zero Dependencies)
