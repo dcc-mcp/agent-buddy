@@ -1,0 +1,15 @@
+/target
+**/*.rs.bk
+Cargo.lock
+
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+dist/
+build/
+*.egg-info/
+
+.DS_Store
+Thumbs.db

@@ -1,0 +1,69 @@
+# dcc-buddy
+
+Standalone cross-platform visual AI companion daemon & thin IPC SDK for **DCC-MCP** and **DCC-CUA**.
+
+`dcc-buddy` decouples visual AI presence, swarm cursors, LiDAR scan feedback, and occlusion-safe overlay rendering from DCC host processes (Maya, Blender, Houdini, 3ds Max, Unreal, Photoshop, Chrome, etc.) and agent runtimes.
+
+## Architecture Highlights
+
+- **Single-Process Machine-Wide Daemon (`dcc-buddy-daemon`)**: Owns the OS transparent overlay surface, 60–120 FPS Voxy / custom-skin animation loop, particle FX, and audio cues in one isolated process.
+  - Windows endpoint: `\\.\pipe\dcc-buddy-v1`
+  - macOS / Linux endpoint: `~/.dcc-mcp/buddy.sock`
+- **Ultra-Thin Non-Blocking Client SDKs (Rust & Python)**:
+  - `< 5µs` non-blocking fire-and-forget IPC emit path (ring-buffered / immediate drop-on-full so host UI threads and Python GIL are never blocked).
+  - `< 2ns` zero-cost headless / no-daemon no-op via atomic availability gate (`DCC_BUDDY_DISABLE=1` or absent daemon).
+  - Shared by **DCC-MCP Gateway**, **DCC-CUA Host**, and custom studio adapters.
+- **Unified 3-State Voxy Lifecycle**:
+  1. **Docked Standby**: Top-bezel concave-fillet ear-tab with Commander Crown.
+  2. **LiDAR Scan**: Window / desktop laser sweep triggered on snapshot / observation events.
+  3. **In-Scene Dive**: Active Voxel Hands, Precision Param Ray, and Parallel Swarm Split for multi-agent execution.
+- **Atomic Occlusion Handoff (`YieldOverlay`)**: 15ms synchronous `YieldOverlay { hwnd, token }` → `YieldOverlayAck` protocol ensuring overlays atomically hide before CUA `pixels_only` zero-trust captures.
+- **Native ORAV Closed-Loop Events**: First-class `Observe → Reflect → Act → Verify` lifecycle events emitted by DCC-MCP Gateway and DCC-CUA Host.
+- **Zero-Plugin `dcc-mcp-obs` Spotlight Integration**: Native privacy-blur spotlight and cursor-tracked region metadata for clean demo/tutorial recordings without OBS plugins.
+
+## Repository Layout
+
+```text
+dcc-buddy/
+├── Cargo.toml                              # Rust workspace
+├── crates/
+│   ├── dcc-buddy-protocol/                 # Wire types (BuddyEvent, BuddyCommand, YieldOverlay, endpoints)
+│   ├── dcc-buddy-client/                   # Thin non-blocking Rust client SDK with headless no-op
+│   └── dcc-buddy-daemon/                   # Standalone cross-platform companion daemon
+├── python/
+│   ├── pyproject.toml                      # Zero-dep pure-Python package metadata
+│   ├── dcc_buddy/__init__.py               # Zero-dep Python thin client SDK
+│   └── tests/test_client.py                # Unit tests
+├── docs/
+│   └── RFC-0001-dcc-buddy-architecture.md  # Full architecture specification & migration plan
+└── .github/workflows/ci.yml                # Rust + Python CI
+```
+
+## Quick Start
+
+### Rust Workspace
+
+```bash
+cargo test --workspace
+cargo run -p dcc-buddy-daemon -- --version
+```
+
+### Python Thin Client (Zero Dependencies)
+
+```python
+from dcc_buddy import BuddyClient, BuddyPhase, BuddyMood
+
+client = BuddyClient.try_connect()
+client.emit_phase(BuddyPhase.OBSERVE, summary="Scanning Maya viewport", mood=BuddyMood.CURIOUS)
+ack = client.yield_overlay(hwnd=0x001A0B2C, timeout_ms=15)
+```
+
+When `dcc-buddy-daemon` is not running (CI, headless farm, or `DCC_BUDDY_DISABLE=1`), all calls degrade cleanly to an in-memory no-op without raising exceptions or blocking the caller.
+
+## Documentation
+
+- [RFC-0001: dcc-buddy Architecture](docs/RFC-0001-dcc-buddy-architecture.md)
+
+## License
+
+MIT
