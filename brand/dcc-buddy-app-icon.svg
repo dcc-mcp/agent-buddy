@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="DCC Buddy">
+  <title>DCC Buddy</title>
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A202B"/><stop offset="1" stop-color="#0B0E13"/></linearGradient><clipPath id="tile"><rect width="1024" height="1024" rx="228"/></clipPath></defs>
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <rect y="742" width="1024" height="282" fill="#F4F7FA"/>
+    <rect y="742" width="1024" height="10" fill="#000" fill-opacity=".06"/>
+    <circle cx="806" cy="804" r="15" fill="none" stroke="#9AA3AF" stroke-width="7"/>
+    <circle cx="856" cy="804" r="15" fill="none" stroke="#9AA3AF" stroke-width="7"/>
+    <circle cx="906" cy="804" r="15" fill="none" stroke="#9AA3AF" stroke-width="7"/>
+    <rect x="118" y="854" width="330" height="16" rx="8" fill="#D7DDE4"/>
+    <rect x="244.8" y="239.0" width="534.5" height="503.0" rx="120.5" fill="#1366B1"/>
+    <rect x="340.0" y="240.5" width="461.6" height="501.5" rx="120.5" fill="#16B9E6"/>
+    <rect x="419.7" y="424.6" width="121.0" height="152.2" rx="41.2" fill="#E9F6FB"/>
+    <rect x="460.5" y="463.3" width="60.5" height="82.2" rx="23.0" fill="#0B1F45"/>
+    <circle cx="479.8" cy="486.3" r="16.9" fill="#FFFFFF" fill-opacity=".93"/>
+    <rect x="598.4" y="424.6" width="121.0" height="152.2" rx="41.2" fill="#E9F6FB"/>
+    <rect x="639.2" y="463.3" width="60.5" height="82.2" rx="23.0" fill="#0B1F45"/>
+    <circle cx="658.5" cy="486.3" r="16.9" fill="#FFFFFF" fill-opacity=".93"/>
+    <rect x="259.8" y="695.8" width="137.6" height="121.2" rx="40.6" fill="#081016" fill-opacity=".28"/>
+    <rect x="254.6" y="686.7" width="137.6" height="121.2" rx="40.6" fill="#32D5FF" stroke="#E9F6FB" stroke-width="9.2"/>
+    <rect x="637.1" y="695.8" width="137.6" height="121.2" rx="40.6" fill="#081016" fill-opacity=".28"/>
+    <rect x="631.9" y="686.7" width="137.6" height="121.2" rx="40.6" fill="#32D5FF" stroke="#E9F6FB" stroke-width="9.2"/>
+  </g>
+  <rect x="2" y="2" width="1020" height="1020" rx="226" fill="none" stroke="#FFFFFF" stroke-opacity=".07" stroke-width="4"/>
+</svg>

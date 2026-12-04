@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="400" viewBox="0 0 1360 400" role="img" aria-label="DCC Buddy">
+  <title>DCC Buddy</title>
+  <rect x="40" y="300" width="320" height="8" rx="4" fill="#0E1116" fill-opacity=".9"/><rect x="69.4" y="54.2" width="261.1" height="245.8" rx="58.9" fill="#1366B1"/>
+    <rect x="116.0" y="55.0" width="225.5" height="245.0" rx="58.9" fill="#16B9E6"/>
+    <rect x="154.9" y="144.9" width="59.1" height="74.3" rx="20.1" fill="#E9F6FB"/>
+    <rect x="174.8" y="163.8" width="29.6" height="40.1" rx="11.2" fill="#0B1F45"/>
+    <circle cx="184.3" cy="175.1" r="8.3" fill="#FFFFFF" fill-opacity=".93"/>
+    <rect x="242.2" y="144.9" width="59.1" height="74.3" rx="20.1" fill="#E9F6FB"/>
+    <rect x="262.1" y="163.8" width="29.6" height="40.1" rx="11.2" fill="#0B1F45"/>
+    <circle cx="271.6" cy="175.1" r="8.3" fill="#FFFFFF" fill-opacity=".93"/>
+    <rect x="76.8" y="277.4" width="67.2" height="59.2" rx="19.8" fill="#081016" fill-opacity=".28"/>
+    <rect x="74.2" y="273.0" width="67.2" height="59.2" rx="19.8" fill="#32D5FF" stroke="#E9F6FB" stroke-width="4.5"/>
+    <rect x="261.1" y="277.4" width="67.2" height="59.2" rx="19.8" fill="#081016" fill-opacity=".28"/>
+    <rect x="258.6" y="273.0" width="67.2" height="59.2" rx="19.8" fill="#32D5FF" stroke="#E9F6FB" stroke-width="4.5"/><text x="400" y="246" font-family="Inter, Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="150" font-weight="800" letter-spacing="-4" fill="#0E1116">DCC<tspan font-weight="500" dx="28">Buddy</tspan></text><text x="404" y="318" font-family="JetBrains Mono, Cascadia Code, Consolas, monospace" font-size="34" fill="#5B6472" letter-spacing="2">AI companion for creative apps</text>
+</svg>
