@@ -21,7 +21,7 @@ tokio = { version = "1.0", features = ["net", "rt-multi-thread", "sync", "time",
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 base64 = "0.22"
-png = "0.17"
+png = "0.18"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ipckit = { git = "https://github.com/loonghao/ipckit.git", branch = "main" }
