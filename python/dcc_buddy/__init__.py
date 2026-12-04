@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import json
+import math
 import os
 import queue
 import socket
@@ -778,7 +779,10 @@ class BuddyClient:
             "protocol_version": PROTOCOL_VERSION,
             "event": event,
         }
-        frame = json.dumps(payload, separators=(",", ":")) + "\n"
+        try:
+            frame = json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n"
+        except (TypeError, ValueError):
+            return False
         if len(frame.encode("utf-8")) > MAX_FRAME_BYTES:
             return False
         try:
@@ -840,7 +844,9 @@ class BuddyClient:
         if detail is not None:
             event["detail"] = detail
         if progress is not None:
-            event["progress"] = float(progress)
+            p = float(progress)
+            if math.isfinite(p):
+                event["progress"] = p
         t_dict = _target_to_dict(target)
         if t_dict is not None:
             event["target"] = t_dict
@@ -927,7 +933,7 @@ class BuddyClient:
         }
         if hwnd is not None:
             cmd["hwnd"] = hwnd
-        frame = json.dumps(cmd, separators=(",", ":")) + "\n"
+        frame = json.dumps(cmd, separators=(",", ":"), allow_nan=False) + "\n"
 
         with self._sync_lock:
             try:
@@ -965,6 +971,7 @@ class BuddyClient:
                     "token": token,
                 },
                 separators=(",", ":"),
+                allow_nan=False,
             )
             + "\n"
         )
@@ -991,7 +998,7 @@ class BuddyClient:
         }
         if session is not None:
             cmd["session"] = session
-        frame = json.dumps(cmd, separators=(",", ":")) + "\n"
+        frame = json.dumps(cmd, separators=(",", ":"), allow_nan=False) + "\n"
         with self._sync_lock:
             try:
                 self._sync_transport.write_frame(frame)
@@ -1014,7 +1021,12 @@ class BuddyClient:
             return None
         token = self._allocate_token()
         frame = (
-            json.dumps({"cmd": "ping", "token": token}, separators=(",", ":")) + "\n"
+            json.dumps(
+                {"cmd": "ping", "token": token},
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            + "\n"
         )
         with self._sync_lock:
             try:

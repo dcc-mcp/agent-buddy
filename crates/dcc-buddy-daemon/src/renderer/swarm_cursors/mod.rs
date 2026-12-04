@@ -113,6 +113,25 @@ impl SwarmOverlayHandle {
         self.inner.clear();
     }
 
+    /// Synchronously hide and flush the overlay surface within `timeout`.
+    pub fn yield_sync(&self, timeout: std::time::Duration) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.yield_sync(timeout)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = timeout;
+            true
+        }
+    }
+
+    /// Restore overlay visibility after a yield handoff.
+    pub fn restore(&self) {
+        #[cfg(windows)]
+        self.inner.restore();
+    }
+
     /// Stop the overlay cleanly and release its native window and render thread.
     pub fn stop(&mut self) {
         #[cfg(windows)]

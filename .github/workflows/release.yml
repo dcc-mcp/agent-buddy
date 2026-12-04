@@ -124,6 +124,9 @@ jobs:
           ]
           repo = os.environ["REPO"]
           url = f"https://github.com/{repo}/releases/download/{tag}/{archive_name}"
+          # Matches dcc-mcp-cli InstallManifest (#[serde(deny_unknown_fields)]):
+          # runtime metadata (protocol_version: 2, daemon.binary) is validated from
+          # `dcc-buddy-daemon manifest` stdout during `dccmcp components ensure dcc-buddy`.
           manifest = {
               "schema_version": 1,
               "name": "dcc-buddy",
@@ -197,12 +200,15 @@ jobs:
           sha256sum * > SHA256SUMS.txt
 
       - name: Sign release artifacts with minisign (if configured)
-        if: ${{ env.MINISIGN_PRIVATE_KEY != '' }}
         env:
           MINISIGN_PRIVATE_KEY: ${{ secrets.MINISIGN_PRIVATE_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         shell: bash
         run: |
+          if [ -z "${MINISIGN_PRIVATE_KEY:-}" ]; then
+            echo "MINISIGN_PRIVATE_KEY not configured; skipping minisign signatures"
+            exit 0
+          fi
           sudo apt-get update && sudo apt-get install -y minisign || true
           if command -v minisign >/dev/null 2>&1; then
             printf '%s\n' "$MINISIGN_PRIVATE_KEY" > /tmp/minisign.key

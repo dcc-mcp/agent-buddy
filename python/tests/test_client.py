@@ -278,6 +278,41 @@ class TestBuddyClientV2(unittest.TestCase):
         self.assertEqual(first["event"]["type"], "session_start")
         self.assertEqual(first["event"]["role"], "rig")
 
+    def test_non_finite_progress_is_omitted_and_invalid_nan_emit_is_rejected(self) -> None:
+        emit_t = _MockTransport()
+        sync_t = _MockTransport()
+        client = BuddyClient(
+            endpoint="mock://buddy",
+            emit_transport=emit_t,
+            sync_transport=sync_t,
+        )
+
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            self.assertTrue(
+                client.emit_status(
+                    "s1",
+                    BuddyStatus.BUSY,
+                    detail="cooking",
+                    progress=bad_val,
+                )
+            )
+        # Raw emit with NaN must never serialize invalid JSON or raise
+        self.assertFalse(
+            client.emit(
+                {"type": "status", "session": "s1", "status": "busy", "progress": float("nan")}
+            )
+        )
+
+        deadline = time.monotonic() + 2.0
+        while len(emit_t.frames) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        self.assertEqual(len(emit_t.frames), 3)
+        for frame in emit_t.frames:
+            parsed = json.loads(frame)
+            self.assertEqual(parsed["event"]["status"], "busy")
+            self.assertNotIn("progress", parsed["event"])
+
     @unittest.skipUnless(sys.platform == "win32", "Windows named pipe test")
     def test_windows_overlapped_pipe_respects_timeout_on_silent_server(self) -> None:
         import ctypes

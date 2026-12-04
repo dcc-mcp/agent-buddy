@@ -18,6 +18,7 @@ use dcc_buddy_protocol::skin::{
     SwarmBodyShape, SwarmCursorEvent, SwarmCursorLod, SwarmDockMode, SwarmOverlaySettings,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
@@ -66,6 +67,8 @@ enum PendingOp {
     Event(Box<SwarmCursorEvent>),
     Configure(Box<SwarmOverlaySettings>),
     Clear,
+    Yield(mpsc::SyncSender<bool>),
+    Restore,
 }
 
 struct SharedQueue {
@@ -144,6 +147,45 @@ impl WindowsSwarmOverlay {
         if let Ok(mut guard) = self.queue.ops.lock() {
             guard.clear();
             guard.push(PendingOp::Clear);
+        }
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.hwnd_raw as *mut _)),
+                WM_SWARM_WAKE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+
+    pub(super) fn yield_sync(&self, timeout: Duration) -> bool {
+        if self.queue.stop.load(Ordering::Acquire) {
+            return true;
+        }
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if let Ok(mut guard) = self.queue.ops.lock() {
+            guard.clear();
+            guard.push(PendingOp::Yield(ack_tx));
+        } else {
+            return false;
+        }
+        let posted = unsafe {
+            PostMessageW(
+                Some(HWND(self.hwnd_raw as *mut _)),
+                WM_SWARM_WAKE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+        if posted.is_err() {
+            return false;
+        }
+        ack_rx.recv_timeout(timeout).unwrap_or(false)
+    }
+
+    pub(super) fn restore(&self) {
+        if let Ok(mut guard) = self.queue.ops.lock() {
+            guard.push(PendingOp::Restore);
         }
         unsafe {
             let _ = PostMessageW(
@@ -627,6 +669,7 @@ fn run_overlay_thread(
     let mut last_tick = Instant::now();
     let mut last_export = Instant::now() - Duration::from_secs(1);
     let mut visible = true;
+    let mut yielded = false;
     let mut was_non_empty = false;
     let mut prev_dirty: Vec<[i32; 4]> = Vec::new();
     let mut need_full_clear = true;
@@ -665,10 +708,56 @@ fn run_overlay_thread(
                     crate::renderer::platform::set_active_frame_accent_rgb(pr, pg, pb);
                 }
                 PendingOp::Event(event) => scene.apply_event(*event, bounds, now),
+                PendingOp::Yield(ack_tx) => {
+                    yielded = true;
+                    scene.clear();
+                    surface.pixels_mut().fill(0);
+                    need_full_clear = true;
+                    prev_dirty.clear();
+                    let dst_pt = POINT {
+                        x: bounds[0],
+                        y: bounds[1],
+                    };
+                    let size = SIZE {
+                        cx: surface.width,
+                        cy: surface.height,
+                    };
+                    let src_pt = POINT { x: 0, y: 0 };
+                    let blend = BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        BlendFlags: 0,
+                        SourceConstantAlpha: 255,
+                        AlphaFormat: AC_SRC_ALPHA as u8,
+                    };
+                    unsafe {
+                        let _ = UpdateLayeredWindow(
+                            hwnd,
+                            None,
+                            Some(&dst_pt),
+                            Some(&size),
+                            Some(surface.dc),
+                            Some(&src_pt),
+                            COLORREF(0),
+                            Some(&blend),
+                            ULW_ALPHA,
+                        );
+                        if visible {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
+                        let _ = DwmFlush();
+                    }
+                    visible = false;
+                    let hidden = unsafe { !IsWindowVisible(hwnd).as_bool() };
+                    let _ = ack_tx.send(hidden);
+                }
+                PendingOp::Restore => {
+                    yielded = false;
+                    need_full_clear = true;
+                }
             }
         }
 
-        if bounds[2] <= 0 || bounds[3] <= 0 {
+        if yielded || bounds[2] <= 0 || bounds[3] <= 0 {
             if visible {
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);

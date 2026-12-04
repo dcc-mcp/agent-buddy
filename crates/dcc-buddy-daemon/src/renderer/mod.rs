@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dcc_buddy_protocol::skin::{
     SwarmCursorEffect, SwarmCursorEvent, SwarmCursorSpace, SwarmCursorTool, SwarmGoopMood,
@@ -873,6 +873,7 @@ pub struct NativeOverlayRenderer {
     skin: SwarmSkinSpec,
     yielded: AtomicBool,
     overlays: Mutex<HashMap<u64, SwarmOverlayHandle>>,
+    last_snapshot: Mutex<Option<DaemonSnapshot>>,
 }
 
 impl NativeOverlayRenderer {
@@ -882,6 +883,7 @@ impl NativeOverlayRenderer {
             skin,
             yielded: AtomicBool::new(false),
             overlays: Mutex::new(HashMap::new()),
+            last_snapshot: Mutex::new(None),
         }
     }
 
@@ -983,6 +985,9 @@ impl OverlayRenderer for NativeOverlayRenderer {
     }
 
     fn on_snapshot(&self, snapshot: &DaemonSnapshot) {
+        if let Ok(mut last) = self.last_snapshot.lock() {
+            *last = Some(snapshot.clone());
+        }
         if self.yielded.load(Ordering::Acquire) || snapshot.yielded {
             return;
         }
@@ -1022,25 +1027,39 @@ impl OverlayRenderer for NativeOverlayRenderer {
 
     fn yield_overlay(&self, hwnd: Option<u64>) -> bool {
         self.yielded.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_millis(14);
+        let mut all_acked = true;
         if let Ok(overlays) = self.overlays.lock() {
             match hwnd {
                 Some(target) => {
                     if let Some(handle) = overlays.get(&target) {
-                        handle.clear();
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        all_acked &= handle.yield_sync(rem);
                     }
                 }
                 None => {
                     for handle in overlays.values() {
-                        handle.clear();
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        all_acked &= handle.yield_sync(rem);
                     }
                 }
             }
         }
-        true
+        all_acked
     }
 
     fn restore_overlay(&self) {
         self.yielded.store(false, Ordering::Release);
+        if let Ok(overlays) = self.overlays.lock() {
+            for handle in overlays.values() {
+                handle.restore();
+            }
+        }
+        let snap = self.last_snapshot.lock().ok().and_then(|g| g.clone());
+        if let Some(mut s) = snap {
+            s.yielded = false;
+            self.on_snapshot(&s);
+        }
     }
 }
 
@@ -1127,5 +1146,132 @@ mod tests {
         assert_eq!(ev.role.as_deref(), Some("rig"));
         assert_eq!(ev.color.as_deref(), Some(BuddyRole::Rig.spec().primary_hex));
         assert_eq!(ev.mood, Some(SwarmGoopMood::Work));
+    }
+
+    #[test]
+    fn native_renderer_yield_and_restore_sync_ack_semantics() {
+        let renderer = NativeOverlayRenderer::new(None);
+        let snap = DaemonSnapshot {
+            protocol_version: 2,
+            seq: 1,
+            timestamp_ms: 100,
+            yielded: false,
+            active_focus: None,
+            sessions: vec![SessionSnapshot {
+                session: "s1".into(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: "Lead".into(),
+                dcc_type: None,
+                status: BuddyStatus::Idle,
+                detail: None,
+                progress: None,
+                orav_phase: None,
+                orav_ok: None,
+                active_interaction: None,
+                target: None,
+                spawned_at_ms: 100,
+                updated_at_ms: 100,
+            }],
+            recent_events: vec![],
+        };
+        renderer.on_snapshot(&snap);
+        assert!(renderer.yield_overlay(None));
+        assert!(renderer.yielded.load(Ordering::Acquire));
+        renderer.restore_overlay();
+        assert!(!renderer.yielded.load(Ordering::Acquire));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_overlay_yield_sync_hides_window_and_restore_recovers() {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, RegisterClassW,
+            SW_SHOWNOACTIVATE, ShowWindow, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        use windows::core::PCWSTR;
+
+        unsafe extern "system" fn test_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wp: WPARAM,
+            lp: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+
+        let class_name: Vec<u16> = OsStr::new("DCC.Buddy.YieldTestTarget")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let title: Vec<u16> = OsStr::new("Target")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(test_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = RegisterClassW(&wc);
+        }
+        let target = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                WS_POPUP,
+                40,
+                40,
+                320,
+                240,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }
+        .expect("create target test window");
+        unsafe {
+            let _ = ShowWindow(target, SW_SHOWNOACTIVATE);
+        }
+
+        let mut handle = SwarmOverlayHandle::start(SwarmOverlayConfig {
+            target_window_handle: target.0 as usize as u64,
+            capture_visible: false,
+            export_frame_path: None,
+            initial_settings: SwarmOverlaySettings::default(),
+        })
+        .expect("start overlay");
+
+        let overlay_hwnd = HWND(handle.overlay_window_handle() as usize as *mut _);
+        assert!(unsafe { IsWindowVisible(overlay_hwnd).as_bool() });
+
+        let acked = handle.yield_sync(Duration::from_millis(25));
+        assert!(acked, "yield_sync must hide overlay window and ACK");
+        assert!(
+            !unsafe { IsWindowVisible(overlay_hwnd).as_bool() },
+            "overlay HWND must be hidden after yield_sync"
+        );
+
+        handle.restore();
+        // Give the overlay thread a timer tick to re-show
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            unsafe { IsWindowVisible(overlay_hwnd).as_bool() },
+            "overlay HWND must become visible again after restore"
+        );
+
+        handle.stop();
+        unsafe {
+            let _ = DestroyWindow(target);
+        }
     }
 }
