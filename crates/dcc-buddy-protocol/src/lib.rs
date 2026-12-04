@@ -4,6 +4,9 @@
 //! transport (`\\.\pipe\dcc-buddy-v1` on Windows, `~/.dcc-mcp/buddy.sock` on
 //! macOS/Linux).
 
+pub mod roster;
+pub use roster::{BuddyAccessory, BuddyRole, BuddyRoleSpec};
+
 use serde::{Deserialize, Serialize};
 
 /// Protocol schema version embedded in envelope frames.
