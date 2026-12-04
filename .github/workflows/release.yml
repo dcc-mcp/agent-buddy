@@ -1,0 +1,225 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-targets:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            daemon_asset: dcc-buddy-daemon-windows-x86_64.exe
+            cli_asset: dcc-buddy-windows-x86_64.exe
+            ext: .exe
+            archive_ext: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            daemon_asset: dcc-buddy-daemon-linux-x86_64
+            cli_asset: dcc-buddy-linux-x86_64
+            ext: ""
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            daemon_asset: dcc-buddy-daemon-darwin-aarch64
+            cli_asset: dcc-buddy-darwin-aarch64
+            ext: ""
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            daemon_asset: dcc-buddy-daemon-darwin-x86_64
+            cli_asset: dcc-buddy-darwin-x86_64
+            ext: ""
+            archive_ext: tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build release binaries
+        run: cargo build --release --target ${{ matrix.target }} -p dcc-buddy-daemon --bins
+
+      - name: Package release archive & install manifest
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+          DAEMON_ASSET: ${{ matrix.daemon_asset }}
+          CLI_ASSET: ${{ matrix.cli_asset }}
+          BIN_EXT: ${{ matrix.ext }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          import hashlib, json, os, shutil, tarfile, zipfile
+          from pathlib import Path
+
+          tag = os.environ.get("INPUT_TAG") or os.environ["GITHUB_REF_NAME"]
+          version = tag.lstrip("v")
+          target = os.environ["TARGET"]
+          ext = os.environ["BIN_EXT"]
+          bin_dir = Path("target") / target / "release"
+          dist = Path("dist")
+          stage = dist / "stage"
+          stage.mkdir(parents=True, exist_ok=True)
+
+          daemon_bin = f"dcc-buddy-daemon{ext}"
+          cli_bin = f"dcc-buddy{ext}"
+          shutil.copy2(bin_dir / daemon_bin, stage / daemon_bin)
+          shutil.copy2(bin_dir / cli_bin, stage / cli_bin)
+          shutil.copy2(bin_dir / daemon_bin, dist / os.environ["DAEMON_ASSET"])
+          shutil.copy2(bin_dir / cli_bin, dist / os.environ["CLI_ASSET"])
+          for doc in ("LICENSE", "README.md"):
+              shutil.copy2(doc, stage / doc)
+          shutil.copytree("assets", stage / "assets", dirs_exist_ok=True)
+
+          archive_name = f"dcc-buddy-{version}-{target}.{os.environ['ARCHIVE_EXT']}"
+          archive_path = dist / archive_name
+          if os.environ["ARCHIVE_EXT"] == "zip":
+              with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                  for p in sorted(stage.rglob("*")):
+                      if p.is_file():
+                          zf.write(p, p.relative_to(stage).as_posix())
+          else:
+              with tarfile.open(archive_path, "w:gz") as tf:
+                  for p in sorted(stage.rglob("*")):
+                      tf.add(p, arcname=p.relative_to(stage).as_posix())
+
+          def sha256(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          install_dirs = sorted(
+              p.relative_to(stage).as_posix()
+              for p in stage.rglob("*")
+              if p.is_dir()
+          )
+          install_files = [
+              {"path": p.relative_to(stage).as_posix(), "sha256": sha256(p)}
+              for p in sorted(stage.rglob("*"))
+              if p.is_file()
+          ]
+          repo = os.environ["REPO"]
+          url = f"https://github.com/{repo}/releases/download/{tag}/{archive_name}"
+          manifest = {
+              "schema_version": 1,
+              "name": "dcc-buddy",
+              "version": version,
+              "target": target,
+              "asset": {
+                  "name": archive_name,
+                  "url": url,
+                  "sha256": sha256(archive_path),
+              },
+              "install": {
+                  "directories": install_dirs,
+                  "files": install_files,
+              },
+          }
+          manifest_path = dist / f"dcc-buddy-install-manifest-{target}.json"
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          shutil.rmtree(stage)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  macos-universal2:
+    name: Build macOS universal2 sidecar
+    needs: build-targets
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*-apple-darwin
+          path: raw-darwin
+          merge-multiple: true
+      - name: Create universal2 binaries via lipo
+        run: |
+          mkdir -p dist-universal2
+          chmod +x raw-darwin/dcc-buddy-daemon-darwin-aarch64 raw-darwin/dcc-buddy-daemon-darwin-x86_64
+          chmod +x raw-darwin/dcc-buddy-darwin-aarch64 raw-darwin/dcc-buddy-darwin-x86_64
+          lipo -create -output dist-universal2/dcc-buddy-daemon-macos-universal2 \
+            raw-darwin/dcc-buddy-daemon-darwin-aarch64 \
+            raw-darwin/dcc-buddy-daemon-darwin-x86_64
+          lipo -create -output dist-universal2/dcc-buddy-macos-universal2 \
+            raw-darwin/dcc-buddy-darwin-aarch64 \
+            raw-darwin/dcc-buddy-darwin-x86_64
+          chmod +x dist-universal2/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-universal2
+          path: dist-universal2/*
+
+  publish:
+    name: Checksums, Minisign & GitHub Release
+    needs: [build-targets, macos-universal2]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and .sha256 sidecars
+        shell: bash
+        run: |
+          cd artifacts
+          rm -f SHA256SUMS.txt *.sha256
+          for f in *; do
+            [ -f "$f" ] || continue
+            sha256sum "$f" > "${f}.sha256"
+          done
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Sign release artifacts with minisign (if configured)
+        if: ${{ env.MINISIGN_PRIVATE_KEY != '' }}
+        env:
+          MINISIGN_PRIVATE_KEY: ${{ secrets.MINISIGN_PRIVATE_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y minisign || true
+          if command -v minisign >/dev/null 2>&1; then
+            printf '%s\n' "$MINISIGN_PRIVATE_KEY" > /tmp/minisign.key
+            chmod 600 /tmp/minisign.key
+            for f in artifacts/SHA256SUMS.txt artifacts/*.zip artifacts/*.tar.gz artifacts/dcc-buddy-daemon-*; do
+              [ -f "$f" ] || continue
+              case "$f" in
+                *.sha256|*.minisig) continue ;;
+              esac
+              printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s /tmp/minisign.key -m "$f"
+            done
+            rm -f /tmp/minisign.key
+          fi
+
+      - name: Upload GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          draft: false
+          generate_release_notes: true

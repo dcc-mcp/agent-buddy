@@ -50,15 +50,18 @@ dcc-buddy/
 ```bash
 cargo test --workspace
 cargo run -p dcc-buddy-daemon -- --version
+cargo run -p dcc-buddy-daemon --bin dcc-buddy -- manifest
 ```
 
 ### Python Thin Client (Zero Dependencies)
 
 ```python
-from dcc_buddy import BuddyClient, BuddyPhase, BuddyMood
+from dcc_buddy import BuddyClient, BuddyRole, BuddyStatus, OravPhase
 
 client = BuddyClient.try_connect()
-client.emit_phase(BuddyPhase.OBSERVE, summary="Scanning Maya viewport", mood=BuddyMood.CURIOUS)
+client.session_start("lead", role=BuddyRole.LEAD, label="Lead Orchestrator")
+client.emit_status("lead", BuddyStatus.CAPTURE, detail="Scanning Maya viewport")
+client.emit_orav("lead", OravPhase.OBSERVE)
 ack = client.yield_overlay(hwnd=0x001A0B2C, timeout_ms=15)
 ```
 
