@@ -71,20 +71,17 @@ Add `dcc-buddy-client` and `dcc-buddy-protocol` to `Cargo.toml`, then emit non-b
 
 ```rust
 use dcc_buddy_client::BuddyClient;
-use dcc_buddy_protocol::{BuddyEvent, BuddyMood, BuddyPhase};
+use dcc_buddy_protocol::{BuddyRole, BuddyStatus, OravPhase};
 
-let client = BuddyClient::try_connect();
+let client = BuddyClient::global();
 
 // Fire-and-forget (< 5 us send, < 2 ns no-op when daemon is absent)
-client.emit(BuddyEvent::PhaseChanged {
-    session_id: "rig-session-01".into(),
-    phase: BuddyPhase::Observe,
-    summary: Some("Capturing Blender Pose Mode".into()),
-    mood: Some(BuddyMood::Focused),
-});
+client.session_start("rig-01", BuddyRole::Rig, Some("lead"), "Rig Helper", Some("maya"), None);
+client.status("rig-01", BuddyStatus::Capture, Some("Capturing viewport"), None, None);
+client.orav("rig-01", OravPhase::Observe, None, None, None);
 
 // Synchronous occlusion handoff before a pixels_only capture (15 ms budget)
-let _ack = client.yield_overlay(hwnd, 500 /* ttl_ms */, 15 /* timeout_ms */);
+let ack = client.yield_overlay_default(Some(hwnd));
 ```
 
 ---
@@ -94,16 +91,13 @@ let _ack = client.yield_overlay(hwnd, 500 /* ttl_ms */, 15 /* timeout_ms */);
 The Python client has zero third-party runtime dependencies and is safe to import inside Maya, Blender, Houdini, Unreal, or standalone scripts:
 
 ```python
-from dcc_buddy import BuddyClient, BuddyMood, BuddyPhase
+from dcc_buddy import BuddyClient, BuddyStatus, OravPhase
 
 client = BuddyClient.try_connect()
 
-# Report ORAV progress from a DCC adapter or script
-client.emit_phase(
-    BuddyPhase.ACT,
-    summary="Posing forearm.L at frame 42",
-    mood=BuddyMood.FOCUSED,
-)
+# Report status & ORAV progress from a DCC adapter or script
+client.emit_status("rig-01", BuddyStatus.BUSY, detail="Posing forearm.L at frame 42", progress=0.5)
+client.emit_orav("rig-01", OravPhase.ACT)
 
 # Before taking a zero-trust window screenshot, ask the overlay to hide
 ack = client.yield_overlay(hwnd=0x001A0B2C, timeout_ms=15)
@@ -116,14 +110,14 @@ ack = client.yield_overlay(hwnd=0x001A0B2C, timeout_ms=15)
 Any language or shell script can talk directly to the daemon with one JSON object per line:
 
 ```json
-{"protocol_version":1,"kind":"event","payload":{"type":"phase_changed","session_id":"lead","phase":"observe","summary":"Scanning Houdini viewport"}}
-{"protocol_version":1,"kind":"command","token":"cap-42","payload":{"type":"yield_overlay","hwnd":1706796,"ttl_ms":500}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"lead","status":"capture","detail":"Scanning Houdini viewport"}}
+{"cmd":"yield_overlay","protocol_version":2,"hwnd":1706796,"token":42,"ttl_ms":500}
 ```
 
 The daemon replies to `yield_overlay` with a matching `token` after hiding the overlay surface:
 
 ```json
-{"protocol_version":1,"kind":"ack","token":"cap-42","hidden":true}
+{"token":42,"yielded":true,"elapsed_ms":1}
 ```
 
 If the caller crashes before restoring the overlay, the daemon automatically restores it after `ttl_ms` (default `500 ms`).

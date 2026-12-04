@@ -1,22 +1,30 @@
-//! Wire protocol types and endpoint definitions for `dcc-buddy`.
+//! Wire protocol types and endpoint definitions for `dcc-buddy` (RFC-0002 v2).
 //!
 //! Frames are serialized as newline-delimited JSON (JSONL) over the local IPC
 //! transport (`\\.\pipe\dcc-buddy-v1` on Windows, `~/.dcc-mcp/buddy.sock` on
 //! macOS/Linux).
 
 pub mod roster;
+pub mod skin;
+
 pub use roster::{BuddyAccessory, BuddyRole, BuddyRoleSpec};
 
 use serde::{Deserialize, Serialize};
 
 /// Protocol schema version embedded in envelope frames.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Maximum JSONL frame size (256 KiB).
+pub const MAX_FRAME_BYTES: usize = 262_144;
 
 /// Environment variable that overrides the default IPC endpoint.
 pub const ENV_ENDPOINT: &str = "DCC_BUDDY_ENDPOINT";
 
 /// Environment variable that disables buddy IPC (forces headless no-op).
 pub const ENV_DISABLE: &str = "DCC_BUDDY_DISABLE";
+
+/// Environment variable that overrides the read-only HTTP/WS/SSE bind address.
+pub const ENV_HTTP_ADDR: &str = "DCC_BUDDY_HTTP_ADDR";
 
 /// Default IPC endpoint for the current target platform.
 #[cfg(windows)]
@@ -26,11 +34,32 @@ pub const DEFAULT_ENDPOINT: &str = r"\\.\pipe\dcc-buddy-v1";
 #[cfg(not(windows))]
 pub const DEFAULT_ENDPOINT: &str = "~/.dcc-mcp/buddy.sock";
 
+/// Default read-only HTTP/WS/SSE bind address.
+pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:9770";
+
 /// Default bounded wait budget (milliseconds) for atomic overlay handoff.
 pub const DEFAULT_YIELD_TIMEOUT_MS: u64 = 15;
 
 /// Default auto-restore fail-safe TTL (milliseconds) for a yielded overlay.
 pub const DEFAULT_YIELD_TTL_MS: u64 = 500;
+
+/// Default bounded wait budget (milliseconds) for synchronous Query/Ping probes.
+pub const DEFAULT_QUERY_TIMEOUT_MS: u64 = 200;
+
+/// Minimum interval (milliseconds) between surfacing consecutive `SessionStart` spawns.
+pub const DEFAULT_SPAWN_STAGGER_MS: u64 = 220;
+
+/// Auto-decay delay (milliseconds) from `Done` back to `Idle`.
+pub const DEFAULT_DONE_DECAY_MS: u64 = 2_400;
+
+/// Auto-decay delay (milliseconds) from `Failed` back to `Idle`.
+pub const DEFAULT_FAILED_DECAY_MS: u64 = 6_000;
+
+/// Safety TTL (milliseconds) for stuck `Interaction` (`Begin`/`Update`) states.
+pub const DEFAULT_INTERACTION_TTL_MS: u64 = 5_000;
+
+/// Bounded ring-buffer capacity for `DaemonSnapshot::recent_events`.
+pub const RECENT_EVENTS_CAPACITY: usize = 128;
 
 /// Resolve the active IPC endpoint, honoring `DCC_BUDDY_ENDPOINT` and expanding
 /// leading `~/` on Unix platforms.
@@ -44,6 +73,27 @@ pub fn resolve_endpoint() -> String {
     expand_tilde(DEFAULT_ENDPOINT)
 }
 
+/// Resolve the `~/.dcc-mcp` runtime state directory.
+pub fn resolve_runtime_dir() -> std::path::PathBuf {
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        let base = home.trim_end_matches(['/', '\\']);
+        if !base.is_empty() {
+            return std::path::PathBuf::from(base).join(".dcc-mcp");
+        }
+    }
+    std::env::temp_dir().join("dcc-mcp")
+}
+
+/// Resolve the runtime discovery file path (`~/.dcc-mcp/buddy-daemon.json`).
+pub fn resolve_discovery_path() -> std::path::PathBuf {
+    resolve_runtime_dir().join("buddy-daemon.json")
+}
+
+/// Resolve the single-instance lock file path (`~/.dcc-mcp/buddy-daemon.lock`).
+pub fn resolve_lock_path() -> std::path::PathBuf {
+    resolve_runtime_dir().join("buddy-daemon.lock")
+}
+
 fn expand_tilde(path: &str) -> String {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
@@ -53,27 +103,108 @@ fn expand_tilde(path: &str) -> String {
     path.to_string()
 }
 
-/// Closed-loop ORAV (Observe -> Reflect -> Act -> Verify) execution phase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Seven core companion statuses defined by RFC-0002 §3.1.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum BuddyPhase {
-    Standby,
+pub enum BuddyStatus {
+    #[default]
+    Idle,
+    Capture,
+    Search,
+    Busy,
+    Connecting,
+    Done,
+    Failed,
+}
+
+impl BuddyStatus {
+    /// All 7 canonical statuses in ascending priority order.
+    pub const ALL: [Self; 7] = [
+        Self::Idle,
+        Self::Done,
+        Self::Search,
+        Self::Busy,
+        Self::Capture,
+        Self::Connecting,
+        Self::Failed,
+    ];
+
+    /// Numeric priority enforced by the RFC-0002 reducer:
+    /// `Failed (6) > Connecting (5) > Capture (4) > Busy (3) > Search (2) > Done (1) > Idle (0)`.
+    #[must_use]
+    pub const fn priority(self) -> u8 {
+        match self {
+            Self::Idle => 0,
+            Self::Done => 1,
+            Self::Search => 2,
+            Self::Busy => 3,
+            Self::Capture => 4,
+            Self::Connecting => 5,
+            Self::Failed => 6,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Capture => "capture",
+            Self::Search => "search",
+            Self::Busy => "busy",
+            Self::Connecting => "connecting",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl std::str::FromStr for BuddyStatus {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "idle" => Ok(Self::Idle),
+            "capture" => Ok(Self::Capture),
+            "search" => Ok(Self::Search),
+            "busy" => Ok(Self::Busy),
+            "connecting" => Ok(Self::Connecting),
+            "done" => Ok(Self::Done),
+            "failed" => Ok(Self::Failed),
+            other => Err(format!("unknown BuddyStatus: {other}")),
+        }
+    }
+}
+
+/// Closed-loop ORAV (Observe -> Reflect -> Act -> Verify) execution phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OravPhase {
     Observe,
     Reflect,
     Act,
     Verify,
 }
 
-/// Companion mood / status tint displayed on the top-bezel tab and cursors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+impl OravPhase {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Reflect => "reflect",
+            Self::Act => "act",
+            Self::Verify => "verify",
+        }
+    }
+}
+
+/// Lifecycle phase of an agent-attributed UI interaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum BuddyMood {
-    Idle,
-    Curious,
-    Focused,
-    Success,
-    Warning,
-    Error,
+pub enum InteractionPhase {
+    Begin,
+    Update,
+    End,
+    Cancel,
 }
 
 /// Normalized or physical screen coordinate used by Voxel Hands and Param Rays.
@@ -83,46 +214,93 @@ pub struct ScreenPoint {
     pub y: f64,
 }
 
+/// Screen-space rectangle for UI element targets.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScreenRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Kind of agent-attributed input interaction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InteractionKind {
+    Type { text_len: usize },
+    Click { button: String },
+    LongPress { hold_ms: u64 },
+    Drag { from: ScreenPoint, to: ScreenPoint },
+    Scrub { value: f64 },
+}
+
+/// Target window / application / UI element reference.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TargetRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, alias = "window_id", skip_serializing_if = "Option::is_none")]
+    pub hwnd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<ScreenRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 /// One-way fire-and-forget lifecycle events emitted by DCC-MCP Gateway,
-/// DCC-CUA Host, or `dcc-mcp-obs`.
+/// `dccmcp` CLI, `dcc-cua` Host, Python DCC adapters, or `dcc-mcp-obs`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BuddyEvent {
-    /// ORAV phase transition event.
-    Phase {
-        phase: BuddyPhase,
+    SessionStart {
+        session: String,
+        #[serde(default)]
+        role: BuddyRole,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        mood: Option<BuddyMood>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_id: Option<String>,
+        parent: Option<String>,
+        label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dcc_type: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        hwnd: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tool_name: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary: Option<String>,
+        target: Option<TargetRef>,
     },
-    /// Triggers a directional LiDAR laser scan across a window or desktop.
-    LidarScan {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        hwnd: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
+    SessionEnd {
+        session: String,
     },
-    /// Moves a Voxel Hand / Swarm Cursor or draws a Precision Param Ray.
-    CursorMove {
-        agent_id: String,
-        target: ScreenPoint,
+    Status {
+        session: String,
+        status: BuddyStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        param_origin: Option<ScreenPoint>,
+        detail: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
+        progress: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<TargetRef>,
     },
-    /// Declares a privacy-blur / spotlight recording hint for `dcc-mcp-obs`.
+    Interaction {
+        session: String,
+        kind: InteractionKind,
+        target: TargetRef,
+        phase: InteractionPhase,
+    },
+    Orav {
+        session: String,
+        phase: OravPhase,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ok: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<TargetRef>,
+    },
+    Focus {
+        session: String,
+        target: TargetRef,
+    },
     Spotlight {
         active: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,9 +338,87 @@ pub struct YieldOverlayAck {
     pub elapsed_ms: u64,
 }
 
+/// Synchronous response returned by [`BuddyCommand::Query`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuerySnapshotAck {
+    pub token: u64,
+    pub snapshot: DaemonSnapshot,
+}
+
+/// Synchronous response returned by [`BuddyCommand::Ping`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PongAck {
+    pub pong: u64,
+    pub version: String,
+    pub protocol_version: u32,
+    pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_addr: Option<String>,
+}
+
+/// Active or recent UI interaction state tracked per session by the reducer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InteractionState {
+    pub kind: InteractionKind,
+    pub target: TargetRef,
+    pub phase: InteractionPhase,
+    pub started_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+/// Sequenced event entry stored in `DaemonSnapshot::recent_events`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimestampedBuddyEvent {
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub event: BuddyEvent,
+}
+
+/// Per-session reduced state exposed in [`DaemonSnapshot`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub session: String,
+    pub role: BuddyRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dcc_type: Option<String>,
+    pub status: BuddyStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orav_phase: Option<OravPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orav_ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_interaction: Option<InteractionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<TargetRef>,
+    pub spawned_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+/// Complete daemon snapshot returned by `Query`, `GET /v1/snapshot`, and WS/SSE initial frames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DaemonSnapshot {
+    pub protocol_version: u32,
+    pub seq: u64,
+    pub timestamp_ms: u64,
+    pub yielded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_focus: Option<TargetRef>,
+    pub sessions: Vec<SessionSnapshot>,
+    #[serde(default)]
+    pub recent_events: Vec<TimestampedBuddyEvent>,
+}
+
 /// Bidirectional command envelope exchanged over the JSONL IPC stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum BuddyCommand {
     /// Fire-and-forget event frame (no response expected).
     Emit {
@@ -183,7 +439,15 @@ pub enum BuddyCommand {
         protocol_version: u32,
         token: u64,
     },
-    /// Lightweight liveness probe.
+    /// Synchronous reduced-state query expecting [`QuerySnapshotAck`].
+    Query {
+        #[serde(default = "default_protocol_version")]
+        protocol_version: u32,
+        token: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
+    /// Lightweight liveness probe expecting [`PongAck`].
     Ping { token: u64 },
 }
 
@@ -223,73 +487,241 @@ mod tests {
         assert_eq!(DEFAULT_ENDPOINT, r"\\.\pipe\dcc-buddy-v1");
         #[cfg(not(windows))]
         assert_eq!(DEFAULT_ENDPOINT, "~/.dcc-mcp/buddy.sock");
+        assert_eq!(PROTOCOL_VERSION, 2);
     }
 
     #[test]
-    fn phase_event_jsonl_roundtrip() {
-        let cmd = BuddyCommand::emit(BuddyEvent::Phase {
-            phase: BuddyPhase::Observe,
-            mood: Some(BuddyMood::Curious),
-            agent_id: Some("planner-1".into()),
-            dcc_type: Some("maya".into()),
-            hwnd: Some(0x1234),
-            tool_name: Some("get_scene_info".into()),
-            summary: Some("Inspecting viewport".into()),
-        });
-
-        let line = cmd.to_jsonl().expect("serialize");
-        assert!(line.ends_with('\n'));
-        let decoded = BuddyCommand::from_jsonl(&line).expect("deserialize");
-        assert_eq!(cmd, decoded);
+    fn buddy_status_priority_matches_rfc_0002() {
+        let ordered = [
+            BuddyStatus::Failed,
+            BuddyStatus::Connecting,
+            BuddyStatus::Capture,
+            BuddyStatus::Busy,
+            BuddyStatus::Search,
+            BuddyStatus::Done,
+            BuddyStatus::Idle,
+        ];
+        for pair in ordered.windows(2) {
+            assert!(
+                pair[0].priority() > pair[1].priority(),
+                "{:?} should outrank {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for s in BuddyStatus::ALL {
+            assert_eq!(s.as_str().parse::<BuddyStatus>().unwrap(), s);
+        }
     }
 
     #[test]
-    fn yield_overlay_roundtrip() {
-        let req = YieldOverlayRequest {
-            hwnd: Some(0xABCD),
-            token: 42,
-            ttl_ms: DEFAULT_YIELD_TTL_MS,
+    fn all_v2_events_roundtrip_jsonl() {
+        let target = TargetRef {
+            pid: Some(4242),
+            hwnd: Some(0x1A2B),
+            app: Some("maya".into()),
+            rect: Some(ScreenRect {
+                x: 10.0,
+                y: 20.0,
+                width: 800.0,
+                height: 600.0,
+            }),
+            element_ref: Some("perspView".into()),
+            label: Some("Perspective".into()),
         };
-        let cmd = BuddyCommand::YieldOverlay {
+
+        let events = vec![
+            BuddyEvent::SessionStart {
+                session: "lead-1".into(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: "Lead Orchestrator".into(),
+                dcc_type: Some("maya".into()),
+                target: Some(target.clone()),
+            },
+            BuddyEvent::SessionStart {
+                session: "rig-1".into(),
+                role: BuddyRole::Rig,
+                parent: Some("lead-1".into()),
+                label: "Rig Helper".into(),
+                dcc_type: Some("maya".into()),
+                target: None,
+            },
+            BuddyEvent::SessionEnd {
+                session: "rig-1".into(),
+            },
+            BuddyEvent::Status {
+                session: "lead-1".into(),
+                status: BuddyStatus::Busy,
+                detail: Some("Evaluating IK".into()),
+                progress: Some(0.5),
+                target: Some(target.clone()),
+            },
+            BuddyEvent::Interaction {
+                session: "lead-1".into(),
+                kind: InteractionKind::Type { text_len: 12 },
+                target: target.clone(),
+                phase: InteractionPhase::Begin,
+            },
+            BuddyEvent::Interaction {
+                session: "lead-1".into(),
+                kind: InteractionKind::Click {
+                    button: "left".into(),
+                },
+                target: target.clone(),
+                phase: InteractionPhase::End,
+            },
+            BuddyEvent::Interaction {
+                session: "lead-1".into(),
+                kind: InteractionKind::LongPress { hold_ms: 450 },
+                target: target.clone(),
+                phase: InteractionPhase::Update,
+            },
+            BuddyEvent::Interaction {
+                session: "lead-1".into(),
+                kind: InteractionKind::Drag {
+                    from: ScreenPoint { x: 10.0, y: 20.0 },
+                    to: ScreenPoint { x: 300.0, y: 400.0 },
+                },
+                target: target.clone(),
+                phase: InteractionPhase::Begin,
+            },
+            BuddyEvent::Interaction {
+                session: "lead-1".into(),
+                kind: InteractionKind::Scrub { value: 42.5 },
+                target: target.clone(),
+                phase: InteractionPhase::Update,
+            },
+            BuddyEvent::Orav {
+                session: "lead-1".into(),
+                phase: OravPhase::Verify,
+                ok: Some(true),
+                detail: Some("Verified joint orient".into()),
+                target: Some(target.clone()),
+            },
+            BuddyEvent::Focus {
+                session: "lead-1".into(),
+                target,
+            },
+            BuddyEvent::Spotlight {
+                active: true,
+                focus_hwnd: Some(99),
+                blur_hwnds: vec![101, 202],
+            },
+        ];
+
+        for event in events {
+            let cmd = BuddyCommand::emit(event);
+            let line = cmd.to_jsonl().expect("serialize");
+            assert!(line.ends_with('\n'));
+            let decoded = BuddyCommand::from_jsonl(&line).expect("deserialize");
+            assert_eq!(cmd, decoded);
+        }
+    }
+
+    #[test]
+    fn target_ref_accepts_window_id_alias_and_optional_app() {
+        let json = r#"{"pid":100,"window_id":999,"label":"Viewport"}"#;
+        let parsed: TargetRef = serde_json::from_str(json).expect("deserialize alias");
+        assert_eq!(parsed.pid, Some(100));
+        assert_eq!(parsed.hwnd, Some(999));
+        assert_eq!(parsed.app, None);
+        assert_eq!(parsed.label.as_deref(), Some("Viewport"));
+    }
+
+    #[test]
+    fn commands_and_acks_roundtrip() {
+        let yield_cmd = BuddyCommand::YieldOverlay {
             protocol_version: PROTOCOL_VERSION,
-            request: req.clone(),
+            request: YieldOverlayRequest {
+                hwnd: Some(0xABCD),
+                token: 42,
+                ttl_ms: DEFAULT_YIELD_TTL_MS,
+            },
         };
-
-        let line = cmd.to_jsonl().expect("serialize");
-        let decoded = BuddyCommand::from_jsonl(&line).expect("deserialize");
-        assert_eq!(cmd, decoded);
-
-        let ack = YieldOverlayAck {
-            token: req.token,
-            yielded: true,
-            elapsed_ms: 4,
-        };
-        let ack_json = serde_json::to_string(&ack).expect("serialize ack");
-        let ack_decoded: YieldOverlayAck = serde_json::from_str(&ack_json).expect("deserialize ack");
-        assert_eq!(ack, ack_decoded);
-    }
-
-    #[test]
-    fn cursor_and_spotlight_events_roundtrip() {
-        let cursor = BuddyCommand::emit(BuddyEvent::CursorMove {
-            agent_id: "swarm-2".into(),
-            target: ScreenPoint { x: 640.0, y: 360.0 },
-            param_origin: Some(ScreenPoint { x: 100.0, y: 40.0 }),
-            label: Some("bevel.offset".into()),
-        });
         assert_eq!(
-            BuddyCommand::from_jsonl(&cursor.to_jsonl().unwrap()).unwrap(),
-            cursor
+            BuddyCommand::from_jsonl(&yield_cmd.to_jsonl().unwrap()).unwrap(),
+            yield_cmd
         );
 
-        let spotlight = BuddyCommand::emit(BuddyEvent::Spotlight {
-            active: true,
-            focus_hwnd: Some(99),
-            blur_hwnds: vec![101, 202],
-        });
+        let query_cmd = BuddyCommand::Query {
+            protocol_version: PROTOCOL_VERSION,
+            token: 77,
+            session: Some("lead-1".into()),
+        };
         assert_eq!(
-            BuddyCommand::from_jsonl(&spotlight.to_jsonl().unwrap()).unwrap(),
-            spotlight
+            BuddyCommand::from_jsonl(&query_cmd.to_jsonl().unwrap()).unwrap(),
+            query_cmd
         );
+
+        let ping_cmd = BuddyCommand::Ping { token: 88 };
+        assert_eq!(
+            BuddyCommand::from_jsonl(&ping_cmd.to_jsonl().unwrap()).unwrap(),
+            ping_cmd
+        );
+
+        let pong = PongAck {
+            pong: 88,
+            version: "0.2.0".into(),
+            protocol_version: PROTOCOL_VERSION,
+            pid: 1234,
+            http_addr: Some("127.0.0.1:9770".into()),
+        };
+        let pong_dec: PongAck =
+            serde_json::from_str(&serde_json::to_string(&pong).unwrap()).unwrap();
+        assert_eq!(pong, pong_dec);
+
+        let snap = DaemonSnapshot {
+            protocol_version: PROTOCOL_VERSION,
+            seq: 5,
+            timestamp_ms: 1700000000,
+            yielded: false,
+            active_focus: Some(TargetRef {
+                app: Some("blender".into()),
+                ..Default::default()
+            }),
+            sessions: vec![SessionSnapshot {
+                session: "lead".into(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: "Lead".into(),
+                dcc_type: Some("blender".into()),
+                status: BuddyStatus::Capture,
+                detail: Some("Snapshot".into()),
+                progress: Some(0.75),
+                orav_phase: Some(OravPhase::Observe),
+                orav_ok: Some(true),
+                active_interaction: Some(InteractionState {
+                    kind: InteractionKind::Click {
+                        button: "left".into(),
+                    },
+                    target: TargetRef::default(),
+                    phase: InteractionPhase::Begin,
+                    started_at_ms: 100,
+                    updated_at_ms: 110,
+                }),
+                target: None,
+                spawned_at_ms: 10,
+                updated_at_ms: 110,
+            }],
+            recent_events: vec![TimestampedBuddyEvent {
+                seq: 5,
+                timestamp_ms: 1700000000,
+                event: BuddyEvent::Status {
+                    session: "lead".into(),
+                    status: BuddyStatus::Capture,
+                    detail: None,
+                    progress: None,
+                    target: None,
+                },
+            }],
+        };
+        let qack = QuerySnapshotAck {
+            token: 77,
+            snapshot: snap,
+        };
+        let qack_dec: QuerySnapshotAck =
+            serde_json::from_str(&serde_json::to_string(&qack).unwrap()).unwrap();
+        assert_eq!(qack, qack_dec);
     }
 }

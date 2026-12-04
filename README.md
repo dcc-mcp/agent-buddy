@@ -26,6 +26,9 @@ Standalone cross-platform visual AI companion daemon & thin IPC SDK for **DCC-MC
 ```text
 dcc-buddy/
 ├── Cargo.toml                              # Rust workspace
+├── vx.toml                                 # Unified VX toolchain manifest
+├── vx.lock                                 # Pinned VX toolchain lockfile
+├── justfile                                # Unified local & CI task runner recipes
 ├── crates/
 │   ├── dcc-buddy-protocol/                 # Wire types (BuddyEvent, BuddyCommand, YieldOverlay, endpoints)
 │   ├── dcc-buddy-client/                   # Thin non-blocking Rust client SDK with headless no-op
@@ -45,20 +48,23 @@ dcc-buddy/
 
 ## Quick Start
 
-### Rust Workspace
+### Development (`vx` + `just`)
 
 ```bash
-cargo test --workspace
-cargo run -p dcc-buddy-daemon -- --version
+vx just --list        # list unified local & CI recipes
+vx just test          # fmt-check + clippy + Rust tests + Python tests + daemon smoke
+vx just bench         # < 2 ns headless no-op benchmark
 ```
 
 ### Python Thin Client (Zero Dependencies)
 
 ```python
-from dcc_buddy import BuddyClient, BuddyPhase, BuddyMood
+from dcc_buddy import BuddyClient, BuddyRole, BuddyStatus, OravPhase
 
 client = BuddyClient.try_connect()
-client.emit_phase(BuddyPhase.OBSERVE, summary="Scanning Maya viewport", mood=BuddyMood.CURIOUS)
+client.session_start("lead", role=BuddyRole.LEAD, label="Lead Orchestrator")
+client.emit_status("lead", BuddyStatus.CAPTURE, detail="Scanning Maya viewport")
+client.emit_orav("lead", OravPhase.OBSERVE)
 ack = client.yield_overlay(hwnd=0x001A0B2C, timeout_ms=15)
 ```
 

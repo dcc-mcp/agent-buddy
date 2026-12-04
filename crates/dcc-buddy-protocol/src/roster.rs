@@ -183,6 +183,24 @@ impl BuddyRole {
     }
 }
 
+impl std::str::FromStr for BuddyRole {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "lead" | "master" | "orchestrator" => Ok(Self::Lead),
+            "model" | "sculpt" => Ok(Self::Model),
+            "rig" => Ok(Self::Rig),
+            "skin" | "weight" => Ok(Self::Skin),
+            "anim" | "animation" => Ok(Self::Anim),
+            "param" | "channel" => Ok(Self::Param),
+            "lookdev" | "light" | "render" => Ok(Self::Lookdev),
+            "code" | "script" | "docs" => Ok(Self::Code),
+            other => Err(format!("unknown BuddyRole: {other}")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,7 +222,10 @@ mod tests {
 
     #[test]
     fn all_roles_have_distinct_primary_colors_and_accessories() {
-        let colors: HashSet<_> = BuddyRole::ALL.iter().map(|r| r.spec().primary_hex).collect();
+        let colors: HashSet<_> = BuddyRole::ALL
+            .iter()
+            .map(|r| r.spec().primary_hex)
+            .collect();
         let props: HashSet<_> = BuddyRole::ALL
             .iter()
             .map(|r| format!("{:?}", r.spec().accessory))
