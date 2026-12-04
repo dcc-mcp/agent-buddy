@@ -536,11 +536,25 @@ impl OverlayWindow {
                 "new presenter instance is not owned by its renderer".into(),
             ));
         }
-        let instance = NEXT_OVERLAY_INSTANCE
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_add(1)
-            })
-            .map_err(|_| IndicatorError::Backend("presenter instance tokens exhausted".into()));
+        let instance = {
+            let mut cur = NEXT_OVERLAY_INSTANCE.load(Ordering::Acquire);
+            loop {
+                let Some(next) = cur.checked_add(1) else {
+                    break Err(IndicatorError::Backend(
+                        "presenter instance tokens exhausted".into(),
+                    ));
+                };
+                match NEXT_OVERLAY_INSTANCE.compare_exchange_weak(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(prev) => break Ok(prev),
+                    Err(actual) => cur = actual,
+                }
+            }
+        };
         let allocated = instance.as_ref().ok().copied();
         let result = instance.and_then(|instance| {
             unsafe {

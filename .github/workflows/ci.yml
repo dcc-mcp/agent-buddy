@@ -29,6 +29,7 @@ jobs:
           version: "0.9.38"
           cache-key-prefix: "vx-tools-v0.9.38"
           setup: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: vx just fmt-check
@@ -55,5 +56,6 @@ jobs:
           version: "0.9.38"
           cache-key-prefix: "vx-tools-v0.9.38"
           setup: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Run Python unit tests via vx + just
         run: vx just test-python

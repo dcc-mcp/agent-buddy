@@ -53,6 +53,7 @@ jobs:
           version: "0.9.38"
           cache-key-prefix: "vx-tools-v0.9.38"
           setup: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binaries via vx + just
