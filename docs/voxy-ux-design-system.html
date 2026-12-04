@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DCC-Buddy UI/UX Design System &amp; Vibemotion Spec</title>
+<style>
+  :root {
+    --bg: #080B12;
+    --surface: #0F1420;
+    --surface-2: #151C2C;
+    --border: rgba(148, 163, 184, 0.14);
+    --border-hi: rgba(56, 212, 248, 0.42);
+    --text: #F1F5F9;
+    --muted: #8B9BB4;
+    --cyan: #16B9E6;
+    --cyan-hi: #38D4F8;
+    --gold: #FACC15;
+    --violet: #8B5CF6;
+    --emerald: #10B981;
+    --crimson: #F43F5E;
+    --amber: #F59E0B;
+    --orange: #F97316;
+    --magenta: #EC4899;
+    --blue: #3B82F6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.5;
+    padding: 28px 28px 64px;
+    background-image:
+      radial-gradient(circle at 18% 0%, rgba(22,185,230,0.09), transparent 42%),
+      radial-gradient(circle at 86% 12%, rgba(139,92,246,0.07), transparent 38%);
+  }
+  .board { max-width: 1360px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+
+  /* Top Spec Header Bar */
+  .topbar {
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px 22px;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand-mark {
+    width: 38px; height: 38px; border-radius: 10px; position: relative;
+    background: linear-gradient(135deg, #16B9E6, #0E84EE);
+    box-shadow: 0 0 20px rgba(22,185,230,0.35);
+    display: grid; place-items: center;
+  }
+  .brand h1 { font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand p { font-size: 12px; color: var(--muted); }
+  .meta-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    font-family: "Consolas", monospace; font-size: 11px; color: #CBD5E1;
+    background: var(--surface-2); border: 1px solid var(--border);
+    padding: 4px 10px; border-radius: 99px;
+  }
+  .pill.accent { border-color: var(--border-hi); color: var(--cyan-hi); background: rgba(22,185,230,0.10); }
+
+  /* Horizontal Artboard Section */
+  .artboard {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    padding: 20px 22px 22px; overflow: hidden;
+  }
+  .ab-head {
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+    margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+  }
+  .ab-head h2 { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+  .ab-num {
+    font-family: "Consolas", monospace; font-size: 11px; color: var(--cyan-hi);
+    background: rgba(22,185,230,0.12); border: 1px solid var(--border-hi);
+    padding: 2px 7px; border-radius: 6px;
+  }
+  .ab-sub { font-size: 12px; color: var(--muted); }
+
+  /* Interactive Vibemotion Toolbar */
+  .vibe-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .vibe-btn {
+    cursor: pointer; border: 1px solid var(--border); background: var(--surface-2);
+    color: #CBD5E1; font-size: 12px; font-weight: 600; padding: 7px 13px; border-radius: 10px;
+    transition: all 0.18s ease; display: inline-flex; align-items: center; gap: 7px;
+  }
+  .vibe-btn:hover { border-color: rgba(56,212,248,0.5); color: #fff; }
+  .vibe-btn.active {
+    background: rgba(22,185,230,0.16); border-color: var(--cyan-hi); color: #fff;
+    box-shadow: 0 0 0 1px rgba(56,212,248,0.25), 0 4px 16px rgba(22,185,230,0.18);
+  }
+  .vibe-dot { width: 7px; height: 7px; border-radius: 50%; }
+
+  /* Dual-Monitor Live Stage */
+  .stage-wrap {
+    position: relative; border-radius: 14px; overflow: hidden;
+    background: radial-gradient(circle at 50% 0%, #131B2E, #070A11 75%);
+    border: 1px solid var(--border); height: 420px;
+  }
+  canvas#stageCanvas { width: 100%; height: 100%; display: block; }
+  .stage-legend {
+    position: absolute; bottom: 12px; left: 14px; right: 14px;
+    display: flex; justify-content: space-between; align-items: center; pointer-events: none;
+    font-size: 11px; color: var(--muted);
+  }
+  .legend-badge {
+    background: rgba(9, 13, 22, 0.82); border: 1px solid var(--border);
+    padding: 5px 11px; border-radius: 8px; backdrop-filter: blur(8px);
+    color: #E2E8F0;
+  }
+
+  /* Horizontal Spec Strip (Artboard 2) */
+  .spec-strip {
+    display: grid; grid-template-columns: 1.35fr 1fr 1fr 1fr; gap: 14px;
+  }
+  .spec-box {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .spec-box h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--cyan-hi); margin-bottom: 10px; }
+  .token-list { display: flex; flex-direction: column; gap: 7px; font-size: 12px; }
+  .token-row { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px dashed rgba(148,163,184,0.12); padding-bottom: 5px; }
+  .token-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .token-k { color: var(--muted); }
+  .token-v { font-family: "Consolas", monospace; color: #F8FAFC; font-size: 11.5px; }
+
+  /* Horizontal 8-Role Strip (Artboard 3) */
+  .roster-strip {
+    display: grid; grid-template-columns: repeat(8, 1fr); gap: 10px;
+  }
+  .role-tile {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 8px 10px; text-align: center; cursor: pointer;
+    transition: transform 0.2s cubic-bezier(.22,1,.36,1), border-color 0.2s;
+    position: relative;
+  }
+  .role-tile:hover { transform: translateY(-4px); border-color: var(--tile-c, var(--cyan)); }
+  .role-tile.master { border-color: rgba(250,204,21,0.55); background: linear-gradient(180deg, rgba(22,185,230,0.12), var(--surface-2)); }
+  .role-tag {
+    font-family: "Consolas", monospace; font-size: 9px; font-weight: 700;
+    padding: 2px 5px; border-radius: 4px; position: absolute; top: 7px; right: 7px;
+    background: rgba(250,204,21,0.18); color: #FDE047; border: 1px solid rgba(250,204,21,0.45);
+  }
+  .role-name { font-size: 13px; font-weight: 700; margin-top: 6px; }
+  .role-cn { font-size: 11px; color: var(--muted); }
+  .role-hex {
+    font-family: "Consolas", monospace; font-size: 10px; color: #CBD5E1;
+    margin-top: 6px; display: inline-flex; align-items: center; gap: 4px;
+    background: rgba(8,11,18,0.6); padding: 2px 6px; border-radius: 5px;
+  }
+  .dot-s { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+
+  /* Horizontal ORAV Strip (Artboard 4) */
+  .orav-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .orav-card {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px; position: relative;
+  }
+  .orav-step { font-family: "Consolas", monospace; font-size: 11px; font-weight: 700; margin-bottom: 4px; }
+  .orav-card h4 { font-size: 14px; margin-bottom: 6px; }
+  .orav-card p { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+  @media (max-width: 1100px) {
+    .roster-strip { grid-template-columns: repeat(4, 1fr); }
+    .spec-strip, .orav-strip { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="board">
+  <!-- HEADER -->
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 36 36" width="26" height="26">
+          <rect x="4" y="8" width="22" height="22" rx="6" fill="#0E84EE"/>
+          <rect x="9" y="8" width="22" height="22" rx="6" fill="#38D4F8"/>
+          <rect x="14" y="15" width="5" height="8" rx="2" fill="#E9F6FB"/>
+          <rect x="22" y="15" width="5" height="8" rx="2" fill="#E9F6FB"/>
+          <rect x="16" y="17" width="2.4" height="4.2" rx="1" fill="#0B1F45"/>
+          <rect x="24" y="17" width="2.4" height="4.2" rx="1" fill="#0B1F45"/>
+          <circle cx="19" cy="4" r="2.2" fill="#FACC15"/>
+        </svg>
+      </div>
+      <div>
+        <h1>DCC-Buddy &middot; UI/UX Design System &amp; Vibemotion Interactive Spec</h1>
+        <p>标准横条产品设计规范 &middot; 跨软件 / 多屏 Agent 精灵动效 + 8 大 Artist 角色体系（点击下方按钮实时预览全部 6 种 Vibemotion）</p>
+      </div>
+    </div>
+    <div class="meta-pills">
+      <span class="pill accent">voxy.spec.v1</span>
+      <span class="pill">dcc-mcp/dcc-buddy</span>
+      <span class="pill">60fps Spring Physics</span>
+      <span class="pill">Zero-Thread-Contention Daemon</span>
+    </div>
+  </div>
+
+  <!-- ARTBOARD 01: INTERACTIVE 6-VIBEMOTION DUAL-MONITOR STAGE -->
+  <section class="artboard">
+    <div class="ab-head">
+      <h2><span class="ab-num">01</span> 跨软件 &amp; 多屏 Vibemotion 实时交互画板（点击切换 6 种动效）</h2>
+      <span class="ab-sub">左屏：VS Code（主控打字） &middot; 右屏：Maya 2026（并发绑定/渲染）</span>
+    </div>
+    <div class="vibe-tabs" id="vibeTabs">
+      <button class="vibe-btn active" data-mode="split_pill"><span class="vibe-dot" style="background:#16B9E6"></span>① 灵动岛双态多任务耳翼</button>
+      <button class="vibe-btn" data-mode="edge_portal"><span class="vibe-dot" style="background:#8B5CF6"></span>② 多屏边缘传送门</button>
+      <button class="vibe-btn" data-mode="handoff_arc"><span class="vibe-dot" style="background:#06B6D4"></span>③ 跨软件递送光轨 + LiDAR</button>
+      <button class="vibe-btn" data-mode="edge_halo"><span class="vibe-dot" style="background:#F59E0B"></span>④ 外围边缘微光感知</button>
+      <button class="vibe-btn" data-mode="typing_spring"><span class="vibe-dot" style="background:#EC4899"></span>⑤ 弹簧节拍打字 + 眼神滑行</button>
+      <button class="vibe-btn" data-mode="peek_pip"><span class="vibe-dot" style="background:#10B981"></span>⑥ 副任务悬停微缩画中画</button>
+    </div>
+    <div class="stage-wrap">
+      <canvas id="stageCanvas"></canvas>
+      <div class="stage-legend">
+        <div class="legend-badge" id="modeCaption">① 灵动岛双态多任务：主控 Voxy 趴在 VS Code 顶边看打字，右侧分离微型圆形副任务进度气泡（Maya Rig · 72%）。</div>
+        <div class="legend-badge">Monitor 1 (VS Code) &nbsp;|&nbsp; Monitor 2 (Maya 2026)</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARTBOARD 02: HORIZONTAL UI/UX ANATOMY & MOTION TOKENS -->
+  <section class="artboard">
+    <div class="ab-head">
+      <h2><span class="ab-num">02</span> 标准横条 UI/UX 解剖规范与动效 Token</h2>
+      <span class="ab-sub">Pixel-Flush DWM Alignment &middot; Spring-Mass-Damper &middot; Zero-Trust Occlusion</span>
+    </div>
+    <div class="spec-strip">
+      <div class="spec-box">
+        <h3>Ear-Tab &amp; Master Anatomy</h3>
+        <svg viewBox="0 0 360 120" width="100%">
+          <rect x="16" y="72" width="328" height="36" rx="7" fill="#0B0F17" stroke="#334155" stroke-width="1.2"/>
+          <path d="M 96 72 C 110 72, 114 63, 117 50 L 122 24 C 124 14, 132 10, 142 10 L 244 10 C 254 10, 262 14, 264 24 L 269 50 C 272 63, 276 72, 290 72 Z"
+                fill="#1C1F26" stroke="#16B9E6" stroke-width="1.3"/>
+          <!-- Crown -->
+          <rect x="139" y="13" width="16" height="3" rx="1.5" fill="#FACC15"/>
+          <circle cx="147" cy="10" r="2" fill="#FEF08A"/>
+          <!-- Voxy -->
+          <rect x="132" y="21" width="26" height="26" rx="7" fill="#0E84EE"/>
+          <rect x="137" y="21" width="26" height="26" rx="7" fill="#16B9E6"/>
+          <rect x="143" y="30" width="5" height="8" rx="2" fill="#E9F6FB"/>
+          <rect x="152" y="30" width="5" height="8" rx="2" fill="#E9F6FB"/>
+          <!-- Status Capsule -->
+          <rect x="170" y="24" width="84" height="20" rx="10" fill="rgba(12,74,110,0.85)" stroke="#38D4F8" stroke-width="0.9"/>
+          <text x="212" y="37" text-anchor="middle" fill="#E0F2FE" font-family="Consolas,monospace" font-size="9">Typing · Hero</text>
+          <!-- Split Mini Pill -->
+          <circle cx="304" cy="36" r="15" fill="#1C1F26" stroke="#8B5CF6" stroke-width="2"/>
+          <text x="304" y="39" text-anchor="middle" fill="#EDE9FE" font-family="Consolas,monospace" font-size="8.5">72%</text>
+          <!-- Redline dims -->
+          <line x1="78" y1="10" x2="78" y2="72" stroke="#F43F5E" stroke-width="1" stroke-dasharray="2 2"/>
+          <text x="72" y="44" text-anchor="end" fill="#FDA4AF" font-family="Consolas,monospace" font-size="9">44pt</text>
+          <text x="190" y="94" text-anchor="middle" fill="#64748B" font-family="Consolas,monospace" font-size="9.5">DWMWA_EXTENDED_FRAME_BOUNDS (0px gap)</text>
+        </svg>
+      </div>
+      <div class="spec-box">
+        <h3>Geometry &amp; Scale Tokens</h3>
+        <div class="token-list">
+          <div class="token-row"><span class="token-k">Master Radius</span><span class="token-v">24pt + Gold Crown</span></div>
+          <div class="token-row"><span class="token-k">Specialist Radius</span><span class="token-v">17pt + Role Prop</span></div>
+          <div class="token-row"><span class="token-k">Concave Fillet</span><span class="token-v">r_fillet = 14pt</span></div>
+          <div class="token-row"><span class="token-k">Voxel Hands</span><span class="token-v">0.25r &middot; Ray 1.3px</span></div>
+        </div>
+      </div>
+      <div class="spec-box">
+        <h3>Vibemotion Spring Tokens</h3>
+        <div class="token-list">
+          <div class="token-row"><span class="token-k">Bezel Glide</span><span class="token-v">k=320, d=24 (60fps)</span></div>
+          <div class="token-row"><span class="token-k">Typing Squash</span><span class="token-v">&plusmn;3% rhythm bounce</span></div>
+          <div class="token-row"><span class="token-k">Edge Portal</span><span class="token-v">350ms arc ripple</span></div>
+          <div class="token-row"><span class="token-k">Idle Blink</span><span class="token-v">4.2s natural cycle</span></div>
+        </div>
+      </div>
+      <div class="spec-box">
+        <h3>System &amp; Safety Contracts</h3>
+        <div class="token-list">
+          <div class="token-row"><span class="token-k">IPC Latency</span><span class="token-v">&lt; 5&mu;s fire-and-forget</span></div>
+          <div class="token-row"><span class="token-k">Headless Cost</span><span class="token-v">&lt; 2ns atomic no-op</span></div>
+          <div class="token-row"><span class="token-k">CUA Occlusion</span><span class="token-v">YieldOverlay ACK &lt;2ms</span></div>
+          <div class="token-row"><span class="token-k">OBS Privacy</span><span class="token-v">96&times;54 Blur + Spotlight</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARTBOARD 03: CANONICAL 8-ROLE ARTIST ROSTER (HORIZONTAL STRIP) -->
+  <section class="artboard">
+    <div class="ab-head">
+      <h2><span class="ab-num">03</span> 8 大标准 Artist 角色色板与微道具总览（悬停预览举手庆祝）</h2>
+      <span class="ab-sub">高辨识度标准色系 &middot; 仅 Master 佩戴三点金色指挥皇冠</span>
+    </div>
+    <div class="roster-strip" id="rosterStrip"></div>
+  </section>
+
+  <!-- ARTBOARD 04: ORAV CLOSED-LOOP STATE MACHINE -->
+  <section class="artboard">
+    <div class="ab-head">
+      <h2><span class="ab-num">04</span> 闭环 ORAV 生命周期驱动（彻底告别盲脚本失步）</h2>
+      <span class="ab-sub">由 DCC-MCP Gateway 与 DCC-CUA Host 原生发射事件至 dcc-buddy-daemon</span>
+    </div>
+    <div class="orav-strip">
+      <div class="orav-card">
+        <div class="orav-step" style="color:#38D4F8">01 &middot; OBSERVE</div>
+        <h4>先看再动 · LiDAR 扫描</h4>
+        <p>捕获精确窗口快照与标题脏标记（如 VS Code <code>●</code>），确认目标窗口实态后才规划动作。</p>
+      </div>
+      <div class="orav-card">
+        <div class="orav-step" style="color:#8B5CF6">02 &middot; REFLECT</div>
+        <h4>前置反思 · 自动纠偏</h4>
+        <p>发现旧内容残留或面板未开，自动插入清理/展开前置动作，顶边耳翼同步显示反思状态。</p>
+      </div>
+      <div class="orav-card">
+        <div class="orav-step" style="color:#F59E0B">03 &middot; ACT</div>
+        <h4>按需分裂 · 射线实操</h4>
+        <p>单步有界执行，并发任务按角色分裂子 Agent，体素小手与精准射线全程紧跟目标位移。</p>
+      </div>
+      <div class="orav-card">
+        <div class="orav-step" style="color:#10B981">04 &middot; VERIFY</div>
+        <h4>结果复核 · 庆祝待机</h4>
+        <p>后置断言验证结果符合预期，失败即自愈重试；通过后触发举手欢呼、合并回顶边并眨眼待机。</p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+const ROLES = [
+  { id: 'lead', name: 'Lead', cn: '主控', hex: '#16B9E6', bevel: '#0E84EE', prop: 'crown', master: true },
+  { id: 'model', name: 'Model', cn: '建模', hex: '#3B82F6', bevel: '#1D4ED8', prop: 'cube' },
+  { id: 'rig', name: 'Rig', cn: '绑定', hex: '#8B5CF6', bevel: '#6D28D9', prop: 'diamond' },
+  { id: 'skin', name: 'Skin', cn: '蒙皮', hex: '#10B981', bevel: '#047857', prop: 'brush' },
+  { id: 'anim', name: 'Anim', cn: '动画', hex: '#F43F5E', bevel: '#BE123C', prop: 'key' },
+  { id: 'param', name: 'Param', cn: '调参', hex: '#F59E0B', bevel: '#B45309', prop: 'dial' },
+  { id: 'lookdev', name: 'Lookdev', cn: '材质', hex: '#F97316', bevel: '#C2410C', prop: 'orb' },
+  { id: 'code', name: 'Code', cn: '代码', hex: '#EC4899', bevel: '#BE185D', prop: 'brackets' },
+];
+
+const strip = document.getElementById('rosterStrip');
+ROLES.forEach(r => {
+  const propSvg = {
+    crown: `<rect x="28" y="6" width="24" height="4" rx="2" fill="#FACC15"/><circle cx="31" cy="4" r="2.2" fill="#FACC15"/><circle cx="40" cy="2.5" r="2.6" fill="#FEF08A"/><circle cx="49" cy="4" r="2.2" fill="#FACC15"/>`,
+    cube: `<rect x="55" y="4" width="12" height="12" rx="2" fill="none" stroke="${r.hex}" stroke-width="1.6" stroke-dasharray="2.5 1.5"/>`,
+    diamond: `<polygon points="61,3 67,10 61,17 55,10" fill="none" stroke="${r.hex}" stroke-width="1.8"/><circle cx="61" cy="10" r="2" fill="${r.hex}"/>`,
+    brush: `<path d="M55,16 Q61,4 67,8 Q63,16 55,16 Z" fill="${r.hex}"/>`,
+    key: `<polygon points="61,4 67,10 61,16 55,10" fill="${r.hex}"/>`,
+    dial: `<circle cx="61" cy="10" r="5.5" fill="none" stroke="${r.hex}" stroke-width="1.8"/><line x1="61" y1="10" x2="65" y2="6" stroke="#FEF08A" stroke-width="1.8" stroke-linecap="round"/>`,
+    orb: `<circle cx="61" cy="10" r="5.5" fill="#FDBA74" stroke="${r.hex}" stroke-width="1.6"/><circle cx="59" cy="8" r="1.8" fill="#fff"/>`,
+    brackets: `<text x="61" y="14" text-anchor="middle" fill="${r.hex}" font-family="Consolas,monospace" font-size="11" font-weight="700">&lt;&gt;</text>`,
+  }[r.prop];
+  const el = document.createElement('div');
+  el.className = 'role-tile' + (r.master ? ' master' : '');
+  el.style.setProperty('--tile-c', r.hex);
+  el.innerHTML = `
+    ${r.master ? '<span class="role-tag">LEAD</span>' : ''}
+    <svg viewBox="0 0 80 74" width="68" height="62" style="margin:0 auto">
+      ${propSvg}
+      <rect x="14" y="18" width="42" height="42" rx="12" fill="${r.bevel}"/>
+      <rect x="21" y="18" width="42" height="42" rx="12" fill="${r.hex}"/>
+      <rect x="30" y="32" width="9" height="14" rx="3.5" fill="#E9F6FB"/>
+      <rect x="46" y="32" width="9" height="14" rx="3.5" fill="#E9F6FB"/>
+      <rect x="33" y="36" width="4.2" height="7" rx="1.6" fill="#0B1F45"/>
+      <rect x="49" y="36" width="4.2" height="7" rx="1.6" fill="#0B1F45"/>
+      <circle cx="34.2" cy="37.5" r="1.1" fill="#fff"/>
+      <circle cx="50.2" cy="37.5" r="1.1" fill="#fff"/>
+      <rect x="6" y="42" width="8" height="7" rx="3" fill="${r.hex}" stroke="#E9F6FB" stroke-width="0.9"/>
+      <rect x="64" y="42" width="8" height="7" rx="3" fill="${r.hex}" stroke="#E9F6FB" stroke-width="0.9"/>
+    </svg>
+    <div class="role-name">${r.name}</div>
+    <div class="role-cn">${r.cn}</div>
+    <div class="role-hex"><span class="dot-s" style="background:${r.hex}"></span>${r.hex}</div>
+  `;
+  strip.appendChild(el);
+});
+
+// ================= INTERACTIVE 60FPS VIBEMOTION CANVAS =================
+const canvas = document.getElementById('stageCanvas');
+const ctx = canvas.getContext('2d');
+let mode = 'split_pill';
+let modeT = 0;
+
+const CAPTIONS = {
+  split_pill: '① 灵动岛双态多任务：主控 Voxy 趴在 VS Code 顶边看打字，右侧轻盈分离出副任务环形进度气泡（Maya Rig · 72%）。',
+  edge_portal: '② 多屏边缘传送门：紫色 Rig 子 Agent 从右屏 Maya 穿过显示器接缝，边缘泛起光弧涟漪后探头滑入左屏 VS Code。',
+  handoff_arc: '③ 跨软件递送光轨：VS Code 代码块抛出一道渐隐贝塞尔光轨与体素数据包，落入右屏 Maya 触发 LiDAR 激光扫描。',
+  edge_halo: '④ 外围边缘微光感知：右屏 Maya 后台解算中，显示器边缘投射柔和呼吸微光（青→黄→绿），零弹窗不打断左屏打字。',
+  typing_spring: '⑤ 弹簧节拍打字：顶边耳翼带物理弹簧阻尼跟随光标横向滑行，每次敲击伴随 ±3% 微弹性挤压与眼球左右追踪。',
+  peek_pip: '⑥ 副任务悬停微缩画中画：悬停在副任务进度气泡上，柔和展开 240×140 实时 Maya 缩略视口，一眼确认后台进度。',
+};
+
+document.querySelectorAll('.vibe-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.vibe-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    mode = btn.dataset.mode;
+    modeT = 0;
+    document.getElementById('modeCaption').textContent = CAPTIONS[mode];
+  });
+});
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+function drawVoxy(x, y, s, color, bevel, opts = {}) {
+  const sx = opts.sx || 1, sy = opts.sy || 1;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(sx, sy);
+  // Crown for master
+  if (opts.crown) {
+    ctx.fillStyle = '#FACC15';
+    rr(-s * 0.3, -s * 0.66, s * 0.6, s * 0.12, 3); ctx.fill();
+    ctx.beginPath(); ctx.arc(-s * 0.22, -s * 0.72, s * 0.08, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(s * 0.22, -s * 0.72, s * 0.08, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FEF08A';
+    ctx.beginPath(); ctx.arc(0, -s * 0.78, s * 0.1, 0, Math.PI * 2); ctx.fill();
+  }
+  // 2.5D cube
+  ctx.fillStyle = bevel;
+  rr(-s * 0.56, -s * 0.46, s * 0.94, s * 0.92, s * 0.28); ctx.fill();
+  ctx.fillStyle = color;
+  rr(-s * 0.40, -s * 0.46, s * 0.92, s * 0.92, s * 0.28); ctx.fill();
+  // Eyes
+  const gx = (opts.gazeX || 0) * s * 0.11;
+  const gy = (opts.gazeY || 0.06) * s * 0.10;
+  if (opts.happy) {
+    ctx.strokeStyle = '#E9F6FB'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+    [-0.14, 0.22].forEach(ex => {
+      ctx.beginPath(); ctx.arc(ex * s, -0.02 * s, s * 0.11, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+    });
+  } else {
+    ctx.fillStyle = '#E9F6FB';
+    rr(-s * 0.21, -s * 0.15, s * 0.23, s * 0.32, s * 0.08); ctx.fill();
+    rr(s * 0.12, -s * 0.15, s * 0.23, s * 0.32, s * 0.08); ctx.fill();
+    ctx.fillStyle = '#0B1F45';
+    rr(-s * 0.15 + gx, -s * 0.07 + gy, s * 0.12, s * 0.18, s * 0.04); ctx.fill();
+    rr(s * 0.18 + gx, -s * 0.07 + gy, s * 0.12, s * 0.18, s * 0.04); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(-s * 0.12 + gx, -s * 0.03 + gy, s * 0.035, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(s * 0.21 + gx, -s * 0.03 + gy, s * 0.035, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawConcaveTab(cx, baseY, w, h, rimColor) {
+  const hw = w * 0.5, f = 14, r = 11;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(cx - hw - f, baseY);
+  ctx.quadraticCurveTo(cx - hw, baseY, cx - hw + 3, baseY - f);
+  ctx.lineTo(cx - hw + 7, baseY - h + r);
+  ctx.quadraticCurveTo(cx - hw + 8, baseY - h, cx - hw + 18, baseY - h);
+  ctx.lineTo(cx + hw - 18, baseY - h);
+  ctx.quadraticCurveTo(cx + hw - 8, baseY - h, cx + hw - 7, baseY - h + r);
+  ctx.lineTo(cx + hw - 3, baseY - f);
+  ctx.quadraticCurveTo(cx + hw, baseY, cx + hw + f, baseY);
+  ctx.closePath();
+  ctx.fillStyle = '#1B202C';
+  ctx.fill();
+  ctx.strokeStyle = rimColor;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  ctx.restore();
+}
+
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  modeT += dt;
+
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const seamX = W * 0.5;
+  // Subtle monitor seam
+  ctx.strokeStyle = 'rgba(148,163,184,0.16)';
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath(); ctx.moveTo(seamX, 16); ctx.lineTo(seamX, H - 44); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Left Window: VS Code
+  const vX = 34, vY = 82, vW = seamX - 64, vH = H - 134;
+  ctx.fillStyle = '#111622'; ctx.strokeStyle = 'rgba(22,185,230,0.45)'; ctx.lineWidth = 1.5;
+  rr(vX, vY, vW, vH, 12); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#182032'; rr(vX, vY, vW, 30, [12, 12, 0, 0]); ctx.fill();
+  ctx.fillStyle = '#94A3B8'; ctx.font = '600 11px Consolas, monospace';
+  ctx.fillText('dcc-mcp-overview.md — VS Code', vX + 14, vY + 19);
+
+  // Typing lines inside VS Code
+  const lines = ['# DCC-MCP — AI Agents for Studios', '> Unified MCP + CUA Companion', '- Skills-First Validated Tools', '$ dcc-mcp-cli search rigging'];
+  const typedChars = mode === 'typing_spring' ? Math.floor((modeT * 18) % 115) : 95;
+  let rem = typedChars;
+  ctx.font = '13px Consolas, monospace';
+  let curLineX = vX + 120, curLineY = vY + 60;
+  lines.forEach((ln, idx) => {
+    const show = ln.slice(0, Math.max(0, rem));
+    rem -= ln.length;
+    ctx.fillStyle = idx === 0 ? '#38D4F8' : idx === 3 ? '#10B981' : '#CBD5E1';
+    ctx.fillText(show, vX + 20, vY + 62 + idx * 30);
+    if (rem <= 0 && rem > -ln.length) {
+      curLineX = vX + 20 + ctx.measureText(show).width;
+      curLineY = vY + 56 + idx * 30;
+      ctx.fillStyle = '#38D4F8';
+      ctx.fillRect(curLineX + 2, curLineY - 8, 2, 16);
+    }
+  });
+
+  // Right Window: Maya 2026
+  const mX = seamX + 30, mY = 82, mW = W - seamX - 64, mH = H - 134;
+  ctx.fillStyle = '#131720'; ctx.strokeStyle = 'rgba(139,92,246,0.40)'; ctx.lineWidth = 1.5;
+  rr(mX, mY, mW, mH, 12); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#1B2130'; rr(mX, mY, mW, 30, [12, 12, 0, 0]); ctx.fill();
+  ctx.fillStyle = '#94A3B8'; ctx.font = '600 11px Consolas, monospace';
+  ctx.fillText('Autodesk Maya 2026 — bipedHeroRig', mX + 14, mY + 19);
+
+  // Mini 3D grid + articulated biped silhouette inside Maya
+  const mcx = mX + mW * 0.45, mcy = mY + mH * 0.62;
+  ctx.strokeStyle = 'rgba(148,163,184,0.12)'; ctx.lineWidth = 1;
+  for (let i = -3; i <= 3; i++) {
+    ctx.beginPath(); ctx.moveTo(mcx + i * 26 - 35, mcy + 45); ctx.lineTo(mcx + i * 26 + 35, mcy - 10); ctx.stroke();
+  }
+  const swing = Math.sin(modeT * 3.2) * 16;
+  ctx.strokeStyle = '#38D4F8'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(mcx, mcy - 34); ctx.lineTo(mcx, mcy + 6); ctx.stroke();
+  ctx.beginPath(); ctx.arc(mcx, mcy - 48, 10, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(mcx, mcy + 6); ctx.lineTo(mcx - 14 + swing, mcy + 42); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(mcx, mcy + 6); ctx.lineTo(mcx + 14 - swing, mcy + 42); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(mcx, mcy - 24); ctx.lineTo(mcx - 22 - swing * 0.6, mcy + 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(mcx, mcy - 24); ctx.lineTo(mcx + 22 + swing * 0.6, mcy + 2); ctx.stroke();
+
+  // Mother Voxy perched on VS Code top bezel
+  let tabCx = vX + vW * 0.44;
+  let squashX = 1, squashY = 1, gazeX = Math.sin(modeT * 4.2);
+  if (mode === 'typing_spring') {
+    tabCx = Math.max(vX + 115, Math.min(vX + vW - 115, curLineX));
+    const beat = Math.abs(Math.sin(modeT * 14));
+    squashX = 1 + beat * 0.04;
+    squashY = 1 - beat * 0.04;
+  }
+  drawConcaveTab(tabCx, vY + 1, 178, 42, '#16B9E6');
+  drawVoxy(tabCx - 58, vY - 20, 26, '#16B9E6', '#0E84EE', { crown: true, sx: squashX, sy: squashY, gazeX, gazeY: 0.9 });
+  ctx.fillStyle = 'rgba(12,74,110,0.85)'; rr(tabCx - 36, vY - 31, 114, 22, 11); ctx.fill();
+  ctx.strokeStyle = 'rgba(56,212,248,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = '#E0F2FE'; ctx.font = '600 11px Consolas, monospace';
+  ctx.fillText(mode === 'typing_spring' ? 'Typing · Spring' : 'Typing · Hero', tabCx - 24, vY - 16);
+
+  // MODE 1 & 6: Split-Pill Multitasking + Peek Mini-Viewport
+  if (mode === 'split_pill' || mode === 'peek_pip') {
+    const px = tabCx + 112, py = vY - 21;
+    const pct = 0.55 + 0.42 * (0.5 + 0.5 * Math.sin(modeT * 1.1));
+    ctx.fillStyle = '#1B202C'; ctx.beginPath(); ctx.arc(px, py, 16, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(139,92,246,0.28)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.strokeStyle = '#8B5CF6'; ctx.beginPath(); ctx.arc(px, py, 16, -Math.PI/2, -Math.PI/2 + pct * Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#EDE9FE'; ctx.font = '700 9px Consolas, monospace'; ctx.textAlign = 'center';
+    ctx.fillText(Math.round(pct * 100) + '%', px, py + 3);
+    ctx.textAlign = 'left';
+
+    if (mode === 'peek_pip') {
+      const pipX = px - 75, pipY = vY + 8, pipW = 190, pipH = 104;
+      ctx.fillStyle = 'rgba(15,20,32,0.95)'; ctx.strokeStyle = '#8B5CF6'; ctx.lineWidth = 1.4;
+      rr(pipX, pipY, pipW, pipH, 10); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#A78BFA'; ctx.font = '600 10px Consolas, monospace';
+      ctx.fillText('PEEK · Maya Rig Live', pipX + 10, pipY + 17);
+      // Mini animated stick figure inside PiP
+      const mx = pipX + 95, my = pipY + 66;
+      ctx.strokeStyle = '#38D4F8'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(mx, my - 18); ctx.lineTo(mx, my + 4); ctx.stroke();
+      ctx.beginPath(); ctx.arc(mx, my - 25, 5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(mx, my + 4); ctx.lineTo(mx - 8 + swing * 0.4, my + 24); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(mx, my + 4); ctx.lineTo(mx + 8 - swing * 0.4, my + 24); ctx.stroke();
+    }
+  }
+
+  // MODE 2: Multi-Monitor Edge-Portal Warp
+  if (mode === 'edge_portal') {
+    const u = (modeT * 0.48) % 1;
+    const ax = mcx + (vX + vW - 90 - mcx) * u;
+    const ay = mcy - 30 - Math.sin(u * Math.PI) * 55;
+    // Portal ripple right at monitor seam when crossing!
+    const distSeam = Math.abs(ax - seamX);
+    if (distSeam < 95) {
+      const pGlow = 1 - distSeam / 95;
+      ctx.strokeStyle = `rgba(56,212,248,${0.85 * pGlow})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(seamX, ay, 8 + 18 * pGlow, 34 + 20 * pGlow, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    drawVoxy(ax, ay, 24, '#8B5CF6', '#6D28D9', { gazeX: -1 });
+  }
+
+  // MODE 3: Cross-App Handoff Arc + LiDAR Scan
+  if (mode === 'handoff_arc') {
+    const u = (modeT * 0.55) % 1;
+    const sx = vX + vW - 40, sy = vY + 95, ex = mX + mW * 0.45, ey = mY + 2;
+    const cpx = (sx + ex) * 0.5, cpy = Math.min(sy, ey) - 75;
+    ctx.strokeStyle = 'rgba(56,212,248,0.55)'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.quadraticCurveTo(cpx, cpy, ex, ey); ctx.stroke();
+    if (u < 0.55) {
+      const t = u / 0.55;
+      const bx = (1-t)*(1-t)*sx + 2*(1-t)*t*cpx + t*t*ex;
+      const by = (1-t)*(1-t)*sy + 2*(1-t)*t*cpy + t*t*ey;
+      ctx.fillStyle = '#38D4F8'; ctx.beginPath(); ctx.arc(bx, by, 6, 0, Math.PI * 2); ctx.fill();
+    } else {
+      const p = (u - 0.55) / 0.45;
+      const scanY = mY + p * mH;
+      const grad = ctx.createLinearGradient(0, scanY - 46, 0, scanY);
+      grad.addColorStop(0, 'rgba(22,185,230,0)'); grad.addColorStop(1, 'rgba(22,185,230,0.34)');
+      ctx.fillStyle = grad; ctx.fillRect(mX + 2, Math.max(mY, scanY - 46), mW - 4, Math.min(46, scanY - mY));
+      ctx.fillStyle = '#E9F6FB'; ctx.fillRect(mX + 2, scanY - 1.5, mW - 4, 3);
+    }
+  }
+
+  // MODE 4: Peripheral Monitor Edge Halo
+  if (mode === 'edge_halo') {
+    const cycle = Math.floor(modeT / 2.2) % 3;
+    const cols = [['rgba(22,185,230,', 'Running · Maya'], ['rgba(245,158,11,', 'Needs Approval'], ['rgba(16,185,129,', 'Render Complete']];
+    const [base, lbl] = cols[cycle];
+    const pulse = 0.45 + 0.45 * Math.sin(modeT * 4);
+    const g = ctx.createLinearGradient(W - 44, 0, W, 0);
+    g.addColorStop(0, base + '0)'); g.addColorStop(1, base + (0.65 * pulse).toFixed(2) + ')');
+    ctx.fillStyle = g; ctx.fillRect(W - 44, 0, 44, H);
+    ctx.fillStyle = '#F8FAFC'; ctx.font = '600 11px Consolas, monospace';
+    ctx.fillText(lbl, W - 155, 28);
+  }
+
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
