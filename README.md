@@ -34,8 +34,12 @@ dcc-buddy/
 │   ├── pyproject.toml                      # Zero-dep pure-Python package metadata
 │   ├── dcc_buddy/__init__.py               # Zero-dep Python thin client SDK
 │   └── tests/test_client.py                # Unit tests
+├── brand/                                  # Deterministic Voxy logo family (SVG/PNG/ICO)
 ├── docs/
-│   └── RFC-0001-dcc-buddy-architecture.md  # Full architecture specification & migration plan
+│   ├── USING-DAEMON.md                     # How to integrate & reuse dcc-buddy-daemon
+│   ├── dcc-buddy-spec.html                 # Interactive visual & interaction spec (with real DCC captures)
+│   ├── RFC-0001-dcc-buddy-architecture.md  # Core daemon & IPC architecture specification
+│   └── RFC-0002-product-distribution-and-cli.md # Status bridge, desktop display brand & distribution
 └── .github/workflows/ci.yml                # Rust + Python CI
 ```
 
@@ -62,7 +66,11 @@ When `dcc-buddy-daemon` is not running (CI, headless farm, or `DCC_BUDDY_DISABLE
 
 ## Documentation
 
+- [Using `dcc-buddy-daemon`](docs/USING-DAEMON.md) — start the daemon, emit events from Rust/Python/JSONL, handle `YieldOverlay`, and reuse spec/brand assets in docs pipelines
+- [Interactive Visual & Interaction Spec (`dcc-buddy-spec.html`)](docs/dcc-buddy-spec.html)
+- [Brand Kit](brand/README.md)
 - [RFC-0001: dcc-buddy Architecture](docs/RFC-0001-dcc-buddy-architecture.md)
+- [RFC-0002: Universal Status Bridge, Desktop Brand & Distribution](docs/RFC-0002-product-distribution-and-cli.md)
 
 ## License
 
