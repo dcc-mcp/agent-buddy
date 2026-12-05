@@ -17,8 +17,6 @@ updates:
           - "patch"
     ignore:
       - dependency-name: "*"
-        exclude-patterns:
-          - "ipckit"
         update-types:
           - "version-update:semver-major"
 
