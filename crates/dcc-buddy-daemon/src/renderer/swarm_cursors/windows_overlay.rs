@@ -18,7 +18,6 @@ use dcc_buddy_protocol::skin::{
     SwarmBodyShape, SwarmCursorEvent, SwarmCursorLod, SwarmDockMode, SwarmOverlaySettings,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
@@ -158,16 +157,18 @@ impl WindowsSwarmOverlay {
         }
     }
 
-    pub(super) fn yield_sync(&self, timeout: Duration) -> bool {
+    pub(super) fn begin_yield(&self) -> Option<mpsc::Receiver<bool>> {
         if self.queue.stop.load(Ordering::Acquire) {
-            return true;
+            let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+            let _ = ack_tx.send(true);
+            return Some(ack_rx);
         }
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         if let Ok(mut guard) = self.queue.ops.lock() {
             guard.clear();
             guard.push(PendingOp::Yield(ack_tx));
         } else {
-            return false;
+            return None;
         }
         let posted = unsafe {
             PostMessageW(
@@ -178,8 +179,15 @@ impl WindowsSwarmOverlay {
             )
         };
         if posted.is_err() {
-            return false;
+            return None;
         }
+        Some(ack_rx)
+    }
+
+    pub(super) fn yield_sync(&self, timeout: Duration) -> bool {
+        let Some(ack_rx) = self.begin_yield() else {
+            return false;
+        };
         ack_rx.recv_timeout(timeout).unwrap_or(false)
     }
 
@@ -745,7 +753,6 @@ fn run_overlay_thread(
                         if visible {
                             let _ = ShowWindow(hwnd, SW_HIDE);
                         }
-                        let _ = DwmFlush();
                     }
                     visible = false;
                     let hidden = unsafe { !IsWindowVisible(hwnd).as_bool() };

@@ -59,6 +59,22 @@ class BuddyStatus(str, enum.Enum):
     DONE = "done"
     FAILED = "failed"
 
+    @property
+    def priority(self) -> int:
+        """RFC-0002 priority rank (`failed=6 > connecting=5 > capture=4 > busy=3 > search=2 > done=1 > idle=0`)."""
+        return _STATUS_PRIORITY[self]
+
+
+_STATUS_PRIORITY: Dict[BuddyStatus, int] = {
+    BuddyStatus.IDLE: 0,
+    BuddyStatus.DONE: 1,
+    BuddyStatus.SEARCH: 2,
+    BuddyStatus.BUSY: 3,
+    BuddyStatus.CAPTURE: 4,
+    BuddyStatus.CONNECTING: 5,
+    BuddyStatus.FAILED: 6,
+}
+
 
 class OravPhase(str, enum.Enum):
     """Closed-loop ORAV (Observe -> Reflect -> Act -> Verify) lifecycle phase."""
@@ -265,10 +281,23 @@ class DaemonSnapshot:
     sessions: List[SessionSnapshot]
     recent_events: List[TimestampedBuddyEvent]
     active_focus: Optional[TargetRef] = None
+    aggregate_status: BuddyStatus = BuddyStatus.IDLE
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "DaemonSnapshot":
         focus_raw = data.get("active_focus")
+        sessions = [
+            SessionSnapshot.from_dict(s)
+            for s in data.get("sessions", [])
+            if isinstance(s, dict)
+        ]
+        agg_raw = data.get("aggregate_status")
+        if agg_raw is not None:
+            agg_status = BuddyStatus(agg_raw)
+        elif sessions:
+            agg_status = max((s.status for s in sessions), key=lambda st: st.priority)
+        else:
+            agg_status = BuddyStatus.IDLE
         return cls(
             protocol_version=int(data.get("protocol_version", PROTOCOL_VERSION)),
             seq=int(data.get("seq", 0)),
@@ -277,16 +306,13 @@ class DaemonSnapshot:
             active_focus=(
                 TargetRef.from_dict(focus_raw) if isinstance(focus_raw, dict) else None
             ),
-            sessions=[
-                SessionSnapshot.from_dict(s)
-                for s in data.get("sessions", [])
-                if isinstance(s, dict)
-            ],
+            sessions=sessions,
             recent_events=[
                 TimestampedBuddyEvent.from_dict(e)
                 for e in data.get("recent_events", [])
                 if isinstance(e, dict)
             ],
+            aggregate_status=agg_status,
         )
 
 
@@ -808,11 +834,13 @@ class BuddyClient:
     ) -> None:
         self._endpoint = endpoint
         self._connected = emit_transport is not None and sync_transport is not None
+        self._emit_transport = emit_transport
         self._sync_transport = sync_transport
         self._sync_lock = threading.Lock()
         self._token_lock = threading.Lock()
         self._next_token = 1
         self._queue: Optional[queue.Queue] = None
+        self._worker: Optional[threading.Thread] = None
 
         if self._connected and emit_transport is not None:
             q: queue.Queue = queue.Queue(maxsize=self._QUEUE_CAPACITY)
@@ -825,10 +853,12 @@ class BuddyClient:
             try:
                 worker.start()
                 self._queue = q
+                self._worker = worker
             except Exception:
                 # Container pids.max exhaustion or restricted runtime: never raise!
                 self._connected = False
                 self._endpoint = None
+                self._emit_transport = None
                 self._sync_transport = None
                 try:
                     emit_transport.close()
@@ -876,12 +906,58 @@ class BuddyClient:
                 frame = q.get(timeout=0.5)
             except queue.Empty:
                 continue
+            if frame is None:
+                break
             try:
                 transport.write_frame(frame)
             except OSError:
                 self._connected = False
                 transport.close()
                 break
+        try:
+            transport.close()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        """Close underlying IPC transports and stop the background emit worker."""
+        self._connected = False
+        q = self._queue
+        self._queue = None
+        if q is not None:
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(None)
+                except Exception:
+                    pass
+        with self._sync_lock:
+            sync_t = self._sync_transport
+            self._sync_transport = None
+            if sync_t is not None:
+                try:
+                    sync_t.close()
+                except Exception:
+                    pass
+        emit_t = self._emit_transport
+        self._emit_transport = None
+        if emit_t is not None:
+            try:
+                emit_t.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> "BuddyClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        self.close()
+        return False
 
     def _allocate_token(self) -> int:
         with self._token_lock:
@@ -1044,39 +1120,85 @@ class BuddyClient:
             return YieldOverlayAck(token=token, yielded=True, elapsed_ms=0)
 
         start = time.monotonic()
+        req_timeout_ms = max(1, int(timeout_ms))
         cmd: Dict[str, Any] = {
             "cmd": "yield_overlay",
             "protocol_version": PROTOCOL_VERSION,
             "token": token,
             "ttl_ms": ttl_ms,
+            "timeout_ms": req_timeout_ms,
         }
         if hwnd is not None:
             cmd["hwnd"] = hwnd
         frame = json.dumps(cmd, separators=(",", ":"), allow_nan=False) + "\n"
 
-        with self._sync_lock:
-            try:
-                self._sync_transport.write_frame(frame)
-                raw = self._sync_transport.read_line_timeout(timeout_ms / 1000.0)
-            except OSError:
-                self._connected = False
-                elapsed = int((time.monotonic() - start) * 1000)
-                return YieldOverlayAck(token=token, yielded=True, elapsed_ms=elapsed)
-
+        ok_io, data = self._request_matching_ack(
+            frame,
+            expected_token=token,
+            token_key="token",
+            timeout_ms=req_timeout_ms,
+        )
         elapsed = int((time.monotonic() - start) * 1000)
-        if not raw:
-            return YieldOverlayAck(token=token, yielded=False, elapsed_ms=elapsed)
-        try:
-            data = json.loads(raw.strip())
-        except json.JSONDecodeError:
-            return YieldOverlayAck(token=token, yielded=False, elapsed_ms=elapsed)
-        if data.get("token") != token:
+        if not ok_io:
+            return YieldOverlayAck(token=token, yielded=True, elapsed_ms=elapsed)
+        if data is None:
             return YieldOverlayAck(token=token, yielded=False, elapsed_ms=elapsed)
         return YieldOverlayAck(
             token=token,
             yielded=bool(data.get("yielded", False)),
             elapsed_ms=int(data.get("elapsed_ms", elapsed)),
         )
+
+    def _request_matching_ack(
+        self,
+        frame: str,
+        *,
+        expected_token: int,
+        token_key: str,
+        timeout_ms: int,
+    ) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """Write a synchronous command and read until ``expected_token`` arrives,
+        draining any stale late reply frames (`< expected_token`) from earlier timeouts.
+        Returns ``(io_healthy, matched_dict_or_none)``.
+        """
+        deadline = time.monotonic() + max(0.001, timeout_ms / 1000.0)
+        with self._sync_lock:
+            sync_t = self._sync_transport
+            if sync_t is None:
+                return False, None
+            try:
+                sync_t.write_frame(frame)
+                while True:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return True, None
+                    raw = sync_t.read_line_timeout(max(0.001, rem))
+                    if not raw:
+                        return True, None
+                    try:
+                        parsed = json.loads(raw.strip())
+                    except json.JSONDecodeError:
+                        return True, None
+                    if not isinstance(parsed, dict):
+                        return True, None
+                    frame_token = parsed.get("token")
+                    if not isinstance(frame_token, int) or isinstance(frame_token, bool):
+                        frame_token = parsed.get("pong")
+                    if not isinstance(frame_token, int) or isinstance(frame_token, bool):
+                        return True, None
+                    if frame_token < expected_token:
+                        continue
+                    got = parsed.get(token_key)
+                    if (
+                        isinstance(got, int)
+                        and not isinstance(got, bool)
+                        and got == expected_token
+                    ):
+                        return True, parsed
+                    return True, None
+            except OSError:
+                self._connected = False
+                return False, None
 
     def restore_overlay(self, token: int) -> bool:
         """Restore a previously yielded overlay early."""
@@ -1118,21 +1240,19 @@ class BuddyClient:
         if session is not None:
             cmd["session"] = session
         frame = json.dumps(cmd, separators=(",", ":"), allow_nan=False) + "\n"
-        with self._sync_lock:
-            try:
-                self._sync_transport.write_frame(frame)
-                raw = self._sync_transport.read_line_timeout(timeout_ms / 1000.0)
-            except OSError:
-                self._connected = False
-                return None
-        if not raw:
+        ok_io, data = self._request_matching_ack(
+            frame,
+            expected_token=token,
+            token_key="token",
+            timeout_ms=max(1, int(timeout_ms)),
+        )
+        if not ok_io or data is None:
             return None
         try:
-            data = json.loads(raw.strip())
             ack = QuerySnapshotAck.from_dict(data)
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             return None
-        return ack.snapshot if ack.token == token else None
+        return ack.snapshot
 
     def ping(self, *, timeout_ms: int = DEFAULT_QUERY_TIMEOUT_MS) -> Optional[PongAck]:
         """Probe daemon liveness and return ``PongAck``."""
@@ -1147,21 +1267,18 @@ class BuddyClient:
             )
             + "\n"
         )
-        with self._sync_lock:
-            try:
-                self._sync_transport.write_frame(frame)
-                raw = self._sync_transport.read_line_timeout(timeout_ms / 1000.0)
-            except OSError:
-                self._connected = False
-                return None
-        if not raw:
+        ok_io, data = self._request_matching_ack(
+            frame,
+            expected_token=token,
+            token_key="pong",
+            timeout_ms=max(1, int(timeout_ms)),
+        )
+        if not ok_io or data is None:
             return None
         try:
-            data = json.loads(raw.strip())
-            ack = PongAck.from_dict(data)
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return PongAck.from_dict(data)
+        except (KeyError, TypeError, ValueError):
             return None
-        return ack if ack.pong == token else None
 
 
 _SINGLETON_LOCK = threading.Lock()
@@ -1184,7 +1301,10 @@ def reset_client() -> None:
     """Reset the module-level singleton (intended for tests)."""
     global _SINGLETON_CLIENT
     with _SINGLETON_LOCK:
+        old = _SINGLETON_CLIENT
         _SINGLETON_CLIENT = None
+    if old is not None:
+        old.close()
 
 
 def emit(event: Dict[str, Any]) -> bool:
