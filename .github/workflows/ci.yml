@@ -41,6 +41,12 @@ jobs:
         run: vx just bench
       - name: Smoke-check daemon --version & manifest
         run: vx just smoke
+      - name: Verify crates.io package dry-run
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          vx cargo publish --dry-run -p dcc-buddy-protocol --locked
+          vx cargo package --no-verify --list -p dcc-buddy-client
+          vx cargo package --no-verify --list -p dcc-buddy-daemon
 
   python:
     name: Python (${{ matrix.os }})

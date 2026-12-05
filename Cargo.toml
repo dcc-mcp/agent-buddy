@@ -7,10 +7,15 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/dcc-mcp/dcc-buddy"
+homepage = "https://github.com/dcc-mcp/dcc-buddy"
+documentation = "https://docs.rs/dcc-buddy-client"
+readme = "README.md"
+keywords = ["dcc", "mcp", "ipc", "companion", "telemetry"]
+categories = ["api-bindings", "development-tools", "os"]
 authors = ["DCC-MCP Contributors"]
 
 [workspace.dependencies]
@@ -24,7 +29,7 @@ base64 = "0.22"
 png = "0.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ipckit = { git = "https://github.com/loonghao/ipckit.git", branch = "main" }
-dcc-buddy-protocol = { path = "crates/dcc-buddy-protocol" }
-dcc-buddy-client = { path = "crates/dcc-buddy-client" }
+ipckit = "0.1.14"
+dcc-buddy-protocol = { version = "0.2.2", path = "crates/dcc-buddy-protocol" }
+dcc-buddy-client = { version = "0.2.2", path = "crates/dcc-buddy-client" }
 

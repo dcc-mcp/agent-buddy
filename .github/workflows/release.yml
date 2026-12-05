@@ -48,6 +48,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -103,9 +105,62 @@ jobs:
           name: dist-macos-universal2
           path: dist-universal2/*
 
+  crates-publish:
+    name: Publish SDK & Daemon to crates.io
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
+        with:
+          version: "0.9.38"
+          cache-key-prefix: "vx-tools-v0.9.38"
+          setup: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Publish crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "::error::CARGO_REGISTRY_TOKEN secret is not configured"
+            exit 1
+          fi
+          publish_crate() {
+            local pkg="$1"
+            for attempt in 1 2 3 4 5 6; do
+              echo "Publishing ${pkg} (attempt ${attempt}/6)..."
+              if out=$(vx cargo publish -p "${pkg}" --locked 2>&1); then
+                echo "${out}"
+                echo "Successfully published ${pkg}!"
+                return 0
+              fi
+              echo "${out}"
+              if echo "${out}" | grep -Eqi "already uploaded|already exists"; then
+                echo "${pkg} is already published at this version; skipping."
+                return 0
+              fi
+              if [ "${attempt}" -lt 6 ]; then
+                echo "Waiting 15s for crates.io sparse index propagation before retry..."
+                sleep 15
+              fi
+            done
+            echo "::error::Failed to publish ${pkg} after 6 attempts"
+            return 1
+          }
+          publish_crate dcc-buddy-protocol
+          publish_crate dcc-buddy-client
+          publish_crate dcc-buddy-daemon
+
   publish:
     name: Checksums, Minisign & GitHub Release
-    needs: [build-targets, macos-universal2]
+    needs: [build-targets, macos-universal2, crates-publish]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

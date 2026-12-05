@@ -1134,6 +1134,10 @@ mod tests {
             .join("..")
             .join("assets")
             .join("skins");
+        if !skins_dir.exists() {
+            // Standalone `.crate` tarball outside workspace checkout
+            return;
+        }
         let entries: Vec<_> = std::fs::read_dir(&skins_dir)
             .expect("read assets/skins")
             .filter_map(Result::ok)
