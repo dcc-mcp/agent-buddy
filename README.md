@@ -48,6 +48,31 @@ dcc-buddy/
 
 ## Quick Start
 
+### Rust Client SDK (`crates.io`)
+
+```toml
+[dependencies]
+dcc-buddy-client = "0.2"
+dcc-buddy-protocol = "0.2"
+```
+
+```rust
+use dcc_buddy_client::BuddyClient;
+use dcc_buddy_protocol::{BuddyRole, BuddyStatus, OravPhase};
+
+let client = BuddyClient::try_connect();
+client.session_start("lead", BuddyRole::Lead, None, "Lead Orchestrator", Some("maya"), None);
+client.status("lead", BuddyStatus::Capture, Some("Scanning Maya viewport"), None, None);
+client.orav("lead", OravPhase::Observe, None, None, None);
+let ack = client.yield_overlay_default(Some(0x001A_0B2C));
+```
+
+Install the standalone companion daemon & CLI via `cargo`:
+
+```bash
+cargo install dcc-buddy-daemon
+```
+
 ### Development (`vx` + `just`)
 
 ```bash

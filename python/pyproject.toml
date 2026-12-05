@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dcc-buddy"
-version = "0.2.1"
+version = "0.2.2"
 description = "Zero-dependency thin IPC client SDK for dcc-buddy"
 readme = "../README.md"
 license = { text = "MIT" }
