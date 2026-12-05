@@ -383,6 +383,9 @@ pub struct YieldOverlayRequest {
     /// Auto-restore fail-safe TTL in milliseconds.
     #[serde(default = "default_yield_ttl_ms")]
     pub ttl_ms: u64,
+    /// Caller's maximum wait budget in milliseconds for compositor hide/flush.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 fn default_yield_ttl_ms() -> u64 {
@@ -469,11 +472,24 @@ pub struct DaemonSnapshot {
     pub seq: u64,
     pub timestamp_ms: u64,
     pub yielded: bool,
+    #[serde(default)]
+    pub aggregate_status: BuddyStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_focus: Option<TargetRef>,
     pub sessions: Vec<SessionSnapshot>,
     #[serde(default)]
     pub recent_events: Vec<TimestampedBuddyEvent>,
+}
+
+impl DaemonSnapshot {
+    /// Compute the RFC-0002 cross-session priority status across `sessions`.
+    pub fn compute_aggregate_status(sessions: &[SessionSnapshot]) -> BuddyStatus {
+        sessions
+            .iter()
+            .map(|s| s.status)
+            .max_by_key(|st| st.priority())
+            .unwrap_or(BuddyStatus::Idle)
+    }
 }
 
 /// Bidirectional command envelope exchanged over the JSONL IPC stream.
@@ -698,6 +714,7 @@ mod tests {
                 hwnd: Some(0xABCD),
                 token: 42,
                 ttl_ms: DEFAULT_YIELD_TTL_MS,
+                timeout_ms: Some(25),
             },
         };
         assert_eq!(
@@ -737,6 +754,7 @@ mod tests {
             seq: 5,
             timestamp_ms: 1700000000,
             yielded: false,
+            aggregate_status: BuddyStatus::Capture,
             active_focus: Some(TargetRef {
                 app: Some("blender".into()),
                 ..Default::default()

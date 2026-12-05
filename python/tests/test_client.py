@@ -424,6 +424,59 @@ class TestBuddyClientV2(unittest.TestCase):
         self.assertFalse(client.emit_status("cloud-agent", BuddyStatus.BUSY))
         self.assertTrue(client.yield_overlay().yielded)
 
+    def test_stale_timed_out_reply_is_drained_and_context_manager_closes(self) -> None:
+        emit_t = _MockTransport()
+        # Simulate a late token=1 yield_overlay reply buffered ahead of token=2 ping!
+        sync_t = _MockTransport(
+            replies=[
+                None,  # First yield_overlay(token=1) times out
+                json.dumps({"token": 1, "yielded": True, "elapsed_ms": 18}) + "\n",
+                json.dumps(
+                    {
+                        "pong": 2,
+                        "version": "0.2.1",
+                        "protocol_version": 2,
+                        "pid": 777,
+                    }
+                )
+                + "\n",
+            ]
+        )
+        with BuddyClient(
+            endpoint="mock://drain",
+            emit_transport=emit_t,
+            sync_transport=sync_t,
+        ) as client:
+            first_ack = client.yield_overlay(timeout_ms=5)
+            self.assertEqual(first_ack.token, 1)
+            self.assertFalse(first_ack.yielded)
+
+            # Next call (ping token=2) must drain stale yield token=1 and succeed without desync!
+            pong = client.ping(timeout_ms=50)
+            self.assertIsNotNone(pong)
+            assert pong is not None
+            self.assertEqual(pong.pong, 2)
+        self.assertFalse(client.is_connected)
+
+        emit_t2 = _MockTransport()
+        sync_t2 = _MockTransport(
+            replies=[
+                None,
+                json.dumps({"token": 1, "yielded": True, "elapsed_ms": 18}) + "\n",
+                json.dumps({"token": 2, "yielded": True, "elapsed_ms": 1}) + "\n",
+            ]
+        )
+        with BuddyClient(
+            endpoint="mock://drain2",
+            emit_transport=emit_t2,
+            sync_transport=sync_t2,
+        ) as client2:
+            self.assertFalse(client2.yield_overlay(timeout_ms=5).yielded)
+            second_ack = client2.yield_overlay(timeout_ms=50)
+            self.assertEqual(second_ack.token, 2)
+            self.assertTrue(second_ack.yielded)
+        self.assertFalse(client2.is_connected)
+
 
 if __name__ == "__main__":
     unittest.main()

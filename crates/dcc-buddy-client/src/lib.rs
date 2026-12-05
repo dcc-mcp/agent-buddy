@@ -325,12 +325,14 @@ impl BuddyClient {
         };
 
         let start = Instant::now();
+        let req_timeout_ms = timeout.as_millis().clamp(1, 5_000) as u64;
         let cmd = BuddyCommand::YieldOverlay {
             protocol_version: PROTOCOL_VERSION,
             request: YieldOverlayRequest {
                 hwnd,
                 token,
                 ttl_ms: DEFAULT_YIELD_TTL_MS,
+                timeout_ms: Some(req_timeout_ms),
             },
         };
         let Ok(frame) = cmd.to_jsonl() else {
@@ -358,15 +360,13 @@ impl BuddyClient {
             };
         }
 
-        match transport.read_line_timeout(timeout) {
-            Ok(Some(line)) => {
-                if let Ok(mut ack) = serde_json::from_str::<YieldOverlayAck>(line.trim()) {
-                    if ack.token == token {
-                        if ack.elapsed_ms == 0 {
-                            ack.elapsed_ms = start.elapsed().as_millis() as u64;
-                        }
-                        return ack;
+        match Self::read_matching_ack(&mut **transport, token, "token", timeout) {
+            Ok(Some(val)) => {
+                if let Ok(mut ack) = serde_json::from_value::<YieldOverlayAck>(val) {
+                    if ack.elapsed_ms == 0 {
+                        ack.elapsed_ms = start.elapsed().as_millis() as u64;
                     }
+                    return ack;
                 }
                 YieldOverlayAck {
                     token,
@@ -387,6 +387,47 @@ impl BuddyClient {
                     elapsed_ms: start.elapsed().as_millis() as u64,
                 }
             }
+        }
+    }
+
+    fn read_matching_ack(
+        transport: &mut dyn BuddyTransport,
+        expected_token: u64,
+        token_key: &str,
+        timeout: Duration,
+    ) -> std::io::Result<Option<serde_json::Value>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            let rem = deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1));
+            let Some(line) = transport.read_line_timeout(rem)? else {
+                return Ok(None);
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                return Ok(None);
+            };
+            let Some(frame_token) = val
+                .get("token")
+                .or_else(|| val.get("pong"))
+                .and_then(|v| v.as_u64())
+            else {
+                return Ok(None);
+            };
+            if frame_token < expected_token {
+                // Late reply from an earlier timed-out sync call (yield/query/ping); drain and keep reading.
+                continue;
+            }
+            if frame_token == expected_token
+                && val.get(token_key).and_then(|v| v.as_u64()) == Some(expected_token)
+            {
+                return Ok(Some(val));
+            }
+            return Ok(None);
         }
     }
 
@@ -431,10 +472,10 @@ impl BuddyClient {
             self.connected.store(false, Ordering::Relaxed);
             return None;
         }
-        match transport.read_line_timeout(timeout) {
-            Ok(Some(line)) => {
-                let ack: QuerySnapshotAck = serde_json::from_str(line.trim()).ok()?;
-                (ack.token == token).then_some(ack.snapshot)
+        match Self::read_matching_ack(&mut **transport, token, "token", timeout) {
+            Ok(Some(val)) => {
+                let ack: QuerySnapshotAck = serde_json::from_value(val).ok()?;
+                Some(ack.snapshot)
             }
             Ok(None) => None,
             Err(_) => {
@@ -462,11 +503,8 @@ impl BuddyClient {
             self.connected.store(false, Ordering::Relaxed);
             return None;
         }
-        match transport.read_line_timeout(timeout) {
-            Ok(Some(line)) => {
-                let ack: PongAck = serde_json::from_str(line.trim()).ok()?;
-                (ack.pong == token).then_some(ack)
-            }
+        match Self::read_matching_ack(&mut **transport, token, "pong", timeout) {
+            Ok(Some(val)) => serde_json::from_value::<PongAck>(val).ok(),
             Ok(None) => None,
             Err(_) => {
                 self.connected.store(false, Ordering::Relaxed);
@@ -509,8 +547,8 @@ impl BuddyClient {
             self.connected.store(false, Ordering::Relaxed);
             return false;
         }
-        match transport.read_line_timeout(timeout) {
-            Ok(Some(line)) => serde_json::from_str::<PongAck>(line.trim())
+        match Self::read_matching_ack(&mut **transport, token, "pong", timeout) {
+            Ok(Some(val)) => serde_json::from_value::<PongAck>(val)
                 .map(|ack| ack.pong == token)
                 .unwrap_or(false),
             Ok(None) => false,
@@ -610,6 +648,7 @@ mod tests {
                 seq: 10,
                 timestamp_ms: 1000,
                 yielded: false,
+                aggregate_status: BuddyStatus::Idle,
                 active_focus: None,
                 sessions: vec![],
                 recent_events: vec![],
@@ -690,6 +729,82 @@ mod tests {
 
         assert!(client.session_end("rig-1"));
         assert_eq!(sync_log.lock().unwrap().len(), 3);
+    }
+
+    struct OptionalReplyTransport {
+        sent: Arc<Mutex<Vec<String>>>,
+        replies: VecDeque<Option<String>>,
+    }
+
+    impl BuddyTransport for OptionalReplyTransport {
+        fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()> {
+            self.sent.lock().unwrap().push(jsonl.to_string());
+            Ok(())
+        }
+
+        fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
+            Ok(self.replies.pop_front().flatten())
+        }
+    }
+
+    #[test]
+    fn stale_timed_out_yield_reply_is_drained_by_subsequent_ping_and_yield() {
+        let emit_log = Arc::new(Mutex::new(Vec::new()));
+        let sync_log = Arc::new(Mutex::new(Vec::new()));
+
+        let late_yield_1 = serde_json::to_string(&YieldOverlayAck {
+            token: 1,
+            yielded: true,
+            elapsed_ms: 19,
+        })
+        .unwrap()
+            + "\n";
+        let pong_2 = serde_json::to_string(&PongAck {
+            pong: 2,
+            version: "0.2.1".into(),
+            protocol_version: PROTOCOL_VERSION,
+            pid: 777,
+            http_addr: None,
+        })
+        .unwrap()
+            + "\n";
+        let yield_3 = serde_json::to_string(&YieldOverlayAck {
+            token: 3,
+            yielded: true,
+            elapsed_ms: 1,
+        })
+        .unwrap()
+            + "\n";
+
+        let client = BuddyClient::from_transports(
+            "mock://drain",
+            Box::new(MockTransport {
+                sent: Arc::clone(&emit_log),
+                replies: VecDeque::new(),
+            }),
+            Box::new(OptionalReplyTransport {
+                sent: Arc::clone(&sync_log),
+                replies: VecDeque::from([
+                    None, // token=1 yield_overlay times out
+                    Some(late_yield_1),
+                    Some(pong_2),
+                    Some(yield_3),
+                ]),
+            }),
+        );
+
+        let first = client.yield_overlay(Some(0x100), Duration::from_millis(5));
+        assert_eq!(first.token, 1);
+        assert!(!first.yielded);
+
+        let pong = client
+            .ping(Duration::from_millis(50))
+            .expect("ping must drain stale token=1 yield ack");
+        assert_eq!(pong.pong, 2);
+
+        let third = client.yield_overlay(Some(0x100), Duration::from_millis(50));
+        assert_eq!(third.token, 3);
+        assert!(third.yielded);
     }
 
     #[test]

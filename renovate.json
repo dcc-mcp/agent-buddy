@@ -1,36 +1,32 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Quota-safe Renovate configuration for dcc-buddy",
   "extends": [
-    "config:recommended"
+    "github>dcc-mcp/.github"
   ],
+  "timezone": "Asia/Shanghai",
+  "schedule": [
+    "* 3-5 1 * *"
+  ],
+  "prHourlyLimit": 1,
+  "prConcurrentLimit": 2,
+  "branchConcurrentLimit": 2,
+  "rebaseWhen": "conflicted",
+  "dependencyDashboard": true,
   "packageRules": [
     {
-      "description": "Prioritize internal ecosystem IPC updates",
-      "matchPackageNames": ["ipckit", "loonghao/ipckit"],
-      "groupName": "ipckit",
-      "schedule": ["at any time"]
-    },
-    {
-      "matchManagers": ["cargo"],
-      "excludePackageNames": ["ipckit"],
-      "groupName": "rust dependencies",
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true,
-      "automergeType": "pr"
-    },
-    {
-      "matchManagers": ["github-actions"],
-      "groupName": "github actions",
-      "matchUpdateTypes": ["minor", "patch", "digest"],
-      "automerge": true,
-      "automergeType": "pr"
-    },
-    {
-      "matchManagers": ["pep621"],
-      "groupName": "python dependencies",
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true,
-      "automergeType": "pr"
+      "description": "Consolidate internal ipckit updates into an off-peak PR with a 2-hour stabilization window",
+      "matchPackageNames": [
+        "ipckit",
+        "loonghao/ipckit"
+      ],
+      "groupName": "dcc-mcp ecosystem",
+      "schedule": [
+        "* 2-5 * * 0,3"
+      ],
+      "minimumReleaseAge": "2 hours",
+      "prPriority": 10,
+      "automerge": false
     }
   ]
 }

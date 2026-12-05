@@ -35,6 +35,71 @@ impl Default for ReducerConfig {
 struct SessionRecord {
     snapshot: SessionSnapshot,
     decay_at_ms: Option<u64>,
+    tracked_pid: Option<(u32, bool)>,
+    last_pid_check_ms: u64,
+}
+
+const PID_LIVENESS_SWEEP_MS: u64 = 500;
+
+#[cfg(windows)]
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    unsafe extern "system" {
+        fn OpenProcess(
+            dwDesiredAccess: u32,
+            bInheritHandle: i32,
+            dwProcessId: u32,
+        ) -> *mut core::ffi::c_void;
+        fn GetExitCodeProcess(hProcess: *mut core::ffi::c_void, lpExitCode: *mut u32) -> i32;
+        fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() == Some(5);
+        }
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        let _ = CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+}
+
+#[cfg(unix)]
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let rc = unsafe { kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(1)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn is_process_alive(_pid: u32) -> bool {
+    false
+}
+
+fn sync_tracked_pid(rec: &mut SessionRecord, now_ms: u64) {
+    if let Some(pid) = rec
+        .snapshot
+        .target
+        .as_ref()
+        .and_then(|t| t.pid)
+        .filter(|&pid| rec.tracked_pid.map(|(p, _)| p) != Some(pid))
+    {
+        rec.tracked_pid = Some((pid, is_process_alive(pid)));
+        rec.last_pid_check_ms = now_ms;
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -127,7 +192,24 @@ impl BuddyReducer {
             }
         }
 
-        // 2. Decay Done (2.4 s) / Failed (6.0 s) and expire stuck Interactions (5.0 s).
+        // 2. Reap sessions whose verified-alive OS host process terminated abruptly (SIGKILL / TerminateProcess).
+        let before_sessions = self.sessions.len();
+        self.sessions.retain(|_, rec| {
+            if let Some((pid, true)) = rec.tracked_pid
+                && now_ms >= rec.last_pid_check_ms.saturating_add(PID_LIVENESS_SWEEP_MS)
+            {
+                rec.last_pid_check_ms = now_ms;
+                if !is_process_alive(pid) {
+                    return false;
+                }
+            }
+            true
+        });
+        if self.sessions.len() != before_sessions {
+            changed = true;
+        }
+
+        // 3. Decay Done (2.4 s) / Failed (6.0 s) and expire stuck Interactions (5.0 s).
         for rec in self.sessions.values_mut() {
             if let Some(decay_at) = rec.decay_at_ms
                 && now_ms >= decay_at
@@ -196,6 +278,7 @@ impl BuddyReducer {
                     existing.snapshot.dcc_type = dcc_type;
                     if target.is_some() {
                         existing.snapshot.target = target;
+                        sync_tracked_pid(existing, now_ms);
                     }
                     existing.snapshot.updated_at_ms = now_ms;
                 } else if let Some(queued) = self
@@ -209,10 +292,11 @@ impl BuddyReducer {
                     queued.snapshot.dcc_type = dcc_type;
                     if target.is_some() {
                         queued.snapshot.target = target;
+                        sync_tracked_pid(queued, now_ms);
                     }
                     queued.snapshot.updated_at_ms = now_ms;
                 } else {
-                    let rec = SessionRecord {
+                    let mut rec = SessionRecord {
                         snapshot: SessionSnapshot {
                             session: session.clone(),
                             role,
@@ -230,7 +314,10 @@ impl BuddyReducer {
                             updated_at_ms: now_ms,
                         },
                         decay_at_ms: None,
+                        tracked_pid: None,
+                        last_pid_check_ms: now_ms,
                     };
+                    sync_tracked_pid(&mut rec, now_ms);
                     let can_spawn_now = self.pending_spawns.is_empty()
                         && self.last_spawn_at_ms.is_none_or(|last| {
                             now_ms >= last.saturating_add(self.config.spawn_stagger_ms)
@@ -268,6 +355,7 @@ impl BuddyReducer {
                 let rec = self.ensure_session_mut(&session, now_ms);
                 rec.snapshot.updated_at_ms = now_ms;
                 rec.snapshot.target = Some(target.clone());
+                sync_tracked_pid(rec, now_ms);
                 match phase {
                     InteractionPhase::Begin | InteractionPhase::Update => {
                         let started_at_ms = rec
@@ -303,6 +391,7 @@ impl BuddyReducer {
                 }
                 if target.is_some() {
                     rec.snapshot.target = target;
+                    sync_tracked_pid(rec, now_ms);
                 }
                 rec.snapshot.updated_at_ms = now_ms;
             }
@@ -310,6 +399,7 @@ impl BuddyReducer {
                 self.active_focus = Some(target.clone());
                 let rec = self.ensure_session_mut(&session, now_ms);
                 rec.snapshot.target = Some(target);
+                sync_tracked_pid(rec, now_ms);
                 rec.snapshot.updated_at_ms = now_ms;
             }
             BuddyEvent::Spotlight { .. } => {}
@@ -348,18 +438,20 @@ impl BuddyReducer {
 
     /// Produce a [`DaemonSnapshot`] (optionally filtered to one `session`).
     pub fn snapshot(&self, now_ms: u64, filter_session: Option<&str>) -> DaemonSnapshot {
-        let sessions = self
+        let sessions: Vec<SessionSnapshot> = self
             .sessions
             .values()
             .filter(|rec| filter_session.is_none_or(|wanted| rec.snapshot.session == wanted))
             .map(|rec| rec.snapshot.clone())
             .collect();
+        let aggregate_status = DaemonSnapshot::compute_aggregate_status(&sessions);
 
         DaemonSnapshot {
             protocol_version: PROTOCOL_VERSION,
             seq: self.seq,
             timestamp_ms: now_ms,
             yielded: self.is_yielded(),
+            aggregate_status,
             active_focus: self.active_focus.clone(),
             sessions,
             recent_events: self.recent_events.iter().cloned().collect(),
@@ -394,6 +486,8 @@ impl BuddyReducer {
                     updated_at_ms: now_ms,
                 },
                 decay_at_ms: None,
+                tracked_pid: None,
+                last_pid_check_ms: now_ms,
             })
     }
 }
@@ -416,19 +510,8 @@ fn apply_status_update(
         BuddyStatus::Idle => current == BuddyStatus::Idle,
         BuddyStatus::Failed => true,
         BuddyStatus::Done => current != BuddyStatus::Failed,
-        BuddyStatus::Capture
-        | BuddyStatus::Busy
-        | BuddyStatus::Search
-        | BuddyStatus::Connecting => {
-            if matches!(
-                current,
-                BuddyStatus::Idle | BuddyStatus::Done | BuddyStatus::Failed
-            ) {
-                true
-            } else {
-                incoming.priority() >= current.priority()
-            }
-        }
+        BuddyStatus::Connecting | BuddyStatus::Capture | BuddyStatus::Busy => true,
+        BuddyStatus::Search => current != BuddyStatus::Busy,
     };
 
     if !accept {
@@ -449,6 +532,7 @@ fn apply_status_update(
     }
     if target.is_some() {
         rec.snapshot.target = target;
+        sync_tracked_pid(rec, now_ms);
     }
     rec.snapshot.updated_at_ms = now_ms;
     rec.decay_at_ms = match incoming {
@@ -745,6 +829,7 @@ mod tests {
                 hwnd: Some(99),
                 token: 7,
                 ttl_ms: 500,
+                timeout_ms: Some(25),
             },
             6_000,
         );
@@ -753,5 +838,77 @@ mod tests {
         assert!(r.is_yielded());
         assert!(r.tick(6_500));
         assert!(!r.is_yielded());
+    }
+
+    #[test]
+    fn active_workflow_transitions_connecting_and_capture_to_busy_and_aggregates_priority() {
+        let mut r = BuddyReducer::default();
+        r.apply_event(
+            BuddyEvent::Status {
+                session: "houdini-1".into(),
+                status: BuddyStatus::Capture,
+                detail: Some("Viewport observe".into()),
+                progress: None,
+                target: None,
+            },
+            100,
+        );
+        assert_eq!(r.snapshot(100, None).aggregate_status, BuddyStatus::Capture);
+
+        // Capture (4) -> Busy (3) within the same session must succeed!
+        r.apply_event(
+            BuddyEvent::Status {
+                session: "houdini-1".into(),
+                status: BuddyStatus::Busy,
+                detail: Some("Post-capture VEX cook".into()),
+                progress: Some(0.75),
+                target: None,
+            },
+            150,
+        );
+        let snap = r.snapshot(150, None);
+        assert_eq!(snap.sessions[0].status, BuddyStatus::Busy);
+        assert_eq!(
+            snap.sessions[0].detail.as_deref(),
+            Some("Post-capture VEX cook")
+        );
+        assert_eq!(snap.sessions[0].progress, Some(0.75));
+        assert_eq!(snap.aggregate_status, BuddyStatus::Busy);
+
+        // Second session in Connecting (5) promotes cross-session aggregate_status to Connecting (5),
+        // then transitioning maya-1 Connecting (5) -> Search (2) returns aggregate_status to Busy (3)!
+        r.apply_event(
+            BuddyEvent::Status {
+                session: "maya-1".into(),
+                status: BuddyStatus::Connecting,
+                detail: Some("Handshaking".into()),
+                progress: None,
+                target: None,
+            },
+            500,
+        );
+        assert_eq!(
+            r.snapshot(500, None).aggregate_status,
+            BuddyStatus::Connecting
+        );
+
+        r.apply_event(
+            BuddyEvent::Status {
+                session: "maya-1".into(),
+                status: BuddyStatus::Search,
+                detail: Some("Inspecting rig".into()),
+                progress: None,
+                target: None,
+            },
+            550,
+        );
+        let snap2 = r.snapshot(550, None);
+        assert_eq!(snap2.aggregate_status, BuddyStatus::Busy);
+        let maya = snap2
+            .sessions
+            .iter()
+            .find(|s| s.session == "maya-1")
+            .unwrap();
+        assert_eq!(maya.status, BuddyStatus::Search);
     }
 }

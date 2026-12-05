@@ -113,6 +113,21 @@ impl SwarmOverlayHandle {
         self.inner.clear();
     }
 
+    /// Post an asynchronous hide/clear command to this overlay window and return
+    /// a channel receiver that resolves once `ShowWindow(SW_HIDE)` completes.
+    pub fn begin_yield(&self) -> Option<std::sync::mpsc::Receiver<bool>> {
+        #[cfg(windows)]
+        {
+            self.inner.begin_yield()
+        }
+        #[cfg(not(windows))]
+        {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let _ = tx.send(true);
+            Some(rx)
+        }
+    }
+
     /// Synchronously hide and flush the overlay surface within `timeout`.
     pub fn yield_sync(&self, timeout: std::time::Duration) -> bool {
         #[cfg(windows)]

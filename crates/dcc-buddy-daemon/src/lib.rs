@@ -750,6 +750,7 @@ mod tests {
                 hwnd: Some(0xABCD),
                 token: 7,
                 ttl_ms: 500,
+                timeout_ms: Some(25),
             },
         }
         .to_jsonl()

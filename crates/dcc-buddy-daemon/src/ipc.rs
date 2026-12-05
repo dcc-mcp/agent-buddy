@@ -145,7 +145,9 @@ impl DaemonCore {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard.request_yield(&request, now);
                 }
-                let yielded = self.renderer.yield_overlay(request.hwnd);
+                let budget =
+                    Duration::from_millis(request.timeout_ms.unwrap_or(25).clamp(1, 5_000));
+                let yielded = self.renderer.yield_overlay(request.hwnd, budget);
                 let ack = YieldOverlayAck {
                     token: request.token,
                     yielded,

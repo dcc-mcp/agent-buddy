@@ -813,7 +813,7 @@ pub mod macos_frame;
 pub trait OverlayRenderer: Send + Sync {
     fn is_headless(&self) -> bool;
     fn on_snapshot(&self, snapshot: &DaemonSnapshot);
-    fn yield_overlay(&self, hwnd: Option<u64>) -> bool;
+    fn yield_overlay(&self, hwnd: Option<u64>, timeout: Duration) -> bool;
     fn restore_overlay(&self);
 }
 
@@ -852,7 +852,7 @@ impl OverlayRenderer for HeadlessRenderer {
         self.snapshot_updates.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn yield_overlay(&self, hwnd: Option<u64>) -> bool {
+    fn yield_overlay(&self, hwnd: Option<u64>, _timeout: Duration) -> bool {
         if let Ok(mut g) = self.last_yield_hwnd.lock() {
             *g = hwnd;
         }
@@ -1032,26 +1032,50 @@ impl OverlayRenderer for NativeOverlayRenderer {
         }
     }
 
-    fn yield_overlay(&self, hwnd: Option<u64>) -> bool {
+    fn yield_overlay(&self, hwnd: Option<u64>, timeout: Duration) -> bool {
         self.yielded.store(true, Ordering::Release);
-        let deadline = Instant::now() + Duration::from_millis(14);
+        let deadline = Instant::now() + timeout;
         let mut all_acked = true;
+        let mut receivers = Vec::new();
         if let Ok(overlays) = self.overlays.lock() {
             match hwnd {
                 Some(target) => {
                     if let Some(handle) = overlays.get(&target) {
-                        let rem = deadline.saturating_duration_since(Instant::now());
-                        all_acked &= handle.yield_sync(rem);
+                        match handle.begin_yield() {
+                            Some(rx) => receivers.push(rx),
+                            None => all_acked = false,
+                        }
                     }
                 }
                 None => {
+                    receivers.reserve(overlays.len());
                     for handle in overlays.values() {
-                        let rem = deadline.saturating_duration_since(Instant::now());
-                        all_acked &= handle.yield_sync(rem);
+                        match handle.begin_yield() {
+                            Some(rx) => receivers.push(rx),
+                            None => all_acked = false,
+                        }
                     }
                 }
             }
         }
+        let had_windows = !receivers.is_empty();
+        for rx in receivers {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            all_acked &= rx.recv_timeout(rem).unwrap_or(false);
+        }
+        // Perform at most ONE compositor flush across all hidden overlay HWNDs,
+        // and only when the caller's remaining budget comfortably accommodates a
+        // 60 Hz DWM vblank interval (~16.7 ms).
+        #[cfg(windows)]
+        if all_acked
+            && had_windows
+            && deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(20)
+        {
+            unsafe {
+                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            }
+        }
+        let _ = had_windows;
         all_acked
     }
 
@@ -1166,6 +1190,7 @@ mod tests {
             seq: 1,
             timestamp_ms: 100,
             yielded: false,
+            aggregate_status: BuddyStatus::Idle,
             active_focus: None,
             sessions: vec![SessionSnapshot {
                 session: "s1".into(),
@@ -1186,7 +1211,7 @@ mod tests {
             recent_events: vec![],
         };
         renderer.on_snapshot(&snap);
-        assert!(renderer.yield_overlay(None));
+        assert!(renderer.yield_overlay(None, Duration::from_millis(25)));
         assert!(renderer.yielded.load(Ordering::Acquire));
         renderer.restore_overlay();
         assert!(!renderer.yielded.load(Ordering::Acquire));
