@@ -1468,11 +1468,20 @@ impl NativeOverlayRenderer {
                     let det_l = session.detail.as_deref().unwrap_or("").to_ascii_lowercase();
                     let is_cam = lbl_l.contains("camera")
                         || lbl_l.contains("orbit")
+                        || lbl_l.contains("视角")
+                        || lbl_l.contains("镜头")
+                        || lbl_l.contains("环绕")
+                        || lbl_l.contains("观察")
                         || det_l.contains("orbit")
-                        || det_l.contains("camera");
+                        || det_l.contains("camera")
+                        || det_l.contains("视角")
+                        || det_l.contains("镜头");
                     let is_wire = lbl_l.contains("wire")
                         || lbl_l.contains("node")
-                        || lbl_l.contains("shader");
+                        || lbl_l.contains("shader")
+                        || lbl_l.contains("节点")
+                        || lbl_l.contains("连线")
+                        || lbl_l.contains("连接");
                     if is_cam {
                         (
                             SwarmCursorTool::Inspect,
@@ -1485,7 +1494,7 @@ impl NativeOverlayRenderer {
                                         .target
                                         .label
                                         .clone()
-                                        .unwrap_or_else(|| "Camera Orbit · 0 改动".to_owned()),
+                                        .unwrap_or_else(|| "观察视角 · 未修改场景".to_owned()),
                                 ),
                                 ..Default::default()
                             }),
@@ -1621,9 +1630,12 @@ impl NativeOverlayRenderer {
             .map(|r| [r.x + r.width * 0.5, r.y + r.height * 0.5])
             .or_else(|| explicit_point.map(|(px, py)| [px, py]));
 
+        let display_label = Self::humanize_session_label(session);
+        let display_verb = Self::humanize_detail_verb(session.detail.as_deref(), session.status);
+
         SwarmCursorEvent {
             agent_id: session.session.clone(),
-            name: Some(session.label.clone()),
+            name: Some(display_label),
             avatar: None,
             color: Some(spec.primary_hex.to_owned()),
             window_handle: session.target.as_ref().and_then(|t| t.hwnd),
@@ -1638,17 +1650,8 @@ impl NativeOverlayRenderer {
             handoff_from: None,
             role: Some(format!("{:?}", session.role).to_lowercase()),
             tool,
-            verb: session
-                .detail
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty() && d.chars().count() <= 34)
-                .map(str::to_owned)
-                .or_else(|| {
-                    (session.status != BuddyStatus::Idle)
-                        .then(|| session.status.as_str().to_owned())
-                }),
-            detail: session.detail.clone(),
+            verb: display_verb.clone(),
+            detail: display_verb,
             progress: session.progress,
             progress_target: None,
             progress_duration_ms: None,
@@ -1672,6 +1675,132 @@ impl NativeOverlayRenderer {
             ttl_ms: None,
             remove: false,
         }
+    }
+
+    /// Convert a raw DCC app identifier into a clean user-facing product name.
+    fn humanize_app_name(raw: &str) -> Option<String> {
+        let lower = raw.trim().to_ascii_lowercase();
+        let trimmed = lower.trim_end_matches(".exe");
+        match trimmed {
+            "" | "gateway" | "cli" | "dccmcp" | "dccmcp-cli" | "dcc-mcp-gateway" | "dcc-cua" => {
+                None
+            }
+            "blender" => Some("Blender".to_owned()),
+            "maya" => Some("Maya".to_owned()),
+            "houdini" | "houdinifx" | "houdinicore" => Some("Houdini".to_owned()),
+            "unreal" | "ue" | "ue5" | "unrealeditor" => Some("Unreal".to_owned()),
+            "3dsmax" | "max" => Some("3ds Max".to_owned()),
+            "photoshop" | "ps" => Some("Photoshop".to_owned()),
+            "zbrush" => Some("ZBrush".to_owned()),
+            "cinema4d" | "c4d" => Some("Cinema 4D".to_owned()),
+            "nuke" => Some("Nuke".to_owned()),
+            "substance" | "painter" => Some("Substance".to_owned()),
+            "desktop" => Some("Desktop".to_owned()),
+            other => {
+                let mut chars = other.chars();
+                chars
+                    .next()
+                    .map(|first| format!("{}{}", first.to_uppercase(), chars.as_str()))
+            }
+        }
+    }
+
+    /// Return `true` when `raw` is an internal engineering identifier (e.g. `DCCMcpCli`,
+    /// `DCCMcpGateway`, `dccmcp-cli`, `dcc-mcp-gateway`) that should never be shown to users.
+    fn is_internal_engineering_label(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        // Any label containing non-ASCII characters (e.g. Chinese "主控", "建模") is user-authored.
+        if !trimmed.is_ascii() {
+            return false;
+        }
+        let compact: String = trimmed
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .map(|ch| ch.to_ascii_lowercase())
+            .collect();
+        matches!(
+            compact.as_str(),
+            "" | "dccmcp"
+                | "dccmcpcli"
+                | "dccmcpgateway"
+                | "dccmcpserver"
+                | "dccmcphost"
+                | "dccbuddy"
+                | "dccbuddydaemon"
+                | "dcccua"
+                | "dcccuahost"
+                | "gateway"
+                | "cli"
+                | "default"
+        )
+    }
+
+    /// Sanitize session display labels so end users see factual app/role names rather than
+    /// internal plumbing tokens (`DCCMcpCli`, `DCCMcpGateway`, `CUA: ...`).
+    pub(crate) fn humanize_session_label(session: &SessionSnapshot) -> String {
+        let mut cleaned = session.label.trim();
+        for prefix in ["CUA:", "cua:", "MCP:", "mcp:", "DCC-CUA:", "DCC-MCP:"] {
+            if let Some(rest) = cleaned.strip_prefix(prefix) {
+                cleaned = rest.trim();
+                break;
+            }
+        }
+        if !cleaned.is_empty() && !Self::is_internal_engineering_label(cleaned) {
+            return cleaned.to_owned();
+        }
+        if let Some(app) = session
+            .target
+            .as_ref()
+            .and_then(|t| t.app.as_deref())
+            .and_then(Self::humanize_app_name)
+        {
+            return app;
+        }
+        if let Some(app) = session
+            .dcc_type
+            .as_deref()
+            .and_then(Self::humanize_app_name)
+        {
+            return app;
+        }
+        match session.role {
+            BuddyRole::Lead => "Voxy".to_owned(),
+            other => other.spec().display_name.to_owned(),
+        }
+    }
+
+    /// Sanitize verbose technical details (`127.0.0.1:9765`, `maya.a1b2c3d4.poly_cube`) into
+    /// concise factual descriptions while preserving natural human-authored text untouched.
+    pub(crate) fn humanize_detail_verb(detail: Option<&str>, status: BuddyStatus) -> Option<String> {
+        let raw = detail.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(text) = raw {
+            // Suppress raw loopback host:port endpoints (`127.0.0.1:9765`, `localhost:9765`).
+            let looks_like_socket = (text.starts_with("127.0.0.1:")
+                || text.starts_with("localhost:")
+                || text.starts_with("[::1]:"))
+                && !text.contains(' ');
+            if !looks_like_socket {
+                // Humanize 3-part dotted internal tool slugs like `maya.a1b2c3d4.create_poly_cube`.
+                let parts: Vec<&str> = text.split('.').collect();
+                if parts.len() == 3
+                    && parts[1].len() >= 4
+                    && parts[1].chars().all(|c| c.is_ascii_hexdigit())
+                    && !parts[2].is_empty()
+                {
+                    let readable = parts[2].replace('_', " ");
+                    if readable.chars().count() <= 34 {
+                        return Some(readable);
+                    }
+                }
+                if text.chars().count() <= 34 {
+                    return Some(text.to_owned());
+                }
+            }
+        }
+        (status != BuddyStatus::Idle).then(|| status.as_str().to_owned())
     }
 
     /// Extract floating keycap / typed-text ink tokens from an `InteractionKind::Type` target label.
@@ -2804,8 +2933,115 @@ mod tests {
 
         handle.stop();
         unsafe {
-            let _ = DestroyWindow(blocker_b);
             let _ = DestroyWindow(target_a);
+            let _ = DestroyWindow(blocker_b);
         }
+    }
+
+    #[test]
+    fn internal_engineering_labels_are_humanized_to_plain_facts() {
+        let make = |label: &str, dcc_type: Option<&str>, app: Option<&str>, role: BuddyRole| {
+            SessionSnapshot {
+                session: label.into(),
+                role,
+                parent: None,
+                label: label.into(),
+                dcc_type: dcc_type.map(str::to_owned),
+                status: BuddyStatus::Busy,
+                detail: None,
+                progress: None,
+                orav_phase: None,
+                orav_ok: None,
+                active_interaction: None,
+                target: app.map(|a| TargetRef {
+                    app: Some(a.into()),
+                    ..Default::default()
+                }),
+                spawned_at_ms: 0,
+                updated_at_ms: 0,
+            }
+        };
+
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&make(
+                "DCCMcpCli",
+                Some("maya"),
+                None,
+                BuddyRole::Lead
+            )),
+            "Maya"
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&make(
+                "dccmcp-cli",
+                None,
+                Some("blender"),
+                BuddyRole::Lead
+            )),
+            "Blender"
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&make(
+                "DCCMcpGateway",
+                Some("gateway"),
+                None,
+                BuddyRole::Lead
+            )),
+            "Voxy"
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&make(
+                "dcc-mcp-gateway",
+                None,
+                None,
+                BuddyRole::Lead
+            )),
+            "Voxy"
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&make(
+                "CUA: Autodesk Maya",
+                Some("maya"),
+                None,
+                BuddyRole::Lead
+            )),
+            "Autodesk Maya"
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&make(
+                "Blender 建模",
+                Some("blender"),
+                None,
+                BuddyRole::Model
+            )),
+            "Blender 建模"
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&make(
+                "主控",
+                None,
+                Some("intro"),
+                BuddyRole::Lead
+            )),
+            "主控"
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_detail_verb(Some("127.0.0.1:9765"), BuddyStatus::Connecting)
+                .as_deref(),
+            Some("connecting")
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_detail_verb(
+                Some("maya.a1b2c3d4.create_poly_cube"),
+                BuddyStatus::Busy
+            )
+            .as_deref(),
+            Some("create poly cube")
+        );
+        assert_eq!(
+            NativeOverlayRenderer::humanize_detail_verb(Some("正在调整灯光"), BuddyStatus::Busy)
+                .as_deref(),
+            Some("正在调整灯光")
+        );
     }
 }

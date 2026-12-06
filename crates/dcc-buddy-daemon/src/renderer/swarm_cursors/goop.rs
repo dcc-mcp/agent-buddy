@@ -644,7 +644,7 @@ pub(crate) fn draw_goop_scene(
                     .signal
                     .as_ref()
                     .and_then(|s| s.badge.as_deref())
-                    .unwrap_or("Camera Orbit · 0 场景改动");
+                    .unwrap_or("观察视角 · 未修改场景");
                 draw_dcc_role_pill(
                     canvas,
                     ocx,
@@ -3181,7 +3181,13 @@ fn draw_agent_selection_and_edit_fx(
             .or(c.verb.as_deref())
             .unwrap_or(&c.name);
         let pill_text = if verified {
-            format!("{obj_lbl} ✓")
+            if obj_lbl.ends_with('✓') {
+                obj_lbl.to_owned()
+            } else {
+                format!("{obj_lbl} ✓")
+            }
+        } else if obj_lbl.is_empty() || obj_lbl == c.name || obj_lbl.starts_with(&c.name) {
+            obj_lbl.to_owned()
         } else {
             format!("{} · {obj_lbl}", c.name)
         };
@@ -3248,7 +3254,13 @@ fn draw_agent_selection_and_edit_fx(
             .or(c.verb.as_deref())
             .unwrap_or("Timeline");
         let tl_text = if verified {
-            format!("◆ {base_lbl} ✓")
+            if base_lbl.ends_with('✓') {
+                format!("◆ {base_lbl}")
+            } else {
+                format!("◆ {base_lbl} ✓")
+            }
+        } else if base_lbl == c.name || base_lbl.starts_with(&c.name) {
+            base_lbl.to_owned()
         } else {
             format!("{} · {base_lbl}", c.name)
         };
@@ -3361,7 +3373,13 @@ fn draw_agent_selection_and_edit_fx(
             .or(c.verb.as_deref())
             .unwrap_or(&c.name);
         let pill_text = if verified {
-            format!("{prop_lbl} ✓")
+            if prop_lbl.ends_with('✓') {
+                prop_lbl.to_owned()
+            } else {
+                format!("{prop_lbl} ✓")
+            }
+        } else if prop_lbl == c.name || prop_lbl.starts_with(&c.name) {
+            prop_lbl.to_owned()
         } else {
             format!("{} · {prop_lbl}", c.name)
         };
