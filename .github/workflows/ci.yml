@@ -5,6 +5,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rust:
@@ -16,12 +24,29 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
+        with:
+          version: "0.9.38"
+          cache-key-prefix: "vx-tools-v0.9.38"
+          setup: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: Swatinem/rust-cache@v2
-      - name: Run cargo test
-        run: cargo test --workspace
-      - name: Check daemon --version
-        run: cargo run -p dcc-buddy-daemon -- --version
+      - name: Check formatting
+        run: vx just fmt-check
+      - name: Run Clippy
+        run: vx just clippy
+      - name: Run Rust workspace tests
+        run: vx just test-rust
+      - name: Run noop emit benchmark
+        run: vx just bench
+      - name: Smoke-check daemon --version & manifest
+        run: vx just smoke
+      - name: Verify crates.io package dry-run
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          vx cargo publish --dry-run -p dcc-buddy-protocol --locked
+          vx cargo package --no-verify --list -p dcc-buddy-client
+          vx cargo package --no-verify --list -p dcc-buddy-daemon
 
   python:
     name: Python (${{ matrix.os }})
@@ -32,8 +57,11 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
-          python-version: "3.11"
-      - name: Run Python unit tests
-        run: python -m unittest discover -s python/tests -v
+          version: "0.9.38"
+          cache-key-prefix: "vx-tools-v0.9.38"
+          setup: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run Python unit tests via vx + just
+        run: vx just test-python

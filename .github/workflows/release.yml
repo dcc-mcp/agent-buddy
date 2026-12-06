@@ -1,0 +1,211 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-targets:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            daemon_asset: dcc-buddy-daemon-windows-x86_64.exe
+            cli_asset: dcc-buddy-windows-x86_64.exe
+            ext: .exe
+            archive_ext: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            daemon_asset: dcc-buddy-daemon-linux-x86_64
+            cli_asset: dcc-buddy-linux-x86_64
+            ext: ""
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            daemon_asset: dcc-buddy-daemon-darwin-aarch64
+            cli_asset: dcc-buddy-darwin-aarch64
+            ext: ""
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            daemon_asset: dcc-buddy-daemon-darwin-x86_64
+            cli_asset: dcc-buddy-darwin-x86_64
+            ext: ""
+            archive_ext: tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
+        with:
+          version: "0.9.38"
+          cache-key-prefix: "vx-tools-v0.9.38"
+          setup: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries via vx + just
+        run: vx just build-release ${{ matrix.target }}
+
+      - name: Package release archive & install manifest
+        env:
+          TARGET: ${{ matrix.target }}
+          DAEMON_ASSET: ${{ matrix.daemon_asset }}
+          CLI_ASSET: ${{ matrix.cli_asset }}
+          BIN_EXT: ${{ matrix.ext }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: vx just package-release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  macos-universal2:
+    name: Build macOS universal2 sidecar
+    needs: build-targets
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*-apple-darwin
+          path: raw-darwin
+          merge-multiple: true
+      - name: Create universal2 binaries via lipo
+        run: |
+          mkdir -p dist-universal2
+          chmod +x raw-darwin/dcc-buddy-daemon-darwin-aarch64 raw-darwin/dcc-buddy-daemon-darwin-x86_64
+          chmod +x raw-darwin/dcc-buddy-darwin-aarch64 raw-darwin/dcc-buddy-darwin-x86_64
+          lipo -create -output dist-universal2/dcc-buddy-daemon-macos-universal2 \
+            raw-darwin/dcc-buddy-daemon-darwin-aarch64 \
+            raw-darwin/dcc-buddy-daemon-darwin-x86_64
+          lipo -create -output dist-universal2/dcc-buddy-macos-universal2 \
+            raw-darwin/dcc-buddy-darwin-aarch64 \
+            raw-darwin/dcc-buddy-darwin-x86_64
+          chmod +x dist-universal2/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-universal2
+          path: dist-universal2/*
+
+  crates-publish:
+    name: Publish SDK & Daemon to crates.io
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
+        with:
+          version: "0.9.38"
+          cache-key-prefix: "vx-tools-v0.9.38"
+          setup: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Publish crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "::error::CARGO_REGISTRY_TOKEN secret is not configured"
+            exit 1
+          fi
+          publish_crate() {
+            local pkg="$1"
+            for attempt in 1 2 3 4 5 6; do
+              echo "Publishing ${pkg} (attempt ${attempt}/6)..."
+              if out=$(vx cargo publish -p "${pkg}" --locked 2>&1); then
+                echo "${out}"
+                echo "Successfully published ${pkg}!"
+                return 0
+              fi
+              echo "${out}"
+              if echo "${out}" | grep -Eqi "already uploaded|already exists"; then
+                echo "${pkg} is already published at this version; skipping."
+                return 0
+              fi
+              if [ "${attempt}" -lt 6 ]; then
+                echo "Waiting 15s for crates.io sparse index propagation before retry..."
+                sleep 15
+              fi
+            done
+            echo "::error::Failed to publish ${pkg} after 6 attempts"
+            return 1
+          }
+          publish_crate dcc-buddy-protocol
+          publish_crate dcc-buddy-client
+          publish_crate dcc-buddy-daemon
+
+  publish:
+    name: Checksums, Minisign & GitHub Release
+    needs: [build-targets, macos-universal2, crates-publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and .sha256 sidecars
+        shell: bash
+        run: |
+          cd artifacts
+          rm -f SHA256SUMS.txt *.sha256
+          for f in *; do
+            [ -f "$f" ] || continue
+            sha256sum "$f" > "${f}.sha256"
+          done
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Sign release artifacts with minisign (if configured)
+        env:
+          MINISIGN_PRIVATE_KEY: ${{ secrets.MINISIGN_PRIVATE_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -z "${MINISIGN_PRIVATE_KEY:-}" ]; then
+            echo "MINISIGN_PRIVATE_KEY not configured; skipping minisign signatures"
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y minisign || true
+          if command -v minisign >/dev/null 2>&1; then
+            printf '%s\n' "$MINISIGN_PRIVATE_KEY" > /tmp/minisign.key
+            chmod 600 /tmp/minisign.key
+            for f in artifacts/SHA256SUMS.txt artifacts/*.zip artifacts/*.tar.gz artifacts/dcc-buddy-daemon-*; do
+              [ -f "$f" ] || continue
+              case "$f" in
+                *.sha256|*.minisig) continue ;;
+              esac
+              printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s /tmp/minisign.key -m "$f"
+            done
+            rm -f /tmp/minisign.key
+          fi
+
+      - name: Upload GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          draft: false
+          generate_release_notes: true
