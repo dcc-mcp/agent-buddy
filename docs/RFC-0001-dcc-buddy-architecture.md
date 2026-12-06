@@ -1,8 +1,10 @@
 # RFC-0001: dcc-buddy Architecture
 
-- **Status**: Draft
-- **Target**: `dcc-mcp/dcc-buddy` v0.1+
+- **Status**: Draft (v0.2.2 protocol v2, `ipckit` IPC, migrated Voxy renderer, multi-window `yield_overlay`, and standalone design/sprite kit shipped; OBS spotlight & remaining cross-platform polish tracked in RFC-0002)
+- **Target**: `dcc-mcp/dcc-buddy` v0.1+ / v0.2+
 - **Consumers**: `dcc-mcp-core` (Gateway & adapters), `dcc-cua` (Computer Use host), `dcc-mcp-obs`
+
+> **Current Implementation Scope**: This checkout ships **v0.2.2** (`dcc-buddy-protocol` v2 & 8-role roster, non-blocking `dcc-buddy-client` Rust SDK, zero-dependency `python/dcc_buddy` SDK, `dcc-buddy-daemon` with `ipckit` IPC, migrated Voxy renderer, `assets/skins/`, and multi-window `yield_overlay`), alongside the standalone Voxy design tokens, behavior resolver, portable skills, and 344-frame sprite/FX kit under [`docs/design/`](design/README.md). See [`docs/USING-DAEMON.md`](USING-DAEMON.md) and [`docs/RFC-0002-product-distribution-and-cli.md`](RFC-0002-product-distribution-and-cli.md) for current daemon usage and distribution details.
 
 ## 1. Motivation
 
@@ -34,14 +36,14 @@ Embedding overlay rendering directly inside DCC plugins or CUA hosts creates sev
 
 - Transport carries **newline-delimited JSON (JSONL)** UTF-8 frames (`\n` terminated), versioned via the `protocol_version` field (`1`).
 - **One-way events** (`BuddyEvent`) are fire-and-forget: the daemon never sends a response frame, eliminating round-trip stalls on the hot path.
-- **Request/Response commands** (`BuddyCommand`) carry a caller-generated `token` (monotonic `u64` or UUID) and receive a single matched response frame (e.g., `YieldOverlayAck`).
-- Single-instance enforcement uses an OS lock / exclusive pipe or socket bind so multiple gateways or CUA hosts share one daemon seamlessly.
+- **Request/Response commands** (`BuddyCommand`) carry a caller-generated monotonic `u64` `token` and receive a single matched response frame (e.g., `YieldOverlayAck`).
+- Single-instance enforcement (OS lock / exclusive pipe or socket bind) is targeted for Phase 2 so multiple gateways or CUA hosts share one daemon seamlessly.
 
 ---
 
-## 3. Thin Fire-and-Forget Client SDK (`< 5µs` Emit, `< 2ns` Headless No-Op)
+## 3. Thin Fire-and-Forget Client SDK (Target: `< 5µs` Emit, `< 2ns` Headless No-Op)
 
-Both `dcc-buddy-client` (Rust) and `dcc_buddy` (Python, zero external dependencies) follow strict non-blocking guarantees:
+Both `dcc-buddy-client` (Rust) and `dcc_buddy` (Python, zero external dependencies) are designed for non-blocking hot paths (latency figures below are architecture targets rather than CI-benchmarked guarantees):
 
 1. **Headless / Disconnected Fast Path (`< 2ns`)**:
    - An atomic boolean / cached connection flag gates all event emissions.

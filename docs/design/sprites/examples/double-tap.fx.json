@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "effects": [{
+    "id": "double-tap", "label": "双线键跳", "description": "沿键帽接触点两侧弹出两笔；不画在角色层，不表示执行成功。",
+    "gate": "contact", "anchor": [0.5, 0.5],
+    "frames": [
+      [{"kind":"line","x1":48,"y1":59,"x2":41,"y2":55,"stroke":"$primary","width":4},{"kind":"line","x1":78,"y1":59,"x2":85,"y2":55,"stroke":"$bevel","width":3}],
+      [{"kind":"line","x1":45,"y1":57,"x2":33,"y2":46,"stroke":"$primary","width":4},{"kind":"line","x1":82,"y1":57,"x2":94,"y2":46,"stroke":"$bevel","width":3}],
+      [{"kind":"line","x1":37,"y1":51,"x2":28,"y2":43,"stroke":"$primary","width":2,"opacity":0.55},{"kind":"line","x1":91,"y1":51,"x2":100,"y2":43,"stroke":"$bevel","width":2,"opacity":0.55}]
+    ]
+  }]
+}

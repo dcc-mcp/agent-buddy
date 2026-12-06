@@ -1,0 +1,1927 @@
+{
+  "schema": "voxy.asset-index.v1",
+  "version": "1.0.0",
+  "familyVersion": "1.0.0",
+  "cellSize": 128,
+  "states": [
+    "idle",
+    "look",
+    "work",
+    "happy",
+    "warn"
+  ],
+  "coordinates": "normalized top-left origin, +x right, +y down; strip cells are left-to-right, frame is zero-based",
+  "counts": {
+    "spriteSets": 80,
+    "spriteFrames": 320,
+    "effects": 8,
+    "fxFrames": 24
+  },
+  "previewRoleForFx": "lead",
+  "indexBase": "./",
+  "effectsFile": "effects.v1.json",
+  "familyTokens": "../voxy-family.v1.json",
+  "sample": {
+    "skin": "examples/fold-model/cua-skin.json",
+    "atlasSkin": "examples/fold-model/atlas.skin.json",
+    "atlas": "examples/fold-model/atlas.png"
+  },
+  "entries": [
+    {
+      "id": "sprite.classic.lead.idle",
+      "kind": "sprite",
+      "label": "主控 · 待机",
+      "profile": "classic",
+      "role": "lead",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lead/idle.svg",
+      "strip": "assets/sprite/classic/lead/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lead.look",
+      "kind": "sprite",
+      "label": "主控 · 观察",
+      "profile": "classic",
+      "role": "lead",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lead/look.svg",
+      "strip": "assets/sprite/classic/lead/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lead.work",
+      "kind": "sprite",
+      "label": "主控 · 操作",
+      "profile": "classic",
+      "role": "lead",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lead/work.svg",
+      "strip": "assets/sprite/classic/lead/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lead.happy",
+      "kind": "sprite",
+      "label": "主控 · 喜悦",
+      "profile": "classic",
+      "role": "lead",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lead/happy.svg",
+      "strip": "assets/sprite/classic/lead/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lead.warn",
+      "kind": "sprite",
+      "label": "主控 · 警觉",
+      "profile": "classic",
+      "role": "lead",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lead/warn.svg",
+      "strip": "assets/sprite/classic/lead/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.model.idle",
+      "kind": "sprite",
+      "label": "建模 · 待机",
+      "profile": "classic",
+      "role": "model",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/model/idle.svg",
+      "strip": "assets/sprite/classic/model/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.model.look",
+      "kind": "sprite",
+      "label": "建模 · 观察",
+      "profile": "classic",
+      "role": "model",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/model/look.svg",
+      "strip": "assets/sprite/classic/model/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.model.work",
+      "kind": "sprite",
+      "label": "建模 · 操作",
+      "profile": "classic",
+      "role": "model",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/model/work.svg",
+      "strip": "assets/sprite/classic/model/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.model.happy",
+      "kind": "sprite",
+      "label": "建模 · 喜悦",
+      "profile": "classic",
+      "role": "model",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/model/happy.svg",
+      "strip": "assets/sprite/classic/model/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.model.warn",
+      "kind": "sprite",
+      "label": "建模 · 警觉",
+      "profile": "classic",
+      "role": "model",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/model/warn.svg",
+      "strip": "assets/sprite/classic/model/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.rig.idle",
+      "kind": "sprite",
+      "label": "绑定 · 待机",
+      "profile": "classic",
+      "role": "rig",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/rig/idle.svg",
+      "strip": "assets/sprite/classic/rig/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.rig.look",
+      "kind": "sprite",
+      "label": "绑定 · 观察",
+      "profile": "classic",
+      "role": "rig",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/rig/look.svg",
+      "strip": "assets/sprite/classic/rig/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.rig.work",
+      "kind": "sprite",
+      "label": "绑定 · 操作",
+      "profile": "classic",
+      "role": "rig",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/rig/work.svg",
+      "strip": "assets/sprite/classic/rig/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.rig.happy",
+      "kind": "sprite",
+      "label": "绑定 · 喜悦",
+      "profile": "classic",
+      "role": "rig",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/rig/happy.svg",
+      "strip": "assets/sprite/classic/rig/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.rig.warn",
+      "kind": "sprite",
+      "label": "绑定 · 警觉",
+      "profile": "classic",
+      "role": "rig",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/rig/warn.svg",
+      "strip": "assets/sprite/classic/rig/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.skin.idle",
+      "kind": "sprite",
+      "label": "蒙皮 · 待机",
+      "profile": "classic",
+      "role": "skin",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/skin/idle.svg",
+      "strip": "assets/sprite/classic/skin/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.skin.look",
+      "kind": "sprite",
+      "label": "蒙皮 · 观察",
+      "profile": "classic",
+      "role": "skin",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/skin/look.svg",
+      "strip": "assets/sprite/classic/skin/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.skin.work",
+      "kind": "sprite",
+      "label": "蒙皮 · 操作",
+      "profile": "classic",
+      "role": "skin",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/skin/work.svg",
+      "strip": "assets/sprite/classic/skin/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.skin.happy",
+      "kind": "sprite",
+      "label": "蒙皮 · 喜悦",
+      "profile": "classic",
+      "role": "skin",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/skin/happy.svg",
+      "strip": "assets/sprite/classic/skin/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.skin.warn",
+      "kind": "sprite",
+      "label": "蒙皮 · 警觉",
+      "profile": "classic",
+      "role": "skin",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/skin/warn.svg",
+      "strip": "assets/sprite/classic/skin/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.anim.idle",
+      "kind": "sprite",
+      "label": "动画 · 待机",
+      "profile": "classic",
+      "role": "anim",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/anim/idle.svg",
+      "strip": "assets/sprite/classic/anim/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.anim.look",
+      "kind": "sprite",
+      "label": "动画 · 观察",
+      "profile": "classic",
+      "role": "anim",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/anim/look.svg",
+      "strip": "assets/sprite/classic/anim/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.anim.work",
+      "kind": "sprite",
+      "label": "动画 · 操作",
+      "profile": "classic",
+      "role": "anim",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/anim/work.svg",
+      "strip": "assets/sprite/classic/anim/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.anim.happy",
+      "kind": "sprite",
+      "label": "动画 · 喜悦",
+      "profile": "classic",
+      "role": "anim",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/anim/happy.svg",
+      "strip": "assets/sprite/classic/anim/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.anim.warn",
+      "kind": "sprite",
+      "label": "动画 · 警觉",
+      "profile": "classic",
+      "role": "anim",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/anim/warn.svg",
+      "strip": "assets/sprite/classic/anim/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.param.idle",
+      "kind": "sprite",
+      "label": "调参 · 待机",
+      "profile": "classic",
+      "role": "param",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/param/idle.svg",
+      "strip": "assets/sprite/classic/param/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.param.look",
+      "kind": "sprite",
+      "label": "调参 · 观察",
+      "profile": "classic",
+      "role": "param",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/param/look.svg",
+      "strip": "assets/sprite/classic/param/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.param.work",
+      "kind": "sprite",
+      "label": "调参 · 操作",
+      "profile": "classic",
+      "role": "param",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/param/work.svg",
+      "strip": "assets/sprite/classic/param/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.param.happy",
+      "kind": "sprite",
+      "label": "调参 · 喜悦",
+      "profile": "classic",
+      "role": "param",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/param/happy.svg",
+      "strip": "assets/sprite/classic/param/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.param.warn",
+      "kind": "sprite",
+      "label": "调参 · 警觉",
+      "profile": "classic",
+      "role": "param",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/param/warn.svg",
+      "strip": "assets/sprite/classic/param/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lookdev.idle",
+      "kind": "sprite",
+      "label": "材质灯光 · 待机",
+      "profile": "classic",
+      "role": "lookdev",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lookdev/idle.svg",
+      "strip": "assets/sprite/classic/lookdev/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lookdev.look",
+      "kind": "sprite",
+      "label": "材质灯光 · 观察",
+      "profile": "classic",
+      "role": "lookdev",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lookdev/look.svg",
+      "strip": "assets/sprite/classic/lookdev/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lookdev.work",
+      "kind": "sprite",
+      "label": "材质灯光 · 操作",
+      "profile": "classic",
+      "role": "lookdev",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lookdev/work.svg",
+      "strip": "assets/sprite/classic/lookdev/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lookdev.happy",
+      "kind": "sprite",
+      "label": "材质灯光 · 喜悦",
+      "profile": "classic",
+      "role": "lookdev",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lookdev/happy.svg",
+      "strip": "assets/sprite/classic/lookdev/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.lookdev.warn",
+      "kind": "sprite",
+      "label": "材质灯光 · 警觉",
+      "profile": "classic",
+      "role": "lookdev",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/lookdev/warn.svg",
+      "strip": "assets/sprite/classic/lookdev/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.code.idle",
+      "kind": "sprite",
+      "label": "代码文档 · 待机",
+      "profile": "classic",
+      "role": "code",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/code/idle.svg",
+      "strip": "assets/sprite/classic/code/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.code.look",
+      "kind": "sprite",
+      "label": "代码文档 · 观察",
+      "profile": "classic",
+      "role": "code",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/code/look.svg",
+      "strip": "assets/sprite/classic/code/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.code.work",
+      "kind": "sprite",
+      "label": "代码文档 · 操作",
+      "profile": "classic",
+      "role": "code",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/code/work.svg",
+      "strip": "assets/sprite/classic/code/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.code.happy",
+      "kind": "sprite",
+      "label": "代码文档 · 喜悦",
+      "profile": "classic",
+      "role": "code",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/code/happy.svg",
+      "strip": "assets/sprite/classic/code/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.classic.code.warn",
+      "kind": "sprite",
+      "label": "代码文档 · 警觉",
+      "profile": "classic",
+      "role": "code",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/classic/code/warn.svg",
+      "strip": "assets/sprite/classic/code/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lead.idle",
+      "kind": "sprite",
+      "label": "原团 · 待机",
+      "profile": "fold",
+      "role": "lead",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lead/idle.svg",
+      "strip": "assets/sprite/fold/lead/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lead.look",
+      "kind": "sprite",
+      "label": "原团 · 观察",
+      "profile": "fold",
+      "role": "lead",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lead/look.svg",
+      "strip": "assets/sprite/fold/lead/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lead.work",
+      "kind": "sprite",
+      "label": "原团 · 操作",
+      "profile": "fold",
+      "role": "lead",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lead/work.svg",
+      "strip": "assets/sprite/fold/lead/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lead.happy",
+      "kind": "sprite",
+      "label": "原团 · 喜悦",
+      "profile": "fold",
+      "role": "lead",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lead/happy.svg",
+      "strip": "assets/sprite/fold/lead/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lead.warn",
+      "kind": "sprite",
+      "label": "原团 · 警觉",
+      "profile": "fold",
+      "role": "lead",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lead/warn.svg",
+      "strip": "assets/sprite/fold/lead/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.model.idle",
+      "kind": "sprite",
+      "label": "拓扑方糖 · 待机",
+      "profile": "fold",
+      "role": "model",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/model/idle.svg",
+      "strip": "assets/sprite/fold/model/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.model.look",
+      "kind": "sprite",
+      "label": "拓扑方糖 · 观察",
+      "profile": "fold",
+      "role": "model",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/model/look.svg",
+      "strip": "assets/sprite/fold/model/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.model.work",
+      "kind": "sprite",
+      "label": "拓扑方糖 · 操作",
+      "profile": "fold",
+      "role": "model",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/model/work.svg",
+      "strip": "assets/sprite/fold/model/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.model.happy",
+      "kind": "sprite",
+      "label": "拓扑方糖 · 喜悦",
+      "profile": "fold",
+      "role": "model",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/model/happy.svg",
+      "strip": "assets/sprite/fold/model/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.model.warn",
+      "kind": "sprite",
+      "label": "拓扑方糖 · 警觉",
+      "profile": "fold",
+      "role": "model",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/model/warn.svg",
+      "strip": "assets/sprite/fold/model/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.rig.idle",
+      "kind": "sprite",
+      "label": "关节豆 · 待机",
+      "profile": "fold",
+      "role": "rig",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/rig/idle.svg",
+      "strip": "assets/sprite/fold/rig/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.rig.look",
+      "kind": "sprite",
+      "label": "关节豆 · 观察",
+      "profile": "fold",
+      "role": "rig",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/rig/look.svg",
+      "strip": "assets/sprite/fold/rig/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.rig.work",
+      "kind": "sprite",
+      "label": "关节豆 · 操作",
+      "profile": "fold",
+      "role": "rig",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/rig/work.svg",
+      "strip": "assets/sprite/fold/rig/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.rig.happy",
+      "kind": "sprite",
+      "label": "关节豆 · 喜悦",
+      "profile": "fold",
+      "role": "rig",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/rig/happy.svg",
+      "strip": "assets/sprite/fold/rig/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.rig.warn",
+      "kind": "sprite",
+      "label": "关节豆 · 警觉",
+      "profile": "fold",
+      "role": "rig",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/rig/warn.svg",
+      "strip": "assets/sprite/fold/rig/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.skin.idle",
+      "kind": "sprite",
+      "label": "笔尖团 · 待机",
+      "profile": "fold",
+      "role": "skin",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/skin/idle.svg",
+      "strip": "assets/sprite/fold/skin/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.skin.look",
+      "kind": "sprite",
+      "label": "笔尖团 · 观察",
+      "profile": "fold",
+      "role": "skin",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/skin/look.svg",
+      "strip": "assets/sprite/fold/skin/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.skin.work",
+      "kind": "sprite",
+      "label": "笔尖团 · 操作",
+      "profile": "fold",
+      "role": "skin",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/skin/work.svg",
+      "strip": "assets/sprite/fold/skin/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.skin.happy",
+      "kind": "sprite",
+      "label": "笔尖团 · 喜悦",
+      "profile": "fold",
+      "role": "skin",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/skin/happy.svg",
+      "strip": "assets/sprite/fold/skin/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.skin.warn",
+      "kind": "sprite",
+      "label": "笔尖团 · 警觉",
+      "profile": "fold",
+      "role": "skin",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/skin/warn.svg",
+      "strip": "assets/sprite/fold/skin/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.anim.idle",
+      "kind": "sprite",
+      "label": "帧章 · 待机",
+      "profile": "fold",
+      "role": "anim",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/anim/idle.svg",
+      "strip": "assets/sprite/fold/anim/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.anim.look",
+      "kind": "sprite",
+      "label": "帧章 · 观察",
+      "profile": "fold",
+      "role": "anim",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/anim/look.svg",
+      "strip": "assets/sprite/fold/anim/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.anim.work",
+      "kind": "sprite",
+      "label": "帧章 · 操作",
+      "profile": "fold",
+      "role": "anim",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/anim/work.svg",
+      "strip": "assets/sprite/fold/anim/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.anim.happy",
+      "kind": "sprite",
+      "label": "帧章 · 喜悦",
+      "profile": "fold",
+      "role": "anim",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/anim/happy.svg",
+      "strip": "assets/sprite/fold/anim/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.anim.warn",
+      "kind": "sprite",
+      "label": "帧章 · 警觉",
+      "profile": "fold",
+      "role": "anim",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/anim/warn.svg",
+      "strip": "assets/sprite/fold/anim/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.param.idle",
+      "kind": "sprite",
+      "label": "刻度团 · 待机",
+      "profile": "fold",
+      "role": "param",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/param/idle.svg",
+      "strip": "assets/sprite/fold/param/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.param.look",
+      "kind": "sprite",
+      "label": "刻度团 · 观察",
+      "profile": "fold",
+      "role": "param",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/param/look.svg",
+      "strip": "assets/sprite/fold/param/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.param.work",
+      "kind": "sprite",
+      "label": "刻度团 · 操作",
+      "profile": "fold",
+      "role": "param",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/param/work.svg",
+      "strip": "assets/sprite/fold/param/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.param.happy",
+      "kind": "sprite",
+      "label": "刻度团 · 喜悦",
+      "profile": "fold",
+      "role": "param",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/param/happy.svg",
+      "strip": "assets/sprite/fold/param/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.param.warn",
+      "kind": "sprite",
+      "label": "刻度团 · 警觉",
+      "profile": "fold",
+      "role": "param",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/param/warn.svg",
+      "strip": "assets/sprite/fold/param/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lookdev.idle",
+      "kind": "sprite",
+      "label": "灯滴 · 待机",
+      "profile": "fold",
+      "role": "lookdev",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lookdev/idle.svg",
+      "strip": "assets/sprite/fold/lookdev/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lookdev.look",
+      "kind": "sprite",
+      "label": "灯滴 · 观察",
+      "profile": "fold",
+      "role": "lookdev",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lookdev/look.svg",
+      "strip": "assets/sprite/fold/lookdev/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lookdev.work",
+      "kind": "sprite",
+      "label": "灯滴 · 操作",
+      "profile": "fold",
+      "role": "lookdev",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lookdev/work.svg",
+      "strip": "assets/sprite/fold/lookdev/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lookdev.happy",
+      "kind": "sprite",
+      "label": "灯滴 · 喜悦",
+      "profile": "fold",
+      "role": "lookdev",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lookdev/happy.svg",
+      "strip": "assets/sprite/fold/lookdev/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.lookdev.warn",
+      "kind": "sprite",
+      "label": "灯滴 · 警觉",
+      "profile": "fold",
+      "role": "lookdev",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/lookdev/warn.svg",
+      "strip": "assets/sprite/fold/lookdev/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.code.idle",
+      "kind": "sprite",
+      "label": "折页团 · 待机",
+      "profile": "fold",
+      "role": "code",
+      "state": "idle",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/code/idle.svg",
+      "strip": "assets/sprite/fold/code/idle.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.code.look",
+      "kind": "sprite",
+      "label": "折页团 · 观察",
+      "profile": "fold",
+      "role": "code",
+      "state": "look",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/code/look.svg",
+      "strip": "assets/sprite/fold/code/look.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.code.work",
+      "kind": "sprite",
+      "label": "折页团 · 操作",
+      "profile": "fold",
+      "role": "code",
+      "state": "work",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/code/work.svg",
+      "strip": "assets/sprite/fold/code/work.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.code.happy",
+      "kind": "sprite",
+      "label": "折页团 · 喜悦",
+      "profile": "fold",
+      "role": "code",
+      "state": "happy",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/code/happy.svg",
+      "strip": "assets/sprite/fold/code/happy.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "sprite.fold.code.warn",
+      "kind": "sprite",
+      "label": "折页团 · 警觉",
+      "profile": "fold",
+      "role": "code",
+      "state": "warn",
+      "effect": null,
+      "frame": null,
+      "gate": "body-slot",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/sprite/fold/code/warn.svg",
+      "strip": "assets/sprite/fold/code/warn.strip.svg",
+      "frames": 4
+    },
+    {
+      "id": "fx.paw-smear.0",
+      "kind": "fx",
+      "label": "白爪 · 月牙拖影 · 1/3",
+      "description": "把月牙前端对准伸出的爪后缘：挑起、拉长、收尖。只画一条弯带，不复制第三只手；落键即撤，减动时省略。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "paw-smear",
+      "frame": 0,
+      "gate": "reach",
+      "anchor": [
+        0.75,
+        0.375
+      ],
+      "svg": "assets/fx/paw-smear/0.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.paw-smear.1",
+      "kind": "fx",
+      "label": "白爪 · 月牙拖影 · 2/3",
+      "description": "把月牙前端对准伸出的爪后缘：挑起、拉长、收尖。只画一条弯带，不复制第三只手；落键即撤，减动时省略。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "paw-smear",
+      "frame": 1,
+      "gate": "reach",
+      "anchor": [
+        0.75,
+        0.375
+      ],
+      "svg": "assets/fx/paw-smear/1.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.paw-smear.2",
+      "kind": "fx",
+      "label": "白爪 · 月牙拖影 · 3/3",
+      "description": "把月牙前端对准伸出的爪后缘：挑起、拉长、收尖。只画一条弯带，不复制第三只手；落键即撤，减动时省略。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "paw-smear",
+      "frame": 2,
+      "gate": "reach",
+      "anchor": [
+        0.75,
+        0.375
+      ],
+      "svg": "assets/fx/paw-smear/2.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.key-impact.0",
+      "kind": "fx",
+      "label": "触键 · 压响 · 1/3",
+      "description": "锚点是键面接触点。先挤出短齿，再张开不对称的响纹，最后只余两侧碎线；不画键帽、手或完成标志。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "key-impact",
+      "frame": 0,
+      "gate": "contact",
+      "anchor": [
+        0.5,
+        0.5625
+      ],
+      "svg": "assets/fx/key-impact/0.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.key-impact.1",
+      "kind": "fx",
+      "label": "触键 · 压响 · 2/3",
+      "description": "锚点是键面接触点。先挤出短齿，再张开不对称的响纹，最后只余两侧碎线；不画键帽、手或完成标志。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "key-impact",
+      "frame": 1,
+      "gate": "contact",
+      "anchor": [
+        0.5,
+        0.5625
+      ],
+      "svg": "assets/fx/key-impact/1.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.key-impact.2",
+      "kind": "fx",
+      "label": "触键 · 压响 · 3/3",
+      "description": "锚点是键面接触点。先挤出短齿，再张开不对称的响纹，最后只余两侧碎线；不画键帽、手或完成标志。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "key-impact",
+      "frame": 2,
+      "gate": "contact",
+      "anchor": [
+        0.5,
+        0.5625
+      ],
+      "svg": "assets/fx/key-impact/2.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.selection-corners.0",
+      "kind": "fx",
+      "label": "拾取 · 四角套准 · 1/3",
+      "description": "以目标为中点，两组对角先后入场，再收成四只短框角。中央留空，可看清顶点或面；套准动作本身不代表写入。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "selection-corners",
+      "frame": 0,
+      "gate": "selection",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/fx/selection-corners/0.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.selection-corners.1",
+      "kind": "fx",
+      "label": "拾取 · 四角套准 · 2/3",
+      "description": "以目标为中点，两组对角先后入场，再收成四只短框角。中央留空，可看清顶点或面；套准动作本身不代表写入。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "selection-corners",
+      "frame": 1,
+      "gate": "selection",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/fx/selection-corners/1.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.selection-corners.2",
+      "kind": "fx",
+      "label": "拾取 · 四角套准 · 3/3",
+      "description": "以目标为中点，两组对角先后入场，再收成四只短框角。中央留空，可看清顶点或面；套准动作本身不代表写入。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "selection-corners",
+      "frame": 2,
+      "gate": "selection",
+      "anchor": [
+        0.5,
+        0.5
+      ],
+      "svg": "assets/fx/selection-corners/2.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.axis-ghost.0",
+      "kind": "fx",
+      "label": "变换 · 虚轴前态 · 1/3",
+      "description": "空心菱记在原点不动，断续的三轴依次伸出。向右的空箭头只指示约束方向，不画实心终点或成功位移。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "axis-ghost",
+      "frame": 0,
+      "gate": "unverified-transform",
+      "anchor": [
+        0.375,
+        0.5625
+      ],
+      "svg": "assets/fx/axis-ghost/0.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.axis-ghost.1",
+      "kind": "fx",
+      "label": "变换 · 虚轴前态 · 2/3",
+      "description": "空心菱记在原点不动，断续的三轴依次伸出。向右的空箭头只指示约束方向，不画实心终点或成功位移。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "axis-ghost",
+      "frame": 1,
+      "gate": "unverified-transform",
+      "anchor": [
+        0.375,
+        0.5625
+      ],
+      "svg": "assets/fx/axis-ghost/1.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.axis-ghost.2",
+      "kind": "fx",
+      "label": "变换 · 虚轴前态 · 3/3",
+      "description": "空心菱记在原点不动，断续的三轴依次伸出。向右的空箭头只指示约束方向，不画实心终点或成功位移。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "axis-ghost",
+      "frame": 2,
+      "gate": "unverified-transform",
+      "anchor": [
+        0.375,
+        0.5625
+      ],
+      "svg": "assets/fx/axis-ghost/2.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.joint-arc.0",
+      "kind": "fx",
+      "label": "转轴 · 关节弧尺 · 1/3",
+      "description": "圆心钉在转轴，固定短杆朝左下；另一段从立起到向右转开。外侧弯线写扫过的方向，既非实际角度也非吸附刻度。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "joint-arc",
+      "frame": 0,
+      "gate": "rotate",
+      "anchor": [
+        0.375,
+        0.6875
+      ],
+      "svg": "assets/fx/joint-arc/0.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.joint-arc.1",
+      "kind": "fx",
+      "label": "转轴 · 关节弧尺 · 2/3",
+      "description": "圆心钉在转轴，固定短杆朝左下；另一段从立起到向右转开。外侧弯线写扫过的方向，既非实际角度也非吸附刻度。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "joint-arc",
+      "frame": 1,
+      "gate": "rotate",
+      "anchor": [
+        0.375,
+        0.6875
+      ],
+      "svg": "assets/fx/joint-arc/1.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.joint-arc.2",
+      "kind": "fx",
+      "label": "转轴 · 关节弧尺 · 3/3",
+      "description": "圆心钉在转轴，固定短杆朝左下；另一段从立起到向右转开。外侧弯线写扫过的方向，既非实际角度也非吸附刻度。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "joint-arc",
+      "frame": 2,
+      "gate": "rotate",
+      "anchor": [
+        0.375,
+        0.6875
+      ],
+      "svg": "assets/fx/joint-arc/2.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.node-snap.0",
+      "kind": "fx",
+      "label": "节点 · 插口牵引 · 1/3",
+      "description": "锚点是目标插口。线梢从下方扬起、靠近，与空插口始终隔一段透空；靠近只表示候选连接，不能代替连线回读。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "node-snap",
+      "frame": 0,
+      "gate": "graph",
+      "anchor": [
+        0.75,
+        0.375
+      ],
+      "svg": "assets/fx/node-snap/0.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.node-snap.1",
+      "kind": "fx",
+      "label": "节点 · 插口牵引 · 2/3",
+      "description": "锚点是目标插口。线梢从下方扬起、靠近，与空插口始终隔一段透空；靠近只表示候选连接，不能代替连线回读。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "node-snap",
+      "frame": 1,
+      "gate": "graph",
+      "anchor": [
+        0.75,
+        0.375
+      ],
+      "svg": "assets/fx/node-snap/1.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.node-snap.2",
+      "kind": "fx",
+      "label": "节点 · 插口牵引 · 3/3",
+      "description": "锚点是目标插口。线梢从下方扬起、靠近，与空插口始终隔一段透空；靠近只表示候选连接，不能代替连线回读。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "node-snap",
+      "frame": 2,
+      "gate": "graph",
+      "anchor": [
+        0.75,
+        0.375
+      ],
+      "svg": "assets/fx/node-snap/2.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.verified-check.0",
+      "kind": "fx",
+      "label": "已核实 · 对勾回执 · 1/3",
+      "description": "小签从回读目标的右上侧弹出，在签面上盖一个清楚的勾，再收成静止标记。只有本次操作回读相符才准出现，相机观察不用。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "verified-check",
+      "frame": 0,
+      "gate": "verified",
+      "anchor": [
+        0.25,
+        0.75
+      ],
+      "svg": "assets/fx/verified-check/0.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.verified-check.1",
+      "kind": "fx",
+      "label": "已核实 · 对勾回执 · 2/3",
+      "description": "小签从回读目标的右上侧弹出，在签面上盖一个清楚的勾，再收成静止标记。只有本次操作回读相符才准出现，相机观察不用。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "verified-check",
+      "frame": 1,
+      "gate": "verified",
+      "anchor": [
+        0.25,
+        0.75
+      ],
+      "svg": "assets/fx/verified-check/1.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.verified-check.2",
+      "kind": "fx",
+      "label": "已核实 · 对勾回执 · 3/3",
+      "description": "小签从回读目标的右上侧弹出，在签面上盖一个清楚的勾，再收成静止标记。只有本次操作回读相符才准出现，相机观察不用。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "verified-check",
+      "frame": 2,
+      "gate": "verified",
+      "anchor": [
+        0.25,
+        0.75
+      ],
+      "svg": "assets/fx/verified-check/2.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.attention.0",
+      "kind": "fx",
+      "label": "需复核 · 感叹路签 · 1/3",
+      "description": "回读不符时，在目标旁竖一面带感叹号的琥珀三角旗：掀起、绷紧、停住等复核。旗只指向差异，不盖住目标，也不替代错误报告。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "attention",
+      "frame": 0,
+      "gate": "mismatch",
+      "anchor": [
+        0.25,
+        0.75
+      ],
+      "svg": "assets/fx/attention/0.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.attention.1",
+      "kind": "fx",
+      "label": "需复核 · 感叹路签 · 2/3",
+      "description": "回读不符时，在目标旁竖一面带感叹号的琥珀三角旗：掀起、绷紧、停住等复核。旗只指向差异，不盖住目标，也不替代错误报告。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "attention",
+      "frame": 1,
+      "gate": "mismatch",
+      "anchor": [
+        0.25,
+        0.75
+      ],
+      "svg": "assets/fx/attention/1.svg",
+      "strip": null,
+      "frames": 1
+    },
+    {
+      "id": "fx.attention.2",
+      "kind": "fx",
+      "label": "需复核 · 感叹路签 · 3/3",
+      "description": "回读不符时，在目标旁竖一面带感叹号的琥珀三角旗：掀起、绷紧、停住等复核。旗只指向差异，不盖住目标，也不替代错误报告。",
+      "profile": null,
+      "role": null,
+      "state": null,
+      "effect": "attention",
+      "frame": 2,
+      "gate": "mismatch",
+      "anchor": [
+        0.25,
+        0.75
+      ],
+      "svg": "assets/fx/attention/2.svg",
+      "strip": null,
+      "frames": 1
+    }
+  ]
+}

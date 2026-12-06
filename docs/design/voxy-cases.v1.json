@@ -1,0 +1,202 @@
+[
+  {
+    "name": "Omitted look and role are the classic lead at rest",
+    "input": {},
+    "expect": {"profile":"classic","role":"lead","radiusPt":24,"route":"perch","priority":"P4","mode":"ambient","pose":"rest","draw":true,"gaze":{"mode":"rest","target":null},"appearance":{"form":"classic","silhouette":"subd_cube","body":"#16B9E6","bevel":"#0E84EE","crown":true,"accessory":"commander_crown","tab":null},"ambient":null,"tick":false}
+  },
+  {
+    "name": "Fold lead is a milk seed with a cyan family fold, not a crown",
+    "input": {"profile":"fold"},
+    "expect": {"appearance":{"form":"seed","silhouette":"seed","primary":"#16B9E6","body":"#FFF6E5","face":"#FFF6E5","tab":"#62C6D2","tack":"#E9AD55","eye":"#392735","crown":false,"accessory":null},"lod":"standard"}
+  },
+  {
+    "name": "Classic model sees the selected vertex before its paws move",
+    "input": {"profile":"classic","role":"model","route":"viewport","tool":{"kind":"select","id":"panel-a/pick-7","target":{"x":312,"y":180},"ageMs":40}},
+    "expect": {"role":"model","appearance":{"silhouette":"subd_cube","primary":"#3B82F6","accessory":"wireframe_cube","crown":false},"priority":"P2","phase":"acquire","gaze":{"mode":"target","target":{"x":312,"y":180}},"paws":"poise","pawTarget":null,"primitive":"SelectionReticle","standoffPt":25.2,"tick":false,"sceneEffect":"none"}
+  },
+  {
+    "name": "Fold model changes silhouette, not the operation or vertex gaze",
+    "input": {"profile":"fold","role":"model","route":"viewport","tool":{"kind":"select","id":"panel-a/pick-7","target":{"x":312,"y":180},"ageMs":40}},
+    "expect": {"role":"model","appearance":{"form":"specialist","silhouette":"topology_cube","primary":"#3B82F6","body":"#ABCFF7","face":"#FFF6E5","crown":false,"accessory":null},"priority":"P2","phase":"acquire","gaze":{"mode":"target","target":{"x":312,"y":180}},"paws":"poise","pawTarget":null,"primitive":"SelectionReticle","standoffPt":25.2,"tick":false,"sceneEffect":"none"}
+  },
+  {
+    "name": "Capture wins over human, dock, tool, readback, split and weather",
+    "input": {"profile":"fold","role":"model","route":"viewport","capture":true,"human":true,"dock":true,"tool":{"kind":"move","id":"m7","target":{"x":58,"y":19},"ageMs":120},"readback":{"id":"m7","status":"ok"},"task":"chat","handoff":"split","context":{"weather":"snow","time":"night"}},
+    "expect": {"priority":"P0","mode":"capture","draw":false,"layers":[],"alpha":0,"budgetMs":16,"clickThrough":true,"pose":"hidden","gaze":{"mode":"released","target":null},"paws":"released","pawTarget":null,"smear":false,"phase":"none","toolKind":null,"operationId":null,"primitive":null,"readback":"none","ghost":false,"tick":false,"warning":false,"markColor":null,"ambient":null,"handoff":"none"}
+  },
+  {
+    "name": "Capture immediately clears an unresolved transform even in reduced motion",
+    "input": {"capture":true,"reducedMotion":true,"route":"viewport","tool":{"kind":"rotate","id":"r","target":{"x":8,"y":8},"ageMs":399},"readback":{"id":"r","status":"mismatch"}},
+    "expect": {"priority":"P0","budgetMs":16,"draw":false,"layers":[],"tick":false,"ghost":false,"warning":false,"markColor":null,"standoffPt":null}
+  },
+  {
+    "name": "Human yields a normal viewport without a lingering transform ghost",
+    "input": {"route":"viewport","human":true,"tool":{"kind":"scale","id":"s1","target":{"x":64,"y":70},"ageMs":180},"readback":{"id":"s1","status":"mismatch"}},
+    "expect": {"priority":"P1","mode":"yield","draw":true,"layers":["body","identity","eyes"],"alpha":0.52,"clickThrough":true,"budgetMs":120,"paws":"released","gaze":{"mode":"released","target":null},"primitive":null,"sceneEffect":"none","pawTarget":null,"ghost":false,"tick":false,"warning":false,"smear":false}
+  },
+  {
+    "name": "Human in the corner dock releases both eye lock and confirmed key",
+    "input": {"profile":"fold","route":"desk","human":true,"dock":true,"reducedMotion":true,"tool":{"kind":"key","id":"key-9","target":{"x":110,"y":18},"ageMs":160},"readback":{"id":"key-9","status":"ok"},"context":{"mood":"tired"}},
+    "expect": {"priority":"P1","draw":true,"alpha":0.18,"budgetMs":120,"clickThrough":true,"paws":"released","gaze":{"mode":"released","target":null},"toolKind":null,"tick":false,"warning":false,"ambient":null}
+  },
+  {
+    "name": "Retired desk target cannot block the capture of a newly perched instance",
+    "input": {"capture":true,"route":"perch","tool":{"kind":"mouse","id":"old","target":{"x":20,"y":15},"ageMs":119}},
+    "expect": {"priority":"P0","layers":[],"draw":false,"gaze":{"mode":"released","target":null},"pawTarget":null}
+  },
+  {
+    "name": "Top-row acquisition ignores tired mood and a simultaneous social task",
+    "input": {"profile":"fold","route":"desk","task":"consult","context":{"time":"night","mood":"tired"},"tool":{"kind":"key","id":"top","target":{"x":120,"y":16},"ageMs":91}},
+    "expect": {"priority":"P2","appearance":{"form":"seed"},"phase":"acquire","gaze":{"target":{"x":120,"y":16}},"paws":"poise","pawTarget":null,"smear":false,"pose":"focus","ambient":null}
+  },
+  {
+    "name": "Same column, different row: y survives acquisition on the lower key",
+    "input": {"profile":"fold","route":"desk","tool":{"kind":"key","id":"lower","target":{"x":120,"y":40},"ageMs":91}},
+    "expect": {"priority":"P2","phase":"acquire","gaze":{"target":{"x":120,"y":40}},"paws":"poise","pawTarget":null,"tick":false}
+  },
+  {
+    "name": "At 92 ms a single desk paw reaches toward the same lower key",
+    "input": {"route":"desk","tool":{"kind":"key","id":"lower","target":{"x":120,"y":40},"ageMs":92}},
+    "expect": {"phase":"reach","paws":"reach","pawTarget":{"x":120,"y":40},"gaze":{"target":{"x":120,"y":40}},"smear":true,"tick":false}
+  },
+  {
+    "name": "At 152 ms the mouse contact is at the actual indicator, no smear",
+    "input": {"route":"desk","tool":{"kind":"mouse","id":"button","target":{"x":34.5,"y":71.25},"ageMs":152}},
+    "expect": {"primitive":"MouseButton","phase":"contact","paws":"contact","pawTarget":{"x":34.5,"y":71.25},"gaze":{"target":{"x":34.5,"y":71.25}},"smear":false,"tick":false}
+  },
+  {
+    "name": "Explicit button down holds mouse contact at the updated target far past 400 ms",
+    "input": {"route":"desk","tool":{"kind":"mouse","held":true,"id":"drag-4","target":{"x":9,"y":54},"ageMs":8000},"readback":{"id":"drag-4","status":"pending"}},
+    "expect": {"mode":"tool","phase":"contact","mouseHeld":true,"paws":"contact","pawTarget":{"x":9,"y":54},"gaze":{"target":{"x":9,"y":54}},"readback":"pending","tick":false,"smear":false}
+  },
+  {
+    "name": "A real release lifts the paw at the same operation ID; release is not verification",
+    "input": {"route":"desk","tool":{"kind":"mouse","held":false,"id":"drag-4","target":{"x":9,"y":54},"ageMs":8001},"readback":{"id":"drag-3","status":"ok"}},
+    "expect": {"phase":"await-readback","mouseHeld":false,"paws":"hover","pawTarget":null,"gaze":{"target":{"x":9,"y":54}},"readback":"stale","tick":false}
+  },
+  {
+    "name": "Readback can settle a released drag with no invented additional tap",
+    "input": {"route":"desk","tool":{"kind":"mouse","held":false,"id":"drag-4","target":{"x":9,"y":54},"ageMs":8002},"readback":{"id":"drag-4","status":"ok"}},
+    "expect": {"phase":"settle","mouseHeld":false,"paws":"rest","pawTarget":null,"readback":"ok","tick":true,"smear":false}
+  },
+  {
+    "name": "Current readback does not fake button release when the button remains held",
+    "input": {"route":"desk","tool":{"kind":"mouse","held":true,"id":"drag-5","target":{"x":7,"y":25},"ageMs":1000},"readback":{"id":"drag-5","status":"ok"}},
+    "expect": {"phase":"settle","mouseHeld":true,"paws":"contact","pawTarget":{"x":7,"y":25},"readback":"ok","tick":true,"smear":false}
+  },
+  {
+    "name": "A held mouse cannot keep a contact glyph when the person takes over",
+    "input": {"route":"desk","human":true,"tool":{"kind":"mouse","held":true,"id":"drag-5","target":{"x":7,"y":25},"ageMs":1000},"readback":{"id":"drag-5","status":"ok"}},
+    "expect": {"priority":"P1","phase":"none","mouseHeld":null,"paws":"released","pawTarget":null,"readback":"none","tick":false,"smear":false}
+  },
+  {
+    "name": "At 244 ms the released key carries no permanent destination or check",
+    "input": {"route":"desk","tool":{"kind":"key","id":"lower","target":{"x":120,"y":40},"ageMs":244}},
+    "expect": {"phase":"release","paws":"release","pawTarget":null,"smear":false,"tick":false}
+  },
+  {
+    "name": "At 400 ms a transform has finished the beat, not its verification",
+    "input": {"route":"viewport","role":"model","tool":{"kind":"move","id":"m7","target":{"x":300,"y":420},"ageMs":400},"readback":{"id":"m7","status":"pending"}},
+    "expect": {"primitive":"GizmoTransform","phase":"await-readback","readback":"pending","ghost":true,"tick":false,"warning":false,"standoffPt":25.2,"sceneEffect":"edit-intent","sceneMutations":null}
+  },
+  {
+    "name": "Old successful ID cannot clear transform origin, however late the frame",
+    "input": {"profile":"fold","route":"viewport","role":"model","tool":{"kind":"move","id":"panel-a/m8","target":{"x":300,"y":420},"ageMs":60000},"readback":{"id":"panel-a/m7","status":"ok"}},
+    "expect": {"priority":"P2","phase":"await-readback","readback":"stale","ghost":true,"tick":false,"warning":false,"markColor":null}
+  },
+  {
+    "name": "Same-ID success replaces ghost, without waiting for the illustrated contact",
+    "input": {"profile":"fold","role":"model","route":"viewport","tool":{"kind":"rotate","id":"rot9","target":{"x":17,"y":8},"ageMs":0},"readback":{"id":"rot9","status":"ok"}},
+    "expect": {"phase":"settle","readback":"ok","paws":"rest","smear":false,"ghost":false,"tick":true,"warning":false,"markColor":"#10B981","sceneEffect":"edit-intent","sceneMutations":null}
+  },
+  {
+    "name": "Mismatching read-back is amber attention and retains the comparison ghost",
+    "input": {"role":"rig","route":"viewport","tool":{"kind":"scale","id":"scale2","target":{"x":100,"y":30},"ageMs":80},"readback":{"id":"scale2","status":"mismatch"}},
+    "expect": {"primitive":"GizmoTransform","phase":"warn","pose":"check-again","readback":"mismatch","ghost":true,"tick":false,"warning":true,"markColor":"#F59E0B"}
+  },
+  {
+    "name": "Camera with successful read-back remains read-only; no write icon or tint",
+    "input": {"profile":"fold","role":"lookdev","route":"viewport","tool":{"kind":"camera","id":"orbit3","target":{"x":50,"y":85},"ageMs":18},"readback":{"id":"orbit3","status":"ok"}},
+    "expect": {"primitive":"CameraNav","phase":"settle","pose":"observe","sceneEffect":"view-only","sceneMutations":0,"readback":"ok","tick":false,"warning":false,"ghost":false,"markColor":null,"layers":["body","identity","eyes","paws","tool-mark"]}
+  },
+  {
+    "name": "Reduced motion keeps the current target immediately and omits the reach smear",
+    "input": {"profile":"fold","route":"desk","reducedMotion":true,"tool":{"kind":"key","id":"down","target":{"x":30,"y":35},"ageMs":92}},
+    "expect": {"priority":"P2","phase":"reach","reducedMotion":true,"paws":"poise","pawTarget":null,"gaze":{"mode":"target","target":{"x":30,"y":35}},"smear":false,"tick":false}
+  },
+  {
+    "name": "Reduced motion keeps the contact cue for actual desk work",
+    "input": {"route":"desk","reducedMotion":true,"tool":{"kind":"mouse","id":"down","target":{"x":3,"y":5},"ageMs":152}},
+    "expect": {"phase":"contact","paws":"contact","pawTarget":{"x":3,"y":5},"smear":false,"readback":"none","tick":false}
+  },
+  {
+    "name": "Reduced motion still acknowledges current graph verification on its first frame",
+    "input": {"route":"viewport","reducedMotion":true,"tool":{"kind":"graph","id":"wire","target":{"x":180,"y":62},"ageMs":0},"readback":{"id":"wire","status":"ok"}},
+    "expect": {"priority":"P2","primitive":"GraphWire","phase":"settle","sceneEffect":"edit-intent","tick":true,"ghost":false,"markColor":"#10B981"}
+  },
+  {
+    "name": "A marquee is a selection region, not a scene mutation claim",
+    "input": {"route":"viewport","tool":{"kind":"marquee","id":"mq","target":{"x":50,"y":67},"ageMs":155}},
+    "expect": {"primitive":"MarqueeRegion","phase":"contact","paws":"point-outside","pawTarget":null,"gaze":{"target":{"x":50,"y":67}},"sceneEffect":"none","sceneMutations":null,"tick":false}
+  },
+  {
+    "name": "Reparent looks at the destination row without placing a paw over its text",
+    "input": {"route":"viewport","tool":{"kind":"reparent","id":"row-to-3","target":{"x":36,"y":182},"ageMs":200}},
+    "expect": {"primitive":"HierarchyDrop","phase":"contact","paws":"point-outside","pawTarget":null,"gaze":{"target":{"x":36,"y":182}},"sceneEffect":"edit-intent","tick":false}
+  },
+  {
+    "name": "Timeline key is an edit intent, not a verified key or playhead browse",
+    "input": {"role":"anim","route":"viewport","tool":{"kind":"timeline","id":"frame-40","target":{"x":404,"y":22},"ageMs":401}},
+    "expect": {"primitive":"TimelineKey","sceneEffect":"edit-intent","phase":"await-readback","tick":false,"ghost":false,"sceneMutations":null}
+  },
+  {
+    "name": "Explicit routine is a P3 ready pose rather than an inferred success",
+    "input": {"profile":"fold","task":"routine","context":{"weather":"rain"}},
+    "expect": {"priority":"P3","mode":"task","pose":"ready","paws":"perched","appearance":{"form":"seed"},"tick":false,"ambient":null}
+  },
+  {
+    "name": "Explicit work uses a braced task pose with no aim invented",
+    "input": {"profile":"fold","task":"work","context":{"weather":"rain"}},
+    "expect": {"priority":"P3","pose":"focus","paws":"brace","appearance":{"form":"seed"},"gaze":{"mode":"rest","target":null},"ambient":null}
+  },
+  {
+    "name": "Consult can unfold a perched standard-size lead into the pocket artisan",
+    "input": {"profile":"fold","task":"consult","context":{"weather":"rain"}},
+    "expect": {"priority":"P3","pose":"consider","paws":"chin","appearance":{"form":"pocket_artisan","silhouette":"seed","crown":false},"ambient":null}
+  },
+  {
+    "name": "Chat listens as the seed, visibly different from the consultation pose",
+    "input": {"profile":"fold","task":"chat","context":{"weather":"rain"}},
+    "expect": {"priority":"P3","pose":"listen","paws":"cheek","appearance":{"form":"seed"},"ambient":null}
+  },
+  {
+    "name": "P4 snow collar stays below the mouth and behind the face and paws",
+    "input": {"profile":"fold","role":"skin","radiusPt":14,"context":{"weather":"snow","time":"night","mood":"tired"}},
+    "expect": {"priority":"P4","lod":"standard","ambient":{"time":"night","weather":"snow","mood":"tired","collar":"scarf","minYR":0.46},"layers":["body","collar","identity","eyes","paws"],"gaze":{"mode":"rest","target":null},"tick":false}
+  },
+  {
+    "name": "Just below 14 pt: micro keeps the fold and drops the collar",
+    "input": {"profile":"fold","role":"skin","radiusPt":13.99,"context":{"weather":"snow","time":"night","mood":"tired"}},
+    "expect": {"priority":"P4","lod":"micro","appearance":{"form":"specialist","silhouette":"brush_drop","detail":"micro","tab":"#62C6D2","crown":false},"ambient":null,"layers":["body","identity","eyes","paws"]}
+  },
+  {
+    "name": "A micro consultation stays the legible seed and still reads as consultation",
+    "input": {"profile":"fold","radiusPt":12,"task":"consult"},
+    "expect": {"priority":"P3","lod":"micro","pose":"consider","paws":"chin","appearance":{"form":"seed","silhouette":"seed","crown":false},"ambient":null}
+  },
+  {
+    "name": "A split leaves the lead anchored; stagger is a design token, not a delayed event",
+    "input": {"profile":"fold","handoff":"split","reducedMotion":true,"task":"consult","context":{"weather":"wind"}},
+    "expect": {"priority":"P3","mode":"task","pose":"anchor-dispatch","paws":"perched","appearance":{"form":"seed"},"handoff":"split","dispatchStaggerMs":220,"operationId":null,"tick":false,"ambient":null}
+  },
+  {
+    "name": "Explicit specialist recall never fabricates a completed host edit",
+    "input": {"profile":"fold","role":"rig","handoff":"merge","tool":null,"readback":{"id":"unrelated","status":"ok"}},
+    "expect": {"priority":"P3","role":"rig","appearance":{"silhouette":"joint_bean","crown":false},"handoff":"merge","pose":"return","dispatchStaggerMs":null,"readback":"none","tick":false,"ghost":false}
+  },
+  {
+    "name": "Clearing the tool removes earlier success even if its receipt is retained",
+    "input": {"tool":null,"readback":{"id":"panel-a/m8","status":"ok"}},
+    "expect": {"priority":"P4","gaze":{"mode":"rest","target":null},"operationId":null,"readback":"none","phase":"none","tick":false,"ghost":false,"markColor":null}
+  }
+]
