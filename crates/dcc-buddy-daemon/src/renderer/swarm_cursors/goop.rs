@@ -3397,11 +3397,12 @@ fn draw_dcc_role_pill(
 ) {
     let (r, g, b) = if verified { (16u8, 185u8, 129u8) } else { rgb };
     let tw = measure_text(label);
-    let pad_x = (9.0 * fscale).round() as i32;
-    let dot_space = (12.0 * fscale).round() as i32;
+    let pad_x = (10.0 * fscale).round() as i32;
+    let dot_space = (14.0 * fscale).round() as i32;
     let ph = (20.0 * fscale).round() as i32;
-    let max_pw = ((canvas.width as f32) * 0.62).max(96.0 * fscale).round() as i32;
-    let pw = (tw + pad_x * 2 + dot_space).clamp((60.0 * fscale) as i32, max_pw);
+    let max_pw = ((canvas.width as f32) * 0.72).max(120.0 * fscale).round() as i32;
+    let pw = (tw + pad_x * 2 + dot_space + (6.0 * fscale).round() as i32)
+        .clamp((64.0 * fscale) as i32, max_pw);
     let px = (center_x.round() as i32 - pw / 2).clamp(6, (canvas.width - pw - 6).max(6));
     let py = (center_y.round() as i32 - ph / 2).clamp(6, (canvas.height - ph - 6).max(6));
     let rad = (ph as f32) * 0.5;
@@ -3431,9 +3432,9 @@ fn draw_dcc_role_pill(
     layouts.push(CursorTextLayout {
         title_text: label.to_owned(),
         title_rect: [
-            px + pad_x + dot_space - (4.0 * fscale) as i32,
+            px + dot_space + (3.0 * fscale) as i32,
             py + (1.5 * fscale) as i32,
-            px + pw - pad_x + 4,
+            px + pw - (4.0 * fscale) as i32,
             py + ph - (2.0 * fscale) as i32,
         ],
         title_color: Some((248, 250, 252)),
