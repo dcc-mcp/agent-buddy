@@ -1908,93 +1908,154 @@ fn draw_activity_effect(
     }
     let (r, g, b) = c.rgb;
     let t = c.elapsed_secs;
+    let ink = Rgba::new(19, 36, 59, (242.0 * op) as u8);
+    let paper = Rgba::new(255, 248, 232, (248.0 * op) as u8);
     match c.activity {
         SwarmCursorEffect::Scan => {
-            // Laser line sweeping down the window (1.4 s period) with a soft trailing glow,
-            // plus a thin beam connecting it to the agent so the source is obvious.
+            // Spec §5 `outsideShutter`: ZERO interior tint or laser line over the viewport!
+            // Draw crisp `#13243B`-backed cyan shutter corner brackets hugging the outer margin,
+            // pulsing cleanly as the shutter closes.
             let w = canvas.width as f32;
             let h = canvas.height as f32;
-            let phase = (t / 1.4).fract();
-            let eased = phase * phase * (3.0 - 2.0 * phase);
-            let y = 6.0 + eased * (h - 12.0);
-            let fade = (1.0 - (2.0 * phase - 1.0).powi(8)).clamp(0.0, 1.0) * op;
-            for k in 0..4 {
-                let dy = k as f32 * 5.0 * scale;
-                let a = (70.0 * fade / (1.0 + k as f32)) as u8;
-                canvas.draw_line(
-                    8.0,
-                    y - dy,
-                    w - 8.0,
-                    y - dy,
-                    2.0 * scale,
-                    Rgba::new(r, g, b, a),
-                );
+            let beat = 0.5 + 0.5 * (t * 2.6).sin();
+            let gap = (6.0 + (1.0 - beat) * 5.0) * scale;
+            let arm = (18.0 + beat * 8.0) * scale;
+            let th = (2.6 * scale).max(2.0);
+            let cyan = Rgba::new(22, 185, 230, (246.0 * op) as u8);
+            let corners = [
+                (gap, gap, 1.0f32, 1.0f32),
+                (w - gap, gap, -1.0, 1.0),
+                (gap, h - gap, 1.0, -1.0),
+                (w - gap, h - gap, -1.0, -1.0),
+            ];
+            for (x0, y0, sx, sy) in corners {
+                canvas.draw_line(x0, y0, x0 + sx * arm, y0, th + 2.0 * scale, ink);
+                canvas.draw_line(x0, y0, x0, y0 + sy * arm, th + 2.0 * scale, ink);
+                canvas.draw_line(x0, y0, x0 + sx * arm, y0, th, cyan);
+                canvas.draw_line(x0, y0, x0, y0 + sy * arm, th, cyan);
             }
-            canvas.draw_line(
-                8.0,
-                y,
-                w - 8.0,
-                y,
-                1.6 * scale,
-                Rgba::new(233, 246, 251, (230.0 * fade) as u8),
-            );
-            canvas.draw_line(
-                node.cx,
-                node.cy,
-                node.cx,
-                y,
-                1.0 * scale,
-                Rgba::new(r, g, b, (90.0 * fade) as u8),
-            );
-            canvas.fill_circle(
-                node.cx,
-                y,
-                3.2 * scale,
-                Rgba::new(233, 246, 251, (240.0 * fade) as u8),
-            );
         }
         SwarmCursorEffect::Seek => {
-            // Two expanding radar rings + three probes orbiting at different speeds.
-            for k in 0..2 {
-                let p = ((t / 1.6) + k as f32 * 0.5).fract();
-                let rad = node.r * (1.3 + 2.2 * p);
-                canvas.stroke_circle(
-                    node.cx,
-                    node.cy,
-                    rad,
-                    1.5 * scale,
-                    Rgba::new(r, g, b, (150.0 * (1.0 - p) * op) as u8),
-                );
-            }
-            for k in 0..3 {
-                let ang = t * (1.8 + 0.5 * k as f32) + k as f32 * 2.09;
-                let rad = node.r * (1.9 + 0.35 * k as f32);
-                canvas.fill_circle(
-                    node.cx + ang.cos() * rad,
-                    node.cy + ang.sin() * rad * 0.82,
-                    (2.6 - 0.4 * k as f32) * scale,
-                    Rgba::new(233, 246, 251, (220.0 * op) as u8),
-                );
-            }
+            // Spec §5 `search`: comic cream-lens magnifying glass (`#FFF8E8` + `#13243B` ink)
+            // with role-hue highlight bar gliding smoothly beside Voxy + subtle radar ripple.
+            let p = (t / 1.65).fract();
+            let rad_ripple = node.r * (1.25 + 1.45 * p);
+            canvas.stroke_circle(
+                node.cx,
+                node.cy,
+                rad_ripple,
+                1.3 * scale,
+                Rgba::new(r, g, b, (115.0 * (1.0 - p) * op) as u8),
+            );
+            let sweep = (t * 2.2).sin();
+            let gx = node.cx + node.r * (1.35 + 0.35 * sweep);
+            let gy = node.cy + node.r * (0.30 + 0.22 * (t * 1.5).cos());
+            let lens_r = (node.r * 0.42).clamp(7.0 * scale, 14.0 * scale);
+            // Magnifier handle
+            canvas.draw_line(
+                gx + lens_r * 0.72,
+                gy + lens_r * 0.72,
+                gx + lens_r * 1.48,
+                gy + lens_r * 1.48,
+                (3.6 * scale).max(2.6),
+                ink,
+            );
+            // Cream lens fill + ink rim + role-hue scan line inside lens
+            canvas.fill_circle(gx, gy, lens_r, paper);
+            canvas.stroke_circle(gx, gy, lens_r, (2.2 * scale).max(1.8), ink);
+            canvas.draw_line(
+                gx - lens_r * 0.52,
+                gy + 1.0 * scale,
+                gx + lens_r * 0.48,
+                gy + 1.0 * scale,
+                (1.8 * scale).max(1.4),
+                Rgba::new(r, g, b, (242.0 * op) as u8),
+            );
         }
         SwarmCursorEffect::Assemble => {
-            // Voxels stream in from a ring and snap into the body, then restart (1.1 s).
-            for k in 0..6 {
-                let p = ((t / 1.1) + k as f32 / 6.0).fract();
-                let ang = k as f32 * std::f32::consts::TAU / 6.0 + t * 0.6;
-                let dist = node.r * (3.2 * (1.0 - p) + 0.9);
-                let s = (3.4 * (1.0 - p * 0.6)) * scale;
-                let x = node.cx + ang.cos() * dist;
-                let y = node.cy + ang.sin() * dist;
-                canvas.fill_round_rect(
-                    x - s,
-                    y - s,
-                    s * 2.0,
-                    s * 2.0,
-                    s * 0.4,
-                    Rgba::new(r, g, b, (220.0 * p * op) as u8),
-                );
+            // Spec §5 `connecting`: curved cord (`#996333`) + cream 2-prong plug hovering
+            // playfully near a cream wall socket as Voxy probes/connects to the host.
+            let beat = 0.5 + 0.5 * (t * 2.8).sin();
+            let hand_x = node.cx + node.r * 0.78;
+            let hand_y = node.cy + node.r * 0.12;
+            let sock_x = node.cx + node.r * 2.55;
+            let sock_y = node.cy + node.r * 0.16;
+            let tip_x = sock_x - (16.0 - 5.5 * beat) * scale;
+            let tip_y = sock_y;
+            let cord_col = Rgba::new(153, 99, 51, (238.0 * op) as u8);
+            // Curved cord from Voxy's side to plug body
+            let mid_x = (hand_x + tip_x) * 0.5;
+            let mid_y = hand_y + node.r * 0.42;
+            let segs = 8usize;
+            let mut px = hand_x;
+            let mut py = hand_y;
+            for i in 1..=segs {
+                let u = i as f32 / segs as f32;
+                let omt = 1.0 - u;
+                let nx = omt * omt * hand_x + 2.0 * omt * u * mid_x + u * u * tip_x;
+                let ny = omt * omt * hand_y + 2.0 * omt * u * mid_y + u * u * tip_y;
+                canvas.draw_line(px, py, nx, ny, (2.0 * scale).max(1.5), cord_col);
+                px = nx;
+                py = ny;
             }
+            // Cream 2-prong plug
+            let pw = 8.0 * scale;
+            let ph = 8.0 * scale;
+            canvas.fill_round_rect(tip_x - pw, tip_y - ph * 0.5, pw, ph, 2.2 * scale, paper);
+            canvas.stroke_round_rect(
+                tip_x - pw,
+                tip_y - ph * 0.5,
+                pw,
+                ph,
+                2.2 * scale,
+                1.3 * scale,
+                ink,
+            );
+            canvas.draw_line(
+                tip_x,
+                tip_y - 2.0 * scale,
+                tip_x + 3.5 * scale,
+                tip_y - 2.0 * scale,
+                1.4 * scale,
+                ink,
+            );
+            canvas.draw_line(
+                tip_x,
+                tip_y + 2.0 * scale,
+                tip_x + 3.5 * scale,
+                tip_y + 2.0 * scale,
+                1.4 * scale,
+                ink,
+            );
+            // Cream wall socket
+            let sw = 12.0 * scale;
+            let sh = 15.0 * scale;
+            canvas.fill_round_rect(sock_x, sock_y - sh * 0.5, sw, sh, 3.0 * scale, paper);
+            canvas.stroke_round_rect(
+                sock_x,
+                sock_y - sh * 0.5,
+                sw,
+                sh,
+                3.0 * scale,
+                1.3 * scale,
+                ink,
+            );
+            canvas.draw_line(
+                sock_x + 3.5 * scale,
+                sock_y - 2.6 * scale,
+                sock_x + 3.5 * scale,
+                sock_y + 2.6 * scale,
+                1.5 * scale,
+                ink,
+            );
+            canvas.draw_line(
+                sock_x + 8.0 * scale,
+                sock_y - 2.6 * scale,
+                sock_x + 8.0 * scale,
+                sock_y + 2.6 * scale,
+                1.5 * scale,
+                ink,
+            );
         }
         _ => {}
     }
