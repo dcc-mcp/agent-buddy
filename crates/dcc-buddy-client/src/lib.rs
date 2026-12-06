@@ -17,7 +17,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use dcc_buddy_protocol::{
     resolve_endpoint, BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DaemonSnapshot,
@@ -28,13 +28,6 @@ use dcc_buddy_protocol::{
 
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const RECONNECT_COOLDOWN_MS: u64 = 2_000;
-
-fn epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 /// Trait abstracting the underlying IPC stream so unit tests can inject
 /// deterministic in-memory transports alongside OS pipes/sockets.
@@ -75,7 +68,7 @@ struct ConnectedInner {
 struct ReconnectState {
     endpoint: String,
     auto_ensure: bool,
-    next_retry_at_ms: AtomicU64,
+    retry_ready: AtomicBool,
     in_flight: AtomicBool,
 }
 
@@ -134,7 +127,7 @@ impl BuddyClient {
         let reconnect = Arc::new(ReconnectState {
             endpoint: endpoint.clone(),
             auto_ensure,
-            next_retry_at_ms: AtomicU64::new(0),
+            retry_ready: AtomicBool::new(true),
             in_flight: AtomicBool::new(false),
         });
         match (
@@ -148,9 +141,6 @@ impl BuddyClient {
                 Some(reconnect),
             ),
             _ => {
-                reconnect
-                    .next_retry_at_ms
-                    .store(epoch_ms().saturating_add(250), Ordering::Relaxed);
                 let client = Self {
                     connected: Arc::new(AtomicBool::new(false)),
                     next_token: Arc::new(AtomicU64::new(1)),
@@ -228,11 +218,6 @@ impl BuddyClient {
         let Some(ref reconn) = self.reconnect else {
             return;
         };
-        let now = epoch_ms();
-        let next_allowed = reconn.next_retry_at_ms.load(Ordering::Relaxed);
-        if now < next_allowed {
-            return;
-        }
         if reconn
             .in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
@@ -240,9 +225,7 @@ impl BuddyClient {
         {
             return;
         }
-        reconn
-            .next_retry_at_ms
-            .store(now.saturating_add(RECONNECT_COOLDOWN_MS), Ordering::Relaxed);
+        reconn.retry_ready.store(false, Ordering::Release);
 
         let reconn_clone = Arc::clone(reconn);
         let connected_clone = Arc::clone(&self.connected);
@@ -262,6 +245,7 @@ impl BuddyClient {
                         pair = Some((a, b));
                     }
                 }
+                let mut reconnected = false;
                 if let Some((emit_t, sync_t)) = pair {
                     if let Some(inner) = Self::spawn_connected_inner(
                         Box::new(emit_t),
@@ -271,13 +255,19 @@ impl BuddyClient {
                         if let Ok(mut guard) = slot_clone.write() {
                             *guard = Some(inner);
                             connected_clone.store(true, Ordering::Release);
+                            reconnected = true;
                         }
                     }
                 }
+                if !reconnected {
+                    std::thread::sleep(Duration::from_millis(RECONNECT_COOLDOWN_MS));
+                }
                 reconn_clone.in_flight.store(false, Ordering::Release);
+                reconn_clone.retry_ready.store(true, Ordering::Release);
             });
         if spawned.is_err() {
             reconn.in_flight.store(false, Ordering::Release);
+            reconn.retry_ready.store(true, Ordering::Release);
         }
     }
 
@@ -307,8 +297,10 @@ impl BuddyClient {
     #[inline(always)]
     pub fn emit_with<F: FnOnce() -> BuddyEvent>(&self, build: F) -> bool {
         if !self.is_connected() {
-            if self.reconnect.is_some() {
-                self.maybe_schedule_reconnect();
+            if let Some(ref reconn) = self.reconnect {
+                if reconn.retry_ready.load(Ordering::Relaxed) {
+                    self.maybe_schedule_reconnect();
+                }
             }
             return false;
         }
@@ -320,8 +312,10 @@ impl BuddyClient {
     #[inline(always)]
     pub fn emit(&self, event: BuddyEvent) -> bool {
         if !self.is_connected() {
-            if self.reconnect.is_some() {
-                self.maybe_schedule_reconnect();
+            if let Some(ref reconn) = self.reconnect {
+                if reconn.retry_ready.load(Ordering::Relaxed) {
+                    self.maybe_schedule_reconnect();
+                }
             }
             return false;
         }
@@ -722,39 +716,32 @@ fn should_auto_ensure_daemon() -> bool {
             return false;
         }
     }
-    if std::env::var(dcc_buddy_protocol::ENV_HEADLESS)
+    let not_headless = !std::env::var(dcc_buddy_protocol::ENV_HEADLESS)
         .map(|v| {
             let t = v.trim();
             t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
         })
-        .unwrap_or(false)
-    {
-        return false;
-    }
+        .unwrap_or(false);
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
+    if not_headless {
         let has_display = std::env::var("DISPLAY")
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false)
             || std::env::var("WAYLAND_DISPLAY")
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false);
-        if !has_display {
-            return false;
-        }
+        return has_display;
     }
     #[cfg(windows)]
-    {
+    if not_headless {
         unsafe extern "system" {
             fn ProcessIdToSessionId(dwProcessId: u32, pSessionId: *mut u32) -> i32;
         }
         let mut session_id = u32::MAX;
         let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session_id) != 0 };
-        if ok && session_id == 0 {
-            return false;
-        }
+        return !(ok && session_id == 0);
     }
-    true
+    not_headless
 }
 
 fn find_daemon_executable() -> Option<std::path::PathBuf> {
