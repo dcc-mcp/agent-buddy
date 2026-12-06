@@ -1359,12 +1359,56 @@ impl NativeOverlayRenderer {
                         (px, py)
                     }
                 }),
-                _ => i
-                    .target
-                    .rect
-                    .map(|r| (r.x + r.width * 0.5, r.y + r.height * 0.5)),
+                InteractionKind::Scrub { value } => i.target.rect.map(|r| {
+                    // Spec #dcc-ops TimelineKey & Channel Scrub: perch cleanly ABOVE the active
+                    // playhead / scrub thumb so frame numbers and values remain 100% legible.
+                    let is_screen_px = r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
+                    let frac = value.clamp(0.08, 0.92);
+                    if is_screen_px {
+                        let px = r.x + r.width * frac;
+                        let py = (r.y - 46.0).max(26.0);
+                        (px, py)
+                    } else {
+                        let px = (r.x + r.width * frac).clamp(0.08, 0.92);
+                        let py = (r.y - 0.07).clamp(0.06, 0.90);
+                        (px, py)
+                    }
+                }),
+                InteractionKind::Click { .. } | InteractionKind::LongPress { .. } => {
+                    i.target.rect.map(|r| {
+                        // Spec #dcc-ops `standoff.margin >= 1.4r`: stand OUTSIDE the target's
+                        // bounding box so Voxy never covers the 3D object center or active vertex!
+                        let is_screen_px =
+                            r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
+                        let aspect = (r.width / r.height.max(1.0)).max(r.height / r.width.max(1.0));
+                        let is_3d_box =
+                            is_screen_px && r.width >= 60.0 && r.height >= 60.0 && aspect <= 3.2;
+                        if is_3d_box {
+                            let standoff = f64::from(spec.default_radius_pt) * 2.6;
+                            (r.x + r.width + standoff, r.y + r.height * 0.34)
+                        } else if !is_screen_px && r.width >= 0.12 && r.height >= 0.12 {
+                            (
+                                (r.x + r.width + 0.06).min(0.92),
+                                (r.y + r.height * 0.34).clamp(0.10, 0.88),
+                            )
+                        } else {
+                            (r.x + r.width * 0.5, r.y + r.height * 0.5)
+                        }
+                    })
+                }
             })
-            .or_else(|| element_rect.map(|r| (r.x + r.width * 0.5, r.y + r.height * 0.5)));
+            .or_else(|| {
+                element_rect.map(|r| {
+                    let is_screen_px = r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
+                    let aspect = (r.width / r.height.max(1.0)).max(r.height / r.width.max(1.0));
+                    if is_screen_px && r.width >= 60.0 && r.height >= 60.0 && aspect <= 3.2 {
+                        let standoff = f64::from(spec.default_radius_pt) * 2.6;
+                        (r.x + r.width + standoff, r.y + r.height * 0.34)
+                    } else {
+                        (r.x + r.width * 0.5, r.y + r.height * 0.5)
+                    }
+                })
+            });
 
         let (x, y, space, latch_anchor) = if let Some((px, py)) = explicit_point {
             let sp = if px > 1.0 || py > 1.0 {
@@ -1398,128 +1442,179 @@ impl NativeOverlayRenderer {
             BuddyStatus::Failed => SwarmGoopMood::Warn,
         };
 
-        let (tool, effect, signal, keys, rubber_band_from) =
-            match session.active_interaction.as_ref() {
-                Some(inter) => match &inter.kind {
-                    InteractionKind::Click { .. } => (
-                        SwarmCursorTool::Click,
-                        SwarmCursorEffect::Pulse,
-                        Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
-                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Click,
-                            badge: inter.target.label.clone(),
-                            ..Default::default()
-                        }),
-                        Vec::new(),
-                        None,
-                    ),
-                    InteractionKind::Drag { from, .. } => (
-                        SwarmCursorTool::Drag,
-                        SwarmCursorEffect::Trail,
-                        Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
-                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Grab,
-                            badge: inter.target.label.clone(),
-                            ..Default::default()
-                        }),
-                        Vec::new(),
-                        Some([from.x, from.y]),
-                    ),
-                    InteractionKind::Type { text_len } => {
-                        let parsed_keys =
-                            Self::extract_type_keys(inter.target.label.as_deref(), *text_len);
+        let (tool, effect, signal, keys, rubber_band_from) = match session
+            .active_interaction
+            .as_ref()
+        {
+            Some(inter) => match &inter.kind {
+                InteractionKind::Click { .. } => (
+                    SwarmCursorTool::Click,
+                    SwarmCursorEffect::Pulse,
+                    Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                        impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Click,
+                        badge: inter.target.label.clone(),
+                        ..Default::default()
+                    }),
+                    Vec::new(),
+                    None,
+                ),
+                InteractionKind::Drag { from, .. } => {
+                    let lbl_l = inter
+                        .target
+                        .label
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let det_l = session.detail.as_deref().unwrap_or("").to_ascii_lowercase();
+                    let is_cam = lbl_l.contains("camera")
+                        || lbl_l.contains("orbit")
+                        || det_l.contains("orbit")
+                        || det_l.contains("camera");
+                    let is_wire = lbl_l.contains("wire")
+                        || lbl_l.contains("node")
+                        || lbl_l.contains("shader");
+                    if is_cam {
                         (
-                            SwarmCursorTool::Type,
-                            SwarmCursorEffect::KeyCombo,
+                            SwarmCursorTool::Inspect,
+                            SwarmCursorEffect::Trail,
                             Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
-                                impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Type,
+                                impression:
+                                    dcc_buddy_protocol::skin::SwarmCursorImpression::Extract,
+                                badge: Some(
+                                    inter
+                                        .target
+                                        .label
+                                        .clone()
+                                        .unwrap_or_else(|| "Camera Orbit · 0 改动".to_owned()),
+                                ),
+                                ..Default::default()
+                            }),
+                            Vec::new(),
+                            Some([from.x, from.y]),
+                        )
+                    } else if is_wire {
+                        (
+                            SwarmCursorTool::NodeWire,
+                            SwarmCursorEffect::Trail,
+                            Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                                impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Grab,
                                 badge: inter.target.label.clone(),
                                 ..Default::default()
                             }),
-                            parsed_keys,
-                            None,
+                            Vec::new(),
+                            Some([from.x, from.y]),
+                        )
+                    } else {
+                        (
+                            SwarmCursorTool::Drag,
+                            SwarmCursorEffect::Trail,
+                            Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                                impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Grab,
+                                badge: inter.target.label.clone(),
+                                ..Default::default()
+                            }),
+                            Vec::new(),
+                            Some([from.x, from.y]),
                         )
                     }
-                    InteractionKind::LongPress { .. } => (
-                        SwarmCursorTool::Brush,
-                        SwarmCursorEffect::Pulse,
+                }
+                InteractionKind::Type { text_len } => {
+                    let parsed_keys =
+                        Self::extract_type_keys(inter.target.label.as_deref(), *text_len);
+                    (
+                        SwarmCursorTool::Type,
+                        SwarmCursorEffect::KeyCombo,
                         Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
-                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Sculpt,
+                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Type,
                             badge: inter.target.label.clone(),
                             ..Default::default()
                         }),
-                        Vec::new(),
+                        parsed_keys,
                         None,
-                    ),
-                    InteractionKind::Scrub { value } => (
-                        SwarmCursorTool::RigAxis,
-                        SwarmCursorEffect::RubberBand,
-                        Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
-                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Smooth,
-                            badge: inter
-                                .target
-                                .label
-                                .clone()
-                                .or_else(|| Some(format!("{value:.2}"))),
-                            intensity: Some((*value as f32).clamp(0.0, 1.0)),
-                            ..Default::default()
-                        }),
-                        Vec::new(),
-                        None,
-                    ),
-                },
-                None => match session.status {
-                    // Screenshot / observation: a laser sweep runs across the window.
-                    BuddyStatus::Capture => (
-                        SwarmCursorTool::Inspect,
-                        SwarmCursorEffect::Scan,
-                        None,
-                        Vec::new(),
-                        None,
-                    ),
-                    // Searching skills/tools/UI: radar rings + orbiting probes.
-                    BuddyStatus::Search => (
-                        SwarmCursorTool::Inspect,
-                        SwarmCursorEffect::Seek,
-                        None,
-                        Vec::new(),
-                        None,
-                    ),
-                    // Loading a skill / connecting to an app: voxels assemble into the agent.
-                    BuddyStatus::Connecting => (
-                        SwarmCursorTool::Pointer,
-                        SwarmCursorEffect::Assemble,
-                        None,
-                        Vec::new(),
-                        None,
-                    ),
-                    BuddyStatus::Done => (
-                        SwarmCursorTool::Pointer,
-                        SwarmCursorEffect::None,
-                        Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
-                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Done,
-                            ..Default::default()
-                        }),
-                        Vec::new(),
-                        None,
-                    ),
-                    BuddyStatus::Failed => (
-                        SwarmCursorTool::Pointer,
-                        SwarmCursorEffect::None,
-                        Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
-                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Warn,
-                            ..Default::default()
-                        }),
-                        Vec::new(),
-                        None,
-                    ),
-                    _ => (
-                        SwarmCursorTool::Pointer,
-                        SwarmCursorEffect::None,
-                        None,
-                        Vec::new(),
-                        None,
-                    ),
-                },
-            };
+                    )
+                }
+                InteractionKind::LongPress { .. } => (
+                    SwarmCursorTool::Brush,
+                    SwarmCursorEffect::Pulse,
+                    Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                        impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Sculpt,
+                        badge: inter.target.label.clone(),
+                        ..Default::default()
+                    }),
+                    Vec::new(),
+                    None,
+                ),
+                InteractionKind::Scrub { value } => (
+                    SwarmCursorTool::RigAxis,
+                    SwarmCursorEffect::RubberBand,
+                    Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                        impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Smooth,
+                        badge: inter
+                            .target
+                            .label
+                            .clone()
+                            .or_else(|| Some(format!("{value:.2}"))),
+                        intensity: Some((*value as f32).clamp(0.0, 1.0)),
+                        ..Default::default()
+                    }),
+                    Vec::new(),
+                    None,
+                ),
+            },
+            None => match session.status {
+                // Screenshot / observation: a laser sweep runs across the window.
+                BuddyStatus::Capture => (
+                    SwarmCursorTool::Inspect,
+                    SwarmCursorEffect::Scan,
+                    None,
+                    Vec::new(),
+                    None,
+                ),
+                // Searching skills/tools/UI: radar rings + orbiting probes.
+                BuddyStatus::Search => (
+                    SwarmCursorTool::Inspect,
+                    SwarmCursorEffect::Seek,
+                    None,
+                    Vec::new(),
+                    None,
+                ),
+                // Loading a skill / connecting to an app: voxels assemble into the agent.
+                BuddyStatus::Connecting => (
+                    SwarmCursorTool::Pointer,
+                    SwarmCursorEffect::Assemble,
+                    None,
+                    Vec::new(),
+                    None,
+                ),
+                BuddyStatus::Done => (
+                    SwarmCursorTool::Pointer,
+                    SwarmCursorEffect::None,
+                    Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                        impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Done,
+                        ..Default::default()
+                    }),
+                    Vec::new(),
+                    None,
+                ),
+                BuddyStatus::Failed => (
+                    SwarmCursorTool::Pointer,
+                    SwarmCursorEffect::None,
+                    Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                        impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Warn,
+                        ..Default::default()
+                    }),
+                    Vec::new(),
+                    None,
+                ),
+                _ => (
+                    SwarmCursorTool::Pointer,
+                    SwarmCursorEffect::None,
+                    None,
+                    Vec::new(),
+                    None,
+                ),
+            },
+        };
 
         let look_at = interaction_rect
             .or(element_rect)

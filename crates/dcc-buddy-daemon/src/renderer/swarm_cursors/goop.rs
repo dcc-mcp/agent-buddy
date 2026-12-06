@@ -618,23 +618,91 @@ pub(crate) fn draw_goop_scene(
         }
 
         if let Some([ox, oy]) = c.rubber_band_from {
-            canvas.draw_dashed_line(
-                ox,
-                oy,
-                cx,
-                cy,
-                1.5 * scale,
-                4.5 * scale,
-                5.0 * scale,
-                Rgba::new(r, g, b, (125.0 * op) as u8),
-            );
-            canvas.fill_circle(ox, oy, 3.5 * scale, Rgba::new(r, g, b, (205.0 * op) as u8));
-            canvas.fill_circle(
-                ox,
-                oy,
-                1.8 * scale,
-                Rgba::new(233, 246, 251, (235.0 * op) as u8),
-            );
+            use dcc_buddy_protocol::skin::SwarmCursorTool;
+            if c.tool == SwarmCursorTool::Inspect {
+                // Spec #dcc-ops CameraNav (read-only): neutral slate dashed orbit ellipse +
+                // explicit `0 场景改动` pill — never uses destructive role-hue selection frame!
+                let ocx = (ox + cx) * 0.5;
+                let ocy = (oy + cy) * 0.5;
+                let rx = ((cx - ox).abs() * 0.55).clamp(48.0 * scale, 180.0 * scale);
+                let ry = (rx * 0.58).clamp(28.0 * scale, 108.0 * scale);
+                let segs = 28usize;
+                let slate = Rgba::new(148, 163, 184, (158.0 * op) as u8);
+                for s in (0..segs).step_by(2) {
+                    let a0 = (s as f32 / segs as f32) * std::f32::consts::TAU;
+                    let a1 = ((s + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                    canvas.draw_line(
+                        ocx + a0.cos() * rx,
+                        ocy + a0.sin() * ry,
+                        ocx + a1.cos() * rx,
+                        ocy + a1.sin() * ry,
+                        (1.6 * scale).max(1.3),
+                        slate,
+                    );
+                }
+                let cam_lbl = c
+                    .signal
+                    .as_ref()
+                    .and_then(|s| s.badge.as_deref())
+                    .unwrap_or("Camera Orbit · 0 场景改动");
+                draw_dcc_role_pill(
+                    canvas,
+                    ocx,
+                    (ocy - ry - 14.0 * fscale).max(16.0),
+                    cam_lbl,
+                    (56, 189, 248),
+                    false,
+                    op,
+                    fscale,
+                    measure_text,
+                    &mut layouts,
+                );
+            } else if c.tool == SwarmCursorTool::NodeWire {
+                // Spec #dcc-ops GraphWire: smooth cubic Bezier wire + gold `#FBBF24` sockets!
+                let steps = 18usize;
+                let c1x = ox + (cx - ox) * 0.55 + 14.0 * scale;
+                let c2x = ox + (cx - ox) * 0.45 - 14.0 * scale;
+                let wire_col = Rgba::new(r, g, b, (242.0 * op) as u8);
+                let mut prev = (ox, oy);
+                for s in 1..=steps {
+                    let t = s as f32 / steps as f32;
+                    let u = 1.0 - t;
+                    let bx = u * u * u * ox
+                        + 3.0 * u * u * t * c1x
+                        + 3.0 * u * t * t * c2x
+                        + t * t * t * cx;
+                    let by = u * u * u * oy
+                        + 3.0 * u * u * t * oy
+                        + 3.0 * u * t * t * cy
+                        + t * t * t * cy;
+                    canvas.draw_line(prev.0, prev.1, bx, by, (2.4 * scale).max(1.8), wire_col);
+                    prev = (bx, by);
+                }
+                let ink = Rgba::new(19, 36, 59, (245.0 * op) as u8);
+                let gold = Rgba::new(251, 191, 36, (250.0 * op) as u8);
+                for (sx, sy) in [(ox, oy), (cx, cy)] {
+                    canvas.fill_circle(sx, sy, (4.0 * scale).max(3.2), gold);
+                    canvas.stroke_circle(sx, sy, (4.0 * scale).max(3.2), 1.3 * scale, ink);
+                }
+            } else {
+                canvas.draw_dashed_line(
+                    ox,
+                    oy,
+                    cx,
+                    cy,
+                    1.5 * scale,
+                    4.5 * scale,
+                    5.0 * scale,
+                    Rgba::new(r, g, b, (125.0 * op) as u8),
+                );
+                canvas.fill_circle(ox, oy, 3.5 * scale, Rgba::new(r, g, b, (205.0 * op) as u8));
+                canvas.fill_circle(
+                    ox,
+                    oy,
+                    1.8 * scale,
+                    Rgba::new(233, 246, 251, (235.0 * op) as u8),
+                );
+            }
         }
         if let Some([hx, hy]) = c.handoff_from {
             let life = (1.0 - c.handoff_age_secs / 1.65).clamp(0.0, 1.0) * op;
@@ -1010,11 +1078,11 @@ pub(crate) fn draw_goop_scene(
             && c.verb.is_none()
             && c.detail.is_none()
             && c.target_progress.is_none();
-        // Spec §B: when typing with an `afield` owner tag, suppress duplicate floating pill under Voxy
-        // so Voxy's 2 mechanical keycaps beneath its paws stay 100% unobstructed!
-        let typing_with_field =
-            c.tool == dcc_buddy_protocol::skin::SwarmCursorTool::Type && c.highlight_rect.is_some();
-        if node.is_latched || quiet_resting_idle || typing_with_field || !show_pills {
+        // Spec §B / #dcc-ops: when an `afield` owner tag or `SelectionReticle` / `TimelineKey`
+        // role pill is already anchored cleanly above the target, suppress the duplicate pill
+        // under Voxy so Voxy's paws & mechanical keycaps stay 100% crisp and uncluttered!
+        let has_target_role_pill = c.highlight_rect.is_some();
+        if node.is_latched || quiet_resting_idle || has_target_role_pill || !show_pills {
             continue;
         }
         let signal_tag = format_signal_suffix(c, skin);
@@ -3008,153 +3076,78 @@ fn draw_agent_selection_and_edit_fx(
     }
 
     if is_3d_object {
-        // 3D Volumetric Holographic Bounding Cage in the acting agent's role color!
-        let dx = (w * 0.15).clamp(14.0 * scale, 42.0 * scale);
-        let dy = -(h * 0.13).clamp(12.0 * scale, 34.0 * scale);
-        let bx = x + dx;
-        let by = y + dy;
+        // Spec #dcc-ops `SelectionReticle` (ZERO interior tint fill — never tints the 3D viewport!):
+        // Double-stroked comic ink (`#13243B`) + role-hue outer corner brackets tightening onto
+        // the target bounds, subtle receding 3D depth corner hints, bottom-left X/Y/Z axis triad,
+        // and crisp `#11151D` `drawRolePill` perched cleanly ABOVE top-center of the bounding box!
+        let ink = Rgba::new(19, 36, 59, (242.0 * op) as u8);
+        let accent = Rgba::new(r, g, b, (248.0 * op) as u8);
+        let dx = (w * 0.10).clamp(10.0 * scale, 28.0 * scale);
+        let dy = -(h * 0.09).clamp(8.0 * scale, 22.0 * scale);
+        let bx = (x + dx).min((canvas.width as f32 - w - 4.0).max(4.0));
+        let by = (y + dy).max(4.0);
 
         let front_corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
         let back_corners = [(bx, by), (bx + w, by), (bx + w, by + h), (bx, by + h)];
 
-        // 1. Subtle volumetric fill on front face + top oblique face hint
-        let fill_a = ((18.0 + 10.0 * pulse) * op) as u8;
-        canvas.fill_round_rect(x, y, w, h, 4.0 * scale, Rgba::new(r, g, b, fill_a));
-
-        // 2. Back face dashed wireframe (receding depth plane)
-        let back_col = Rgba::new(r, g, b, ((105.0 + 25.0 * pulse) * op) as u8);
-        let back_th = (1.25 * scale).max(1.1);
+        // 1. Lightweight receding 3D wireframe depth cues (back dashed + 4 corner struts, zero fill!)
+        let back_col = Rgba::new(r, g, b, ((82.0 + 18.0 * pulse) * op) as u8);
+        let back_th = (1.15 * scale).max(1.0);
         for i in 0..4 {
             let (x0, y0) = back_corners[i];
             let (x1, y1) = back_corners[(i + 1) % 4];
-            canvas.draw_dashed_line(x0, y0, x1, y1, back_th, 5.0 * scale, 4.0 * scale, back_col);
+            canvas.draw_dashed_line(x0, y0, x1, y1, back_th, 5.0 * scale, 5.0 * scale, back_col);
         }
-
-        // 3. 4 perspective depth edges connecting front <-> back corners
-        let depth_col = Rgba::new(r, g, b, ((165.0 + 30.0 * pulse) * op) as u8);
-        let depth_th = (1.55 * scale).max(1.3);
+        let depth_col = Rgba::new(r, g, b, ((125.0 + 25.0 * pulse) * op) as u8);
+        let depth_th = (1.25 * scale).max(1.05);
         for i in 0..4 {
             let (fx, fy) = front_corners[i];
             let (rx0, ry0) = back_corners[i];
             canvas.draw_line(fx, fy, rx0, ry0, depth_th, depth_col);
         }
 
-        // 4. Outer glow halo + crisp front face wireframe
-        canvas.stroke_round_rect(
-            x - 2.0 * scale,
-            y - 2.0 * scale,
-            w + 4.0 * scale,
-            h + 4.0 * scale,
-            5.0 * scale,
-            3.8 * scale,
-            Rgba::new(r, g, b, ((50.0 + 24.0 * pulse) * op) as u8),
-        );
+        // 2. Spec `drawCornerBrackets`: bold `#13243B` ink backing + vibrant `role_hue` outer L-brackets
+        let arm = (22.0 * scale).min(w * 0.24).min(h * 0.24).max(10.0 * scale);
+        let fg_th = (2.6 * scale).max(2.1);
+        let bg_th = fg_th + (2.0 * scale).max(1.6);
+        let brk_corners = [
+            (x, y, 1.0f32, 1.0f32),
+            (x + w, y, -1.0, 1.0),
+            (x, y + h, 1.0, -1.0),
+            (x + w, y + h, -1.0, -1.0),
+        ];
+        for (cx0, cy0, sx, sy) in brk_corners {
+            canvas.draw_line(cx0, cy0, cx0 + sx * arm, cy0, bg_th, ink);
+            canvas.draw_line(cx0, cy0, cx0, cy0 + sy * arm, bg_th, ink);
+        }
+        for (cx0, cy0, sx, sy) in brk_corners {
+            canvas.draw_line(cx0, cy0, cx0 + sx * arm, cy0, fg_th, accent);
+            canvas.draw_line(cx0, cy0, cx0, cy0 + sy * arm, fg_th, accent);
+        }
+
+        // 3. Thin hairline perimeter connecting the 4 brackets (zero interior tint!)
         canvas.stroke_round_rect(
             x,
             y,
             w,
             h,
-            3.5 * scale,
-            1.85 * scale,
-            Rgba::new(r, g, b, ((215.0 + 32.0 * pulse) * op) as u8),
-        );
-
-        // 5. Sweeping 3D volumetric scan plane moving smoothly through the bounding cage
-        let sweep = (c.elapsed_secs * 0.62).fract();
-        let scan_y = y + sweep * h;
-        let scan_by = by + sweep * h;
-        let scan_fade = (1.0 - (2.0 * sweep - 1.0).powi(6)).clamp(0.15, 1.0) * op;
-        let scan_col = Rgba::new(
-            r.saturating_add(70),
-            g.saturating_add(70),
-            b.saturating_add(70),
-            (210.0 * scan_fade) as u8,
-        );
-        let scan_side = Rgba::new(r, g, b, (135.0 * scan_fade) as u8);
-        canvas.draw_line(x, scan_y, x + w, scan_y, (1.8 * scale).max(1.4), scan_col);
-        canvas.draw_line(x, scan_y, bx, scan_by, (1.3 * scale).max(1.1), scan_side);
-        canvas.draw_line(
-            x + w,
-            scan_y,
-            bx + w,
-            scan_by,
-            (1.3 * scale).max(1.1),
-            scan_side,
-        );
-        canvas.draw_dashed_line(
-            bx,
-            scan_by,
-            bx + w,
-            scan_by,
+            2.5 * scale,
             (1.1 * scale).max(1.0),
-            4.5 * scale,
-            4.0 * scale,
-            Rgba::new(r, g, b, (95.0 * scan_fade) as u8),
+            Rgba::new(r, g, b, (118.0 * op) as u8),
         );
 
-        // 6. 8 luminous 3D corner vertex nodes (4 back + 4 bright front vertices)
-        let v_back = (2.5 * scale).max(2.0);
-        let v_front = (3.6 * scale).max(2.8);
-        for &(vx0, vy0) in &back_corners {
-            canvas.fill_round_rect(
-                vx0 - v_back,
-                vy0 - v_back,
-                v_back * 2.0,
-                v_back * 2.0,
-                1.2 * scale,
-                Rgba::new(r, g, b, (175.0 * op) as u8),
-            );
-        }
-        let hi = Rgba::new(
-            r.saturating_add(55),
-            g.saturating_add(55),
-            b.saturating_add(55),
-            (248.0 * op) as u8,
-        );
-        for &(vx0, vy0) in &front_corners {
-            canvas.fill_round_rect(
-                vx0 - v_front,
-                vy0 - v_front,
-                v_front * 2.0,
-                v_front * 2.0,
-                1.5 * scale,
-                hi,
-            );
-            canvas.fill_circle(
-                vx0,
-                vy0,
-                v_front * 0.45,
-                Rgba::new(255, 255, 255, (245.0 * op) as u8),
-            );
-        }
-
-        // 7. Center 3D pivot reticle + mini X/Y/Z axis triad at bottom-left corner
-        let pcx = x + w * 0.5 + dx * 0.35;
-        let pcy = y + h * 0.5 + dy * 0.35;
-        let pr = (6.5 * scale).max(5.0);
-        let piv_col = Rgba::new(255, 255, 255, (185.0 * op) as u8);
-        canvas.draw_line(pcx - pr, pcy, pcx + pr, pcy, 1.2 * scale, piv_col);
-        canvas.draw_line(pcx, pcy - pr, pcx, pcy + pr, 1.2 * scale, piv_col);
-        canvas.stroke_circle(
-            pcx,
-            pcy,
-            pr * 0.65,
-            1.2 * scale,
-            Rgba::new(r, g, b, (210.0 * op) as u8),
-        );
-
-        let ax_len = (16.0 * scale).min(w * 0.24).min(h * 0.24).max(10.0 * scale);
+        // 4. Mini X/Y/Z axis triad at bottom-left corner (keeps center 100% unobstructed!)
+        let ax_len = (16.0 * scale).min(w * 0.22).min(h * 0.22).max(10.0 * scale);
         let ax0 = x + 10.0 * scale;
         let ay0 = y + h - 10.0 * scale;
         let ax_th = (2.0 * scale).max(1.5);
-        // X (Red), Y (Green), Z (Blue-depth) mini triad
         canvas.draw_line(
             ax0,
             ay0,
             ax0 + ax_len,
             ay0,
             ax_th,
-            Rgba::new(248, 113, 113, (235.0 * op) as u8),
+            Rgba::new(239, 68, 68, (238.0 * op) as u8),
         );
         canvas.draw_line(
             ax0,
@@ -3162,7 +3155,7 @@ fn draw_agent_selection_and_edit_fx(
             ax0,
             ay0 - ax_len,
             ax_th,
-            Rgba::new(74, 222, 128, (235.0 * op) as u8),
+            Rgba::new(34, 197, 94, (238.0 * op) as u8),
         );
         canvas.draw_line(
             ax0,
@@ -3170,28 +3163,120 @@ fn draw_agent_selection_and_edit_fx(
             ax0 + ax_len * 0.62,
             ay0 - ax_len * 0.52,
             ax_th,
-            Rgba::new(96, 165, 250, (235.0 * op) as u8),
+            Rgba::new(59, 130, 246, (238.0 * op) as u8),
         );
         canvas.fill_circle(
             ax0,
             ay0,
             2.4 * scale,
-            Rgba::new(255, 255, 255, (240.0 * op) as u8),
+            Rgba::new(255, 255, 255, (245.0 * op) as u8),
+        );
+
+        // 5. Spec `drawRolePill` perched cleanly ABOVE top-center of bounding box!
+        let verified = c.mood == SwarmGoopMood::Happy;
+        let obj_lbl = c
+            .signal
+            .as_ref()
+            .and_then(|s| s.badge.as_deref())
+            .or(c.verb.as_deref())
+            .unwrap_or(&c.name);
+        let pill_text = if verified {
+            format!("{obj_lbl} ✓")
+        } else {
+            format!("{} · {obj_lbl}", c.name)
+        };
+        draw_dcc_role_pill(
+            canvas,
+            x + w * 0.5,
+            (by - 14.0 * fscale).max(16.0),
+            &pill_text,
+            c.rgb,
+            verified,
+            op,
+            fscale,
+            measure_text,
+            layouts,
         );
         return;
     }
 
-    // 1. Flat 2D UI control / property / text-input highlight frame
-    let fill_a = ((24.0 + 14.0 * pulse) * op) as u8;
-    canvas.fill_round_rect(x, y, w, h, rad, Rgba::new(r, g, b, fill_a));
+    // Spec #dcc-ops `TimelineKey` (wide horizontal timeline strip: ZERO interior tint covering frames!)
+    let is_timeline_scrub = is_prop_edit && rw >= rh * 4.5;
+    if is_timeline_scrub {
+        let ink = Rgba::new(19, 36, 59, (240.0 * op) as u8);
+        let accent = Rgba::new(r, g, b, (242.0 * op) as u8);
+        let verified = c.mood == SwarmGoopMood::Happy;
+        let frac = c
+            .signal
+            .as_ref()
+            .and_then(|s| s.intensity)
+            .unwrap_or_else(|| 0.35 + 0.45 * (0.5 + 0.5 * (c.anim_phase * 1.4).sin()))
+            .clamp(0.05, 0.95);
+        canvas.stroke_round_rect(
+            rx,
+            ry,
+            rw,
+            rh,
+            4.0 * scale,
+            (1.6 * scale).max(1.3),
+            Rgba::new(r, g, b, (185.0 * op) as u8),
+        );
+        // Playhead line (`#38BDF8`) + stamped keyframe diamond (`◆`) at active frame!
+        let play_x = rx + 10.0 * scale + (rw - 20.0 * scale).max(12.0) * frac;
+        let mid_y = ry + rh * 0.5;
+        canvas.draw_line(
+            play_x,
+            ry + 2.0 * scale,
+            play_x,
+            ry + rh - 2.0 * scale,
+            (2.0 * scale).max(1.6),
+            Rgba::new(56, 189, 248, (245.0 * op) as u8),
+        );
+        let kr = (6.5 * scale).min(rh * 0.36).max(4.5);
+        let dia = [
+            (play_x, mid_y - kr),
+            (play_x + kr, mid_y),
+            (play_x, mid_y + kr),
+            (play_x - kr, mid_y),
+        ];
+        canvas.fill_and_stroke_polygon(&dia, accent, ink, (1.4 * scale).max(1.1));
+        // Role pill perched cleanly above playhead
+        let base_lbl = c
+            .signal
+            .as_ref()
+            .and_then(|s| s.badge.as_deref())
+            .or(c.verb.as_deref())
+            .unwrap_or("Timeline");
+        let tl_text = if verified {
+            format!("◆ {base_lbl} ✓")
+        } else {
+            format!("{} · {base_lbl}", c.name)
+        };
+        draw_dcc_role_pill(
+            canvas,
+            play_x,
+            (ry - 14.0 * fscale).max(16.0),
+            &tl_text,
+            c.rgb,
+            verified,
+            op,
+            fscale,
+            measure_text,
+            layouts,
+        );
+        return;
+    }
+
+    // 1. Flat 2D UI control / property highlight frame (ZERO text-obscuring interior tint!)
+    let ink = Rgba::new(19, 36, 59, (240.0 * op) as u8);
     canvas.stroke_round_rect(
-        x - 2.0 * scale,
-        y - 2.0 * scale,
-        w + 4.0 * scale,
-        h + 4.0 * scale,
-        rad + 2.0 * scale,
-        3.6 * scale,
-        Rgba::new(r, g, b, ((52.0 + 26.0 * pulse) * op) as u8),
+        x - 1.5 * scale,
+        y - 1.5 * scale,
+        w + 3.0 * scale,
+        h + 3.0 * scale,
+        rad + 1.5 * scale,
+        3.0 * scale,
+        Rgba::new(r, g, b, ((44.0 + 20.0 * pulse) * op) as u8),
     );
     canvas.stroke_round_rect(
         x,
@@ -3199,18 +3284,18 @@ fn draw_agent_selection_and_edit_fx(
         w,
         h,
         rad,
-        1.75 * scale,
-        Rgba::new(r, g, b, ((205.0 + 35.0 * pulse) * op) as u8),
+        (1.65 * scale).max(1.4),
+        Rgba::new(r, g, b, ((215.0 + 30.0 * pulse) * op) as u8),
     );
 
-    // 2. Crisp 4-corner selection brackets in brightened role hue (control ownership)
-    let brk = (12.0 * scale).min(w * 0.26).min(h * 0.26).max(5.0 * scale);
-    let brk_th = (2.4 * scale).max(1.8);
+    // 2. Crisp `#13243B`-backed 4-corner selection brackets
+    let brk = (10.0 * scale).min(w * 0.24).min(h * 0.24).max(5.0 * scale);
+    let brk_th = (2.2 * scale).max(1.7);
     let hi = Rgba::new(
-        r.saturating_add(48),
-        g.saturating_add(48),
-        b.saturating_add(48),
-        (245.0 * op) as u8,
+        r.saturating_add(40),
+        g.saturating_add(40),
+        b.saturating_add(40),
+        (248.0 * op) as u8,
     );
     let corners = [
         (x, y, 1.0f32, 1.0f32),
@@ -3218,16 +3303,18 @@ fn draw_agent_selection_and_edit_fx(
         (x, y + h, 1.0, -1.0),
         (x + w, y + h, -1.0, -1.0),
     ];
-    for (cx, cy, sx, sy) in corners {
-        canvas.draw_line(cx, cy, cx + sx * brk, cy, brk_th, hi);
-        canvas.draw_line(cx, cy, cx, cy + sy * brk, brk_th, hi);
+    for (cx0, cy0, sx, sy) in corners {
+        canvas.draw_line(cx0, cy0, cx0 + sx * brk, cy0, brk_th + 1.5 * scale, ink);
+        canvas.draw_line(cx0, cy0, cx0, cy0 + sy * brk, brk_th + 1.5 * scale, ink);
+        canvas.draw_line(cx0, cy0, cx0 + sx * brk, cy0, brk_th, hi);
+        canvas.draw_line(cx0, cy0, cx0, cy0 + sy * brk, brk_th, hi);
     }
 
-    // 3. Property / slider edit effect: live role-hued scrub track + glowing thumb bead
+    // 3. Property / slider edit effect: live role-hued scrub track + glowing thumb bead + role pill above
     if is_prop_edit {
         let track_x = rx + 6.0 * scale;
         let track_w = (rw - 12.0 * scale).max(16.0 * scale);
-        let track_y = ry + rh - 5.0 * scale;
+        let track_y = ry + rh - 4.5 * scale;
         let frac = c
             .signal
             .as_ref()
@@ -3240,7 +3327,7 @@ fn draw_agent_selection_and_edit_fx(
             track_w,
             3.0 * scale,
             1.5 * scale,
-            Rgba::new(15, 23, 42, (145.0 * op) as u8),
+            Rgba::new(15, 23, 42, (165.0 * op) as u8),
         );
         canvas.fill_round_rect(
             track_x,
@@ -3248,32 +3335,114 @@ fn draw_agent_selection_and_edit_fx(
             track_w * frac,
             3.0 * scale,
             1.5 * scale,
-            Rgba::new(r, g, b, (240.0 * op) as u8),
+            Rgba::new(r, g, b, (242.0 * op) as u8),
         );
         let knob_x = track_x + track_w * frac;
         let knob_y = track_y + 1.5 * scale;
         canvas.fill_circle(
             knob_x,
             knob_y,
-            5.2 * scale,
-            Rgba::new(r, g, b, (115.0 * op) as u8),
+            5.0 * scale,
+            Rgba::new(r, g, b, (110.0 * op) as u8),
         );
         canvas.fill_circle(
             knob_x,
             knob_y,
-            3.3 * scale,
-            Rgba::new(255, 255, 255, (250.0 * op) as u8),
+            3.2 * scale,
+            Rgba::new(255, 255, 255, (252.0 * op) as u8),
         );
-        canvas.stroke_circle(
-            knob_x,
-            knob_y,
-            3.3 * scale,
-            1.3 * scale,
-            Rgba::new(r, g, b, (245.0 * op) as u8),
+        canvas.stroke_circle(knob_x, knob_y, 3.2 * scale, 1.3 * scale, ink);
+
+        let verified = c.mood == SwarmGoopMood::Happy;
+        let prop_lbl = c
+            .signal
+            .as_ref()
+            .and_then(|s| s.badge.as_deref())
+            .or(c.verb.as_deref())
+            .unwrap_or(&c.name);
+        let pill_text = if verified {
+            format!("{prop_lbl} ✓")
+        } else {
+            format!("{} · {prop_lbl}", c.name)
+        };
+        draw_dcc_role_pill(
+            canvas,
+            rx + rw * 0.5,
+            (ry - 14.0 * fscale).max(16.0),
+            &pill_text,
+            c.rgb,
+            verified,
+            op,
+            fscale,
+            measure_text,
+            layouts,
         );
     }
+}
 
-    // (Text input is handled cleanly by the `is_type` early-return Spec §B `afield` branch above.)
+/// Spec `#dcc-ops` `drawRolePill`: dark `#11151D` rounded badge with glowing role/verified dot
+/// and crisp role-hue (or emerald `#10B981` when verified) border perched cleanly outside targets.
+#[allow(clippy::too_many_arguments)]
+fn draw_dcc_role_pill(
+    canvas: &mut Canvas<'_>,
+    center_x: f32,
+    center_y: f32,
+    label: &str,
+    rgb: (u8, u8, u8),
+    verified: bool,
+    op: f32,
+    fscale: f32,
+    measure_text: &mut dyn FnMut(&str) -> i32,
+    layouts: &mut Vec<CursorTextLayout>,
+) {
+    let (r, g, b) = if verified { (16u8, 185u8, 129u8) } else { rgb };
+    let tw = measure_text(label);
+    let pad_x = (9.0 * fscale).round() as i32;
+    let dot_space = (12.0 * fscale).round() as i32;
+    let ph = (20.0 * fscale).round() as i32;
+    let max_pw = ((canvas.width as f32) * 0.62).max(96.0 * fscale).round() as i32;
+    let pw = (tw + pad_x * 2 + dot_space).clamp((60.0 * fscale) as i32, max_pw);
+    let px = (center_x.round() as i32 - pw / 2).clamp(6, (canvas.width - pw - 6).max(6));
+    let py = (center_y.round() as i32 - ph / 2).clamp(6, (canvas.height - ph - 6).max(6));
+    let rad = (ph as f32) * 0.5;
+    canvas.fill_round_rect(
+        px as f32,
+        py as f32,
+        pw as f32,
+        ph as f32,
+        rad,
+        Rgba::new(17, 21, 29, (242.0 * op) as u8),
+    );
+    canvas.stroke_round_rect(
+        px as f32,
+        py as f32,
+        pw as f32,
+        ph as f32,
+        rad,
+        (1.35 * fscale).max(1.2),
+        Rgba::new(r, g, b, (240.0 * op) as u8),
+    );
+    canvas.fill_circle(
+        px as f32 + 9.5 * fscale,
+        py as f32 + (ph as f32) * 0.5,
+        (3.0 * fscale).max(2.2),
+        Rgba::new(r, g, b, (250.0 * op) as u8),
+    );
+    layouts.push(CursorTextLayout {
+        title_text: label.to_owned(),
+        title_rect: [
+            px + pad_x + dot_space - (4.0 * fscale) as i32,
+            py + (1.5 * fscale) as i32,
+            px + pw - pad_x + 4,
+            py + ph - (2.0 * fscale) as i32,
+        ],
+        title_color: Some((248, 250, 252)),
+        detail_text: None,
+        detail_rect: None,
+        opacity: op,
+        detail_opacity: 0.0,
+        compact_font: true,
+    });
 }
 
 /// Comic / manga entrance burst ("PON!"), surprise `!` props, and anime speed lines.
@@ -3531,6 +3700,57 @@ fn draw_voxy_paws(
             smear_x = -side * r * 0.16;
             smear_y = (if tap > 0.0 { -1.0 } else { 1.0 }) * r * 0.84;
             smear_amt = (0.45 + 0.55 * tap.abs()).clamp(0.0, 1.0);
+        } else if is_acting && let Some([hx, hy, hw, hh]) = c.highlight_rect {
+            // Spec #dcc-ops: near-side paw reaches cleanly to the outer bounding-box corner
+            // (SelectionReticle) or directly to the active playhead/scrub thumb (TimelineKey/Scrub),
+            // leaving the other paw cleanly at rest on Voxy's flank!
+            let target_cx = hx + hw * 0.5;
+            let near_side = if node.cx >= target_cx { 0usize } else { 1usize };
+            if idx == near_side {
+                let is_scrub = c.tool == SwarmCursorTool::RigAxis;
+                let (goal_x, goal_y) = if is_scrub {
+                    let frac = c
+                        .signal
+                        .as_ref()
+                        .and_then(|s| s.intensity)
+                        .unwrap_or(0.5)
+                        .clamp(0.05, 0.95);
+                    (
+                        hx + 10.0 * scale + (hw - 20.0 * scale).max(12.0) * frac,
+                        hy + hh * 0.45,
+                    )
+                } else {
+                    let corner_x = if node.cx >= target_cx { hx + hw } else { hx };
+                    (corner_x, hy + hh * 0.16)
+                };
+                let dx = goal_x - node.cx;
+                let dy = goal_y - node.cy;
+                let dist = dx.hypot(dy).max(1.0);
+                let max_reach = (r * 2.85).min(dist);
+                let tap_bob = (c.anim_phase * 3.8).sin() * 0.08;
+                px = node.cx + (dx / dist) * max_reach * (1.0 + tap_bob);
+                py = node.cy + (dy / dist) * max_reach * (1.0 + tap_bob);
+                smear_x = -(dx / dist) * r * 0.90;
+                smear_y = -(dy / dist) * r * 0.90;
+                smear_amt = 0.68;
+                // Subtle comic impact rays right at the bounding-box contact corner!
+                if !is_scrub && dist <= r * 3.6 {
+                    let imp_col = Rgba::new(cr, cg, cb, (220.0 * op) as u8);
+                    for ray in 0..4usize {
+                        let a = -2.4 + (ray as f32) * 0.65;
+                        canvas.draw_line(
+                            px + a.cos() * paw_r * 1.15,
+                            py + a.sin() * paw_r * 1.15,
+                            px + a.cos() * paw_r * 1.95,
+                            py + a.sin() * paw_r * 1.95,
+                            (1.4 * scale).max(1.1),
+                            imp_col,
+                        );
+                    }
+                }
+            } else {
+                py += (c.anim_phase * 0.9 + idx as f32 * 0.8).sin() * r * 0.05;
+            }
         } else if is_acting && idx == 1 {
             // Right paw reaches toward the operated control / drag direction with crisp smear
             let reach = (c.anim_phase * 3.4).sin() * 0.5 + 0.5;

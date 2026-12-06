@@ -492,6 +492,30 @@ impl SwarmSceneState {
         let highlight_rect = event
             .highlight_rect
             .map(|r| resolve_rect(event.space, r, overlay_rect));
+        // Spec #dcc-ops standoff safety: if exterior right standoff overflows the window edge,
+        // flip cleanly to the LEFT outer edge of `highlight_rect` so Voxy stays 100% visible
+        // without covering the target center!
+        if let Some([hx, hy, _hw, hh]) = highlight_rect
+            && !hold_position
+            && follow_slot.is_none()
+            && dock_slot.is_none()
+            && overlay_rect[2] > 120
+            && overlay_rect[3] > 120
+        {
+            let ov_w = f64::from(overlay_rect[2]);
+            let ov_h = f64::from(overlay_rect[3]);
+            let margin = 44.0;
+            if tx > ov_w - margin && f64::from(hx) > margin + 32.0 {
+                tx = (f64::from(hx) - 52.0).max(margin);
+            } else {
+                tx = tx.clamp(margin, (ov_w - margin).max(margin));
+            }
+            if ty < margin && f64::from(hy + hh) < ov_h - margin {
+                ty = (f64::from(hy + hh) + 46.0).min(ov_h - margin);
+            } else {
+                ty = ty.clamp(margin, (ov_h - margin).max(margin));
+            }
+        }
         let zone_rect = event
             .zone_rect
             .map(|r| resolve_rect(event.space, r, overlay_rect));
