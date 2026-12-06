@@ -815,9 +815,6 @@ fn run_overlay_thread(
     };
     unsafe {
         let _ = SetWindowDisplayAffinity(hwnd, affinity);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        sync_overlay_z_order(hwnd, target_hwnd, false);
-        let _ = SetTimer(Some(hwnd), FRAME_TIMER_ID, FRAME_INTERVAL_MS, None);
     }
 
     let mut surface = match DibSurface::new(init_w, init_h) {
@@ -831,7 +828,9 @@ fn run_overlay_thread(
         }
     };
     surface.pixels_mut().fill(0);
-    if config.capture_visible {
+    // Commit a fully transparent premultiplied DIB BEFORE showing the layered
+    // window so Windows DWM never flashes an unpainted black rectangle on creation.
+    {
         let dst_pt = POINT {
             x: bounds[0],
             y: bounds[1],
@@ -859,6 +858,9 @@ fn run_overlay_thread(
                 Some(&blend),
                 ULW_ALPHA,
             );
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            sync_overlay_z_order(hwnd, target_hwnd, false);
+            let _ = SetTimer(Some(hwnd), FRAME_TIMER_ID, FRAME_INTERVAL_MS, None);
         }
     }
 

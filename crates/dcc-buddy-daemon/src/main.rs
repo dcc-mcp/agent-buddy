@@ -2,8 +2,21 @@
 
 fn main() {
     #[cfg(windows)]
-    maybe_attach_parent_console();
+    {
+        enable_per_monitor_dpi_v2();
+        maybe_attach_parent_console();
+    }
     std::process::exit(dcc_buddy_daemon::run_cli("dcc-buddy-daemon", true));
+}
+
+#[cfg(windows)]
+fn enable_per_monitor_dpi_v2() {
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    };
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
 }
 
 #[cfg(windows)]

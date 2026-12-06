@@ -247,6 +247,25 @@ impl CompanionNode {
             }
         }
 
+        // Comic / manga sudden pop-in elastic overshoot ("PON!" entrance & wake-up bounce)
+        let mut pop_scale = 1.0f32;
+        if c.wake_pop_age < 0.42
+            && c.merge_age.is_none()
+            && !is_latched
+            && !has_sprite
+            && !has_atlas
+        {
+            let t = (c.wake_pop_age / 0.42).clamp(0.0, 1.0);
+            let damp = (-t * 4.8).exp();
+            let osc = (t * std::f32::consts::TAU * 1.15).sin();
+            pop_scale = (1.0 - 0.38 * (-t * 10.0).exp() + 0.36 * damp * osc).clamp(0.60, 1.32);
+            let squash_wave = damp * (t * std::f32::consts::TAU * 1.15).cos();
+            let ps = (1.0 + 0.24 * squash_wave).clamp(0.78, 1.28);
+            hop_stretch *= ps;
+            hop_squash /= ps;
+            cy -= (t * std::f32::consts::PI).sin() * damp * base_r * 0.52;
+        }
+
         // Tactile click/action pulse pop scale (configurable via `motion.pulse_pop_scale`)
         let pop_amp = skin.motion.pulse_pop_scale;
         let pulse_pop = c
@@ -256,7 +275,11 @@ impl CompanionNode {
             .map(|p| ((p.age_secs / 0.24) * std::f32::consts::PI).sin() * pop_amp)
             .fold(0.0f32, f32::max);
 
-        let size_factor = if is_latched { 0.86 } else { 1.0 + pulse_pop };
+        let size_factor = if is_latched {
+            0.86
+        } else {
+            (1.0 + pulse_pop) * pop_scale
+        };
         let breath = 1.0 + skin.geometry.breathing_amp * c.anim_phase.sin();
         let r = base_r * size_factor * breath;
 
@@ -882,6 +905,7 @@ pub(crate) fn draw_goop_scene(
         draw_companion_particles(canvas, c, node, skin, scale);
         draw_companion_face_and_crown(canvas, c, node, skin, scale);
         draw_voxy_paws(canvas, c, node, scale);
+        draw_comic_entrance_and_motion_fx(canvas, c, node, scale);
         draw_signal_foreground_effects(canvas, c, node, skin, scale);
 
         let quiet_resting_idle = c.mood == SwarmGoopMood::Idle
@@ -2289,6 +2313,10 @@ fn draw_companion_face_and_crown(
                     )
                 ));
         let is_curious = c.mood == SwarmGoopMood::Look;
+        let is_surprised = (c.wake_pop_age < 0.62 && c.mood != SwarmGoopMood::Idle)
+            || (is_curious
+                && (c.activity != dcc_buddy_protocol::skin::SwarmCursorEffect::None
+                    || c.verb.is_some()));
         let is_worried = c.mood == SwarmGoopMood::Warn;
 
         if c.mood == SwarmGoopMood::Happy {
@@ -2326,24 +2354,31 @@ fn draw_companion_face_and_crown(
             match skin.geometry.eye_style {
                 SwarmEyeStyle::VoxelSquare => {
                     // V2 Voxy signature eyes (Spec §E): softer squircle sockets + cursor/behavior
-                    // tracking dark pupils + dual catchlights + mood-carrying curved brows!
-                    let sw = (r * 0.36).max(4.6 * scale);
-                    let sh = (r * if is_focused { 0.38 } else { 0.45 }).max(5.2 * scale);
-                    let pw = sw * 0.52;
-                    let ph = sh * 0.56;
+                    // tracking dark pupils + dual catchlights + comic wide-eye surprise mode!
+                    let sw = (r * if is_surprised { 0.43 } else { 0.36 }).max(4.6 * scale);
+                    let sh = (r * if is_surprised {
+                        0.56
+                    } else if is_focused {
+                        0.38
+                    } else {
+                        0.45
+                    })
+                    .max(5.2 * scale);
+                    let pw = sw * if is_surprised { 0.46 } else { 0.52 };
+                    let ph = sh * if is_surprised { 0.48 } else { 0.56 };
                     let p_off_x = c.look_dx * sw * 0.31 * gaze_mul;
                     let p_off_y = c.look_dy * sh * 0.26 * gaze_mul;
                     let glint_big = (pw * 0.28).max(1.2 * scale);
                     let glint_small = (pw * 0.15).max(0.8 * scale);
-                    let glint_col = Rgba::new(255, 255, 255, (242.0 * op) as u8);
+                    let glint_col = Rgba::new(255, 255, 255, (245.0 * op) as u8);
                     for side in [-1.0f32, 1.0] {
-                        let ex = gaze_x + side * (r * 0.29);
+                        let ex = gaze_x + side * (r * if is_surprised { 0.31 } else { 0.29 });
                         canvas.fill_round_rect(
                             ex - sw * 0.5,
                             gaze_y - sh * 0.5,
                             sw,
                             sh,
-                            sw * 0.40,
+                            sw * if is_surprised { 0.46 } else { 0.40 },
                             eye_col,
                         );
                         let px = ex + p_off_x;
@@ -2353,25 +2388,42 @@ fn draw_companion_face_and_crown(
                             py - ph * 0.5,
                             pw,
                             ph,
-                            pw * 0.42,
+                            pw * 0.44,
                             pupil_col,
                         );
                         if skin.motion.eye_catchlight {
-                            // Dual catchlights: primary top-left + tiny secondary bottom-right
-                            canvas.fill_circle(
-                                px - pw * 0.18,
-                                py - ph * 0.22,
-                                glint_big,
-                                glint_col,
-                            );
-                            canvas.fill_circle(
-                                px + pw * 0.18,
-                                py + ph * 0.20,
-                                glint_small,
-                                Rgba::new(255, 255, 255, (195.0 * op) as u8),
-                            );
+                            if is_surprised {
+                                // Exaggerated anime 4-point star sparkle inside wide eyes!
+                                canvas.draw_four_point_star(
+                                    px - pw * 0.12,
+                                    py - ph * 0.14,
+                                    (pw * 0.46).max(2.2 * scale),
+                                    (1.25 * scale).max(1.0),
+                                    glint_col,
+                                );
+                                canvas.fill_circle(
+                                    px + pw * 0.22,
+                                    py + ph * 0.22,
+                                    glint_small * 1.15,
+                                    Rgba::new(255, 255, 255, (220.0 * op) as u8),
+                                );
+                            } else {
+                                // Dual catchlights: primary top-left + tiny secondary bottom-right
+                                canvas.fill_circle(
+                                    px - pw * 0.18,
+                                    py - ph * 0.22,
+                                    glint_big,
+                                    glint_col,
+                                );
+                                canvas.fill_circle(
+                                    px + pw * 0.18,
+                                    py + ph * 0.20,
+                                    glint_small,
+                                    Rgba::new(255, 255, 255, (195.0 * op) as u8),
+                                );
+                            }
                         }
-                        // Mood-carrying curved brows
+                        // Mood-carrying curved brows (extra high arched brows on comic wide-eye surprise!)
                         let brow_th = (r * 0.072).max(1.3 * scale);
                         if is_worried {
                             canvas.draw_line(
@@ -2379,6 +2431,23 @@ fn draw_companion_face_and_crown(
                                 gaze_y - sh * 0.66 + side * r * 0.06,
                                 ex + sw * 0.44,
                                 gaze_y - sh * 0.66 - side * r * 0.06,
+                                brow_th,
+                                pupil_col,
+                            );
+                        } else if is_surprised {
+                            canvas.draw_line(
+                                ex - sw * 0.34,
+                                gaze_y - sh * 0.64,
+                                ex,
+                                gaze_y - sh * 0.76,
+                                brow_th,
+                                pupil_col,
+                            );
+                            canvas.draw_line(
+                                ex,
+                                gaze_y - sh * 0.76,
+                                ex + sw * 0.34,
+                                gaze_y - sh * 0.64,
                                 brow_th,
                                 pupil_col,
                             );
@@ -2493,13 +2562,21 @@ fn draw_companion_face_and_crown(
                 );
             }
             SwarmGoopMood::Look => {
-                // Curious small `o`
-                canvas.stroke_circle(
-                    gaze_x,
-                    my + r * 0.02,
-                    (r * 0.075).max(1.5 * scale),
-                    m_th * 0.9,
+                // Playful comic `:O` surprise mouth (filled ink oval + tiny coral accent)
+                let mr = (r * if is_surprised { 0.11 } else { 0.08 }).max(2.0 * scale);
+                canvas.fill_round_rect(
+                    gaze_x - mr * 0.85,
+                    my - mr * 0.75,
+                    mr * 1.7,
+                    mr * 1.9,
+                    mr * 0.85,
                     m_col,
+                );
+                canvas.fill_circle(
+                    gaze_x,
+                    my + mr * 0.45,
+                    mr * 0.42,
+                    Rgba::new(251, 113, 133, (230.0 * op) as u8),
                 );
             }
             SwarmGoopMood::Warn => {
@@ -2631,7 +2708,196 @@ fn draw_agent_selection_and_edit_fx(
     let h = rh + pad * 2.0;
     let rad = (8.0 * scale).min(w * 0.25).min(h * 0.25);
 
-    // 1. Soft translucent role-hue fill + outer glow halo + crisp outline
+    let is_prop_edit = c.tool == SwarmCursorTool::RigAxis
+        || matches!(
+            c.signal.as_ref().map(|s| s.impression),
+            Some(
+                SwarmCursorImpression::Smooth
+                    | SwarmCursorImpression::Bevel
+                    | SwarmCursorImpression::Extrude
+                    | SwarmCursorImpression::Sculpt
+            )
+        );
+    let is_type = c.tool == SwarmCursorTool::Type || !c.keys.is_empty();
+    let aspect = (rw / rh.max(1.0)).max(rh / rw.max(1.0));
+    let is_3d_object =
+        !is_prop_edit && !is_type && rw >= 48.0 * scale && rh >= 48.0 * scale && aspect <= 3.2;
+
+    if is_3d_object {
+        // 3D Volumetric Holographic Bounding Cage in the acting agent's role color!
+        let dx = (w * 0.15).clamp(14.0 * scale, 42.0 * scale);
+        let dy = -(h * 0.13).clamp(12.0 * scale, 34.0 * scale);
+        let bx = x + dx;
+        let by = y + dy;
+
+        let front_corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        let back_corners = [(bx, by), (bx + w, by), (bx + w, by + h), (bx, by + h)];
+
+        // 1. Subtle volumetric fill on front face + top oblique face hint
+        let fill_a = ((18.0 + 10.0 * pulse) * op) as u8;
+        canvas.fill_round_rect(x, y, w, h, 4.0 * scale, Rgba::new(r, g, b, fill_a));
+
+        // 2. Back face dashed wireframe (receding depth plane)
+        let back_col = Rgba::new(r, g, b, ((105.0 + 25.0 * pulse) * op) as u8);
+        let back_th = (1.25 * scale).max(1.1);
+        for i in 0..4 {
+            let (x0, y0) = back_corners[i];
+            let (x1, y1) = back_corners[(i + 1) % 4];
+            canvas.draw_dashed_line(x0, y0, x1, y1, back_th, 5.0 * scale, 4.0 * scale, back_col);
+        }
+
+        // 3. 4 perspective depth edges connecting front <-> back corners
+        let depth_col = Rgba::new(r, g, b, ((165.0 + 30.0 * pulse) * op) as u8);
+        let depth_th = (1.55 * scale).max(1.3);
+        for i in 0..4 {
+            let (fx, fy) = front_corners[i];
+            let (rx0, ry0) = back_corners[i];
+            canvas.draw_line(fx, fy, rx0, ry0, depth_th, depth_col);
+        }
+
+        // 4. Outer glow halo + crisp front face wireframe
+        canvas.stroke_round_rect(
+            x - 2.0 * scale,
+            y - 2.0 * scale,
+            w + 4.0 * scale,
+            h + 4.0 * scale,
+            5.0 * scale,
+            3.8 * scale,
+            Rgba::new(r, g, b, ((50.0 + 24.0 * pulse) * op) as u8),
+        );
+        canvas.stroke_round_rect(
+            x,
+            y,
+            w,
+            h,
+            3.5 * scale,
+            1.85 * scale,
+            Rgba::new(r, g, b, ((215.0 + 32.0 * pulse) * op) as u8),
+        );
+
+        // 5. Sweeping 3D volumetric scan plane moving smoothly through the bounding cage
+        let sweep = (c.elapsed_secs * 0.62).fract();
+        let scan_y = y + sweep * h;
+        let scan_by = by + sweep * h;
+        let scan_fade = (1.0 - (2.0 * sweep - 1.0).powi(6)).clamp(0.15, 1.0) * op;
+        let scan_col = Rgba::new(
+            r.saturating_add(70),
+            g.saturating_add(70),
+            b.saturating_add(70),
+            (210.0 * scan_fade) as u8,
+        );
+        let scan_side = Rgba::new(r, g, b, (135.0 * scan_fade) as u8);
+        canvas.draw_line(x, scan_y, x + w, scan_y, (1.8 * scale).max(1.4), scan_col);
+        canvas.draw_line(x, scan_y, bx, scan_by, (1.3 * scale).max(1.1), scan_side);
+        canvas.draw_line(
+            x + w,
+            scan_y,
+            bx + w,
+            scan_by,
+            (1.3 * scale).max(1.1),
+            scan_side,
+        );
+        canvas.draw_dashed_line(
+            bx,
+            scan_by,
+            bx + w,
+            scan_by,
+            (1.1 * scale).max(1.0),
+            4.5 * scale,
+            4.0 * scale,
+            Rgba::new(r, g, b, (95.0 * scan_fade) as u8),
+        );
+
+        // 6. 8 luminous 3D corner vertex nodes (4 back + 4 bright front vertices)
+        let v_back = (2.5 * scale).max(2.0);
+        let v_front = (3.6 * scale).max(2.8);
+        for &(vx0, vy0) in &back_corners {
+            canvas.fill_round_rect(
+                vx0 - v_back,
+                vy0 - v_back,
+                v_back * 2.0,
+                v_back * 2.0,
+                1.2 * scale,
+                Rgba::new(r, g, b, (175.0 * op) as u8),
+            );
+        }
+        let hi = Rgba::new(
+            r.saturating_add(55),
+            g.saturating_add(55),
+            b.saturating_add(55),
+            (248.0 * op) as u8,
+        );
+        for &(vx0, vy0) in &front_corners {
+            canvas.fill_round_rect(
+                vx0 - v_front,
+                vy0 - v_front,
+                v_front * 2.0,
+                v_front * 2.0,
+                1.5 * scale,
+                hi,
+            );
+            canvas.fill_circle(
+                vx0,
+                vy0,
+                v_front * 0.45,
+                Rgba::new(255, 255, 255, (245.0 * op) as u8),
+            );
+        }
+
+        // 7. Center 3D pivot reticle + mini X/Y/Z axis triad at bottom-left corner
+        let pcx = x + w * 0.5 + dx * 0.35;
+        let pcy = y + h * 0.5 + dy * 0.35;
+        let pr = (6.5 * scale).max(5.0);
+        let piv_col = Rgba::new(255, 255, 255, (185.0 * op) as u8);
+        canvas.draw_line(pcx - pr, pcy, pcx + pr, pcy, 1.2 * scale, piv_col);
+        canvas.draw_line(pcx, pcy - pr, pcx, pcy + pr, 1.2 * scale, piv_col);
+        canvas.stroke_circle(
+            pcx,
+            pcy,
+            pr * 0.65,
+            1.2 * scale,
+            Rgba::new(r, g, b, (210.0 * op) as u8),
+        );
+
+        let ax_len = (16.0 * scale).min(w * 0.24).min(h * 0.24).max(10.0 * scale);
+        let ax0 = x + 10.0 * scale;
+        let ay0 = y + h - 10.0 * scale;
+        let ax_th = (2.0 * scale).max(1.5);
+        // X (Red), Y (Green), Z (Blue-depth) mini triad
+        canvas.draw_line(
+            ax0,
+            ay0,
+            ax0 + ax_len,
+            ay0,
+            ax_th,
+            Rgba::new(248, 113, 113, (235.0 * op) as u8),
+        );
+        canvas.draw_line(
+            ax0,
+            ay0,
+            ax0,
+            ay0 - ax_len,
+            ax_th,
+            Rgba::new(74, 222, 128, (235.0 * op) as u8),
+        );
+        canvas.draw_line(
+            ax0,
+            ay0,
+            ax0 + ax_len * 0.62,
+            ay0 - ax_len * 0.52,
+            ax_th,
+            Rgba::new(96, 165, 250, (235.0 * op) as u8),
+        );
+        canvas.fill_circle(
+            ax0,
+            ay0,
+            2.4 * scale,
+            Rgba::new(255, 255, 255, (240.0 * op) as u8),
+        );
+        return;
+    }
+
+    // 1. Flat 2D UI control / property / text-input highlight frame
     let fill_a = ((24.0 + 14.0 * pulse) * op) as u8;
     canvas.fill_round_rect(x, y, w, h, rad, Rgba::new(r, g, b, fill_a));
     canvas.stroke_round_rect(
@@ -2653,7 +2919,7 @@ fn draw_agent_selection_and_edit_fx(
         Rgba::new(r, g, b, ((205.0 + 35.0 * pulse) * op) as u8),
     );
 
-    // 2. Crisp 4-corner selection brackets in brightened role hue (object/control ownership)
+    // 2. Crisp 4-corner selection brackets in brightened role hue (control ownership)
     let brk = (12.0 * scale).min(w * 0.26).min(h * 0.26).max(5.0 * scale);
     let brk_th = (2.4 * scale).max(1.8);
     let hi = Rgba::new(
@@ -2674,16 +2940,6 @@ fn draw_agent_selection_and_edit_fx(
     }
 
     // 3. Property / slider edit effect: live role-hued scrub track + glowing thumb bead
-    let is_prop_edit = c.tool == SwarmCursorTool::RigAxis
-        || matches!(
-            c.signal.as_ref().map(|s| s.impression),
-            Some(
-                SwarmCursorImpression::Smooth
-                    | SwarmCursorImpression::Bevel
-                    | SwarmCursorImpression::Extrude
-                    | SwarmCursorImpression::Sculpt
-            )
-        );
     if is_prop_edit {
         let track_x = rx + 6.0 * scale;
         let track_w = (rw - 12.0 * scale).max(16.0 * scale);
@@ -2734,7 +2990,7 @@ fn draw_agent_selection_and_edit_fx(
     }
 
     // 4. Text input field ink highlight (Spec §B): role-hued active ink bar + blinking caret
-    if c.tool == SwarmCursorTool::Type || !c.keys.is_empty() {
+    if is_type {
         let sweep = (c.elapsed_secs * 0.85).fract();
         let ink_w = (rw * (0.28 + 0.56 * sweep))
             .min(rw - 10.0 * scale)
@@ -2758,6 +3014,142 @@ fn draw_agent_selection_and_edit_fx(
                 ink_y + caret_h * 0.5,
                 2.2 * scale,
                 Rgba::new(r, g, b, (250.0 * op) as u8),
+            );
+        }
+    }
+}
+
+/// Comic / manga entrance burst ("PON!"), surprise `!` props, and anime speed lines.
+fn draw_comic_entrance_and_motion_fx(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    scale: f32,
+) {
+    let op = node.opacity;
+    if op <= 0.04 || node.is_latched {
+        return;
+    }
+    let r = node.r;
+    let (cr, cg, cb) = c.rgb;
+    let ink = Rgba::new(17, 19, 24, (235.0 * op) as u8);
+
+    // 1. Radiating 8-spoke manga "PON!" pop-in burst when an agent suddenly appears / wakes up
+    if c.wake_pop_age < 0.36 && c.merge_age.is_none() {
+        let p = (c.wake_pop_age / 0.36).clamp(0.0, 1.0);
+        let fade = (1.0 - p).powf(1.3) * op;
+        let inner = r * (1.18 + 0.55 * p);
+        let outer = inner + r * (0.58 * (1.0 - 0.35 * p));
+        let th = (2.6 * scale * (1.0 - 0.4 * p)).max(1.3);
+        for i in 0..8usize {
+            let ang = (i as f32) * (std::f32::consts::TAU / 8.0) + 0.22;
+            let col = if i % 2 == 0 {
+                Rgba::new(255, 250, 220, (240.0 * fade) as u8)
+            } else {
+                Rgba::new(cr, cg, cb, (235.0 * fade) as u8)
+            };
+            canvas.draw_line(
+                node.cx + ang.cos() * inner,
+                node.cy + ang.sin() * inner,
+                node.cx + ang.cos() * outer,
+                node.cy + ang.sin() * outer,
+                th,
+                col,
+            );
+        }
+    }
+
+    // 2. Playful golden manga `!` surprise prop when recognizing a task or popping up
+    let show_surprise_prop = (c.wake_pop_age < 0.78 && c.mood != SwarmGoopMood::Idle)
+        || (c.mood == SwarmGoopMood::Look
+            && (c.activity != dcc_buddy_protocol::skin::SwarmCursorEffect::None
+                || c.verb.is_some()));
+    if show_surprise_prop && c.dock_slot.is_none() {
+        let bob = (c.anim_phase * 2.4).sin() * r * 0.08;
+        let bx = node.cx + r * 1.18;
+        let by = node.cy - r * 1.02 + bob;
+        let bar_h = (r * 0.46).max(7.5 * scale);
+        let bar_w = (r * 0.16).max(2.6 * scale);
+        let gold = Rgba::new(250, 204, 21, (248.0 * op) as u8);
+        // Dark ink outline + vibrant comic yellow exclamation bar & dot
+        canvas.draw_line(
+            bx,
+            by - bar_h,
+            bx,
+            by - bar_h * 0.15,
+            bar_w + 2.4 * scale,
+            ink,
+        );
+        canvas.draw_line(bx, by - bar_h, bx, by - bar_h * 0.15, bar_w, gold);
+        canvas.fill_circle(bx, by + bar_w * 0.85, bar_w * 0.72 + 1.1 * scale, ink);
+        canvas.fill_circle(bx, by + bar_w * 0.85, bar_w * 0.65, gold);
+        // 2 tiny comic shock ticks flanking the `!`
+        for (ox, oy, dx, dy) in [
+            (bar_w * 1.2, -bar_h * 0.95, 5.5 * scale, -4.0 * scale),
+            (bar_w * 1.4, -bar_h * 0.35, 6.0 * scale, -0.8 * scale),
+        ] {
+            canvas.draw_line(
+                bx + ox,
+                by + oy,
+                bx + ox + dx,
+                by + oy + dy,
+                (1.7 * scale).max(1.2),
+                Rgba::new(255, 255, 255, (235.0 * op) as u8),
+            );
+        }
+    }
+
+    // 3. Crisp anime speed lines when dashing across the viewport
+    let vx = c.vx as f32;
+    let vy = c.vy as f32;
+    let spd = vx.hypot(vy);
+    if spd > 135.0 {
+        let ux = -vx / spd;
+        let uy = -vy / spd;
+        let px = -uy;
+        let py = ux;
+        let strength = ((spd - 135.0) / 420.0).clamp(0.15, 1.0) * op;
+        let len = (r * (0.95 + 0.85 * strength)).min(52.0 * scale);
+        for (i, lateral) in [-0.72f32, 0.0, 0.72].iter().enumerate() {
+            let start_dist = r * (1.05 + if i == 1 { 0.18 } else { 0.0 });
+            let sx = node.cx + ux * start_dist + px * (*lateral * r);
+            let sy = node.cy + uy * start_dist + py * (*lateral * r);
+            let col = if i == 1 {
+                Rgba::new(255, 255, 255, (215.0 * strength) as u8)
+            } else {
+                Rgba::new(cr, cg, cb, (190.0 * strength) as u8)
+            };
+            canvas.draw_line(
+                sx,
+                sy,
+                sx + ux * len,
+                sy + uy * len,
+                (1.9 * scale).max(1.3),
+                col,
+            );
+        }
+    }
+
+    // 4. Extra twinkling 4-point manga sparkles during Happy celebration
+    if c.mood == SwarmGoopMood::Happy && c.celebrate_age < 1.8 {
+        let fade = (1.0 - (c.celebrate_age / 1.8)).clamp(0.0, 1.0) * op;
+        for (k, (ang, dist_mul, sz_mul)) in [
+            (-0.65f32, 1.48f32, 0.24f32),
+            (-2.45, 1.42, 0.20),
+            (-1.55, 1.62, 0.18),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let tw = 0.65 + 0.35 * (c.anim_phase * 2.5 + k as f32 * 1.4).sin();
+            let sx = node.cx + ang.cos() * r * (*dist_mul);
+            let sy = node.cy + ang.sin() * r * (*dist_mul) - c.celebrate_age * 6.0 * scale;
+            canvas.draw_four_point_star(
+                sx,
+                sy,
+                (r * (*sz_mul) * tw).max(3.2 * scale),
+                (1.3 * scale).max(1.0),
+                Rgba::new(254, 240, 138, (235.0 * fade) as u8),
             );
         }
     }

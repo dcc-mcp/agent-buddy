@@ -897,15 +897,26 @@ fn query_window_center_screen_px(hwnd: u64) -> Option<(f64, f64)> {
     }
     let raw = windows::Win32::Foundation::HWND(hwnd as usize as *mut _);
     let mut rect = windows::Win32::Foundation::RECT::default();
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(raw, &mut rect) }.ok()?;
+    let got_dwm = unsafe {
+        windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+            raw,
+            windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut windows::Win32::Foundation::RECT).cast(),
+            std::mem::size_of::<windows::Win32::Foundation::RECT>() as u32,
+        )
+    }
+    .is_ok();
+    if !got_dwm {
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(raw, &mut rect) }.ok()?;
+    }
     let w = rect.right - rect.left;
     let h = rect.bottom - rect.top;
     if w <= 0 || h <= 0 {
         return None;
     }
     Some((
-        f64::from(rect.left) + f64::from(w) * 0.5,
-        f64::from(rect.top) + f64::from(h) * 0.22,
+        f64::from(rect.left) + f64::from(w) * ARRIVAL_POINT[0],
+        f64::from(rect.top) + f64::from(h) * ARRIVAL_POINT[1],
     ))
 }
 
@@ -1124,18 +1135,19 @@ impl NativeOverlayRenderer {
                     && snapshot.timestamp_ms.saturating_sub(primary.spawned_at_ms)
                         <= DISPATCH_TRAVEL_WINDOW_MS
                 {
-                    let dst = primary
-                        .target
-                        .as_ref()
-                        .and_then(|t| t.rect)
-                        .filter(|r| r.width > 0.0 && r.height > 0.0)
-                        .map(|r| {
-                            (
-                                r.x + r.width * ARRIVAL_POINT[0],
-                                r.y + r.height * ARRIVAL_POINT[1],
-                            )
-                        })
-                        .or_else(|| query_window_center_screen_px(child_hwnd));
+                    let dst = query_window_center_screen_px(child_hwnd).or_else(|| {
+                        primary
+                            .target
+                            .as_ref()
+                            .and_then(|t| t.rect)
+                            .filter(|r| r.width > 0.0 && r.height > 0.0)
+                            .map(|r| {
+                                (
+                                    r.x + r.width * ARRIVAL_POINT[0],
+                                    r.y + r.height * ARRIVAL_POINT[1],
+                                )
+                            })
+                    });
                     if let Some((dx, dy)) = dst {
                         let spec = primary.role.spec();
                         let sp = if dx > 1.0 || dy > 1.0 {

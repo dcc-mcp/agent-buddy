@@ -105,6 +105,8 @@ pub(crate) struct ActiveSwarmCursor {
     pub blink_timer: f32,
     /// Seconds elapsed since entering `Happy` / `Done` celebration (drives Voxy's original hop + voxel confetti!).
     pub celebrate_age: f32,
+    /// Seconds elapsed since spawning or snapping awake from `Idle` (drives comic elastic "PON!" pop-in & wide eyes).
+    pub wake_pop_age: f32,
     pub was_tethered: bool,
     pub snap_droplet: Option<[f32; 4]>, // [x, y, radius, age_secs]
     /// Dynamic DPI-aware top-header dock slot (`Some` when perched in titlebar/menubar strip).
@@ -597,6 +599,12 @@ impl SwarmSceneState {
                 if mood == SwarmGoopMood::Happy && cursor.mood != SwarmGoopMood::Happy {
                     cursor.celebrate_age = 0.0;
                 }
+                if (cursor.mood == SwarmGoopMood::Idle
+                    && matches!(mood, SwarmGoopMood::Look | SwarmGoopMood::Work))
+                    || (mood == SwarmGoopMood::Look && cursor.mood != SwarmGoopMood::Look)
+                {
+                    cursor.wake_pop_age = 0.0;
+                }
                 cursor.mood = mood;
             }
             if let Some(crown) = event.crown {
@@ -774,6 +782,7 @@ impl SwarmSceneState {
                     look_dy: 0.15,
                     blink_timer: 0.0,
                     celebrate_age: 0.0,
+                    wake_pop_age: 0.0,
                     was_tethered: latch_anchor.is_some(),
                     snap_droplet: None,
                     dock_slot,
@@ -821,6 +830,7 @@ impl SwarmSceneState {
         for (id, cursor) in &mut self.cursors {
             cursor.anim_phase = (cursor.anim_phase + dt_secs * 3.0) % std::f32::consts::TAU;
             cursor.elapsed_secs += dt_secs;
+            cursor.wake_pop_age = (cursor.wake_pop_age + dt_secs).min(10.0);
 
             // Merge-back: glide into the parent body, shrink to a droplet, then dissolve.
             if let Some(age) = cursor.merge_age.as_mut() {
