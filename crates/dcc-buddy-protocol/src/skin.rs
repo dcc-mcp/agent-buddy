@@ -30,8 +30,8 @@ pub const MAX_DETAIL_CHARS: usize = 96;
 pub const MAX_KEYS_COUNT: usize = 8;
 pub const MAX_KEY_CHARS: usize = 16;
 pub const MAX_ROLE_CHARS: usize = 20;
-pub const MAX_MODIFIER_CHARS: usize = 24;
-pub const MAX_BADGE_CHARS: usize = 20;
+pub const MAX_MODIFIER_CHARS: usize = 40;
+pub const MAX_BADGE_CHARS: usize = 40;
 pub const MAX_HUD_TEXT_CHARS: usize = 96;
 pub const MAX_PATH_POINTS: usize = 64;
 pub const MAX_SPRITE_DATA_BYTES: usize = 262_144;
@@ -1981,6 +1981,9 @@ pub enum SwarmCursorTool {
     RigAxis,
     Type,
     Inspect,
+    Gizmo,
+    Marquee,
+    Relay,
 }
 
 /// Transient visual feedback triggered when an event arrives.
@@ -1993,6 +1996,12 @@ pub enum SwarmCursorEffect {
     Trail,
     RubberBand,
     KeyCombo,
+    /// Sustained laser sweep across the target window while capturing a screenshot.
+    Scan,
+    /// Sustained radar rings + orbiting probes while searching (skills, tools, UI).
+    Seek,
+    /// Sustained voxels converging into the agent while loading a skill / connecting.
+    Assemble,
 }
 
 /// One fire-and-forget visual telemetry update for a single parallel agent cursor.

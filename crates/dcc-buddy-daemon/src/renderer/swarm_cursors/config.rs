@@ -109,26 +109,42 @@ pub fn compute_adaptive_scales(
     let ref_h = reference_height.clamp(MIN_REFERENCE_HEIGHT, MAX_REFERENCE_HEIGHT) as f32;
 
     let (res_c, res_f) = if adaptive_resolution && width > 0 && height > 0 {
-        let logical_h = (height as f32 / dpi_scale).max(240.0);
-        let logical_w = (width as f32 / dpi_scale).max(320.0);
-        // Clamp ultrawide / ultra-tall aspect outliers gracefully
+        let logical_h = (height as f32 / dpi_scale).max(200.0);
+        let logical_w = (width as f32 / dpi_scale).max(280.0);
+        // Clamp ultrawide / ultra-tall aspect outliers gracefully and scale down
+        // smoothly for small laptops and quarter-screen split DCC quadrants.
         let eff_h = logical_h.min(logical_w * 0.72);
-        let ratio = (eff_h / ref_h).clamp(0.35, 3.0);
+        let ratio = (eff_h / ref_h).clamp(0.24, 3.0);
         (
-            ratio.powf(0.45).clamp(0.80, 1.65),
-            ratio.powf(0.38).clamp(0.84, 1.55),
+            ratio.powf(0.45).clamp(0.58, 1.65),
+            ratio.powf(0.38).clamp(0.64, 1.55),
         )
     } else {
         (1.0, 1.0)
     };
 
+    let mut ui_scale = (dpi_scale * res_c).clamp(0.58, 4.5);
+    let mut cursor_scale = (dpi_scale * res_c * user_c).clamp(0.50, 5.5);
+    let font_scale = (dpi_scale * res_f * user_f).clamp(0.62, 4.5);
+
+    // Small-window safety ceiling: ensure Voxy's nominal 24pt body never dominates
+    // tiny or split viewports (`radius <= 8.5%` of shortest physical window edge).
+    if adaptive_resolution && width > 0 && height > 0 {
+        let min_dim = width.min(height) as f32;
+        let max_safe_scale = (min_dim * 0.085 / 24.0).max(0.50);
+        if cursor_scale > max_safe_scale && user_c <= 1.05 {
+            cursor_scale = max_safe_scale;
+            ui_scale = ui_scale.min(max_safe_scale);
+        }
+    }
+
     ResolvedOverlayScales {
         dpi_scale,
         resolution_cursor_factor: res_c,
         resolution_font_factor: res_f,
-        ui_scale: (dpi_scale * res_c).clamp(0.78, 4.5),
-        cursor_scale: (dpi_scale * res_c * user_c).clamp(0.55, 5.5),
-        font_scale: (dpi_scale * res_f * user_f).clamp(0.72, 4.5),
+        ui_scale,
+        cursor_scale,
+        font_scale,
     }
 }
 
@@ -938,6 +954,24 @@ mod tests {
         let s_fixed = compute_adaptive_scales(96, 3840, 2160, 1.0, 1.0, false, 1080);
         assert!((s_fixed.resolution_cursor_factor - 1.0).abs() < 1e-4);
         assert!((s_fixed.cursor_scale - 1.0).abs() < 1e-4);
+
+        // Quarter-screen split DCC window on HiDPI display (1158x761 @ 200% DPI -> logical 579x380)
+        // must scale down smoothly rather than staying oversized at 1.60x!
+        let s_quad = compute_adaptive_scales(192, 1158, 761, 1.0, 1.0, true, 1080);
+        assert!(
+            s_quad.cursor_scale < 1.35 && s_quad.cursor_scale > 1.05,
+            "expected nimble quarter-screen cursor scale, got {}",
+            s_quad.cursor_scale
+        );
+        assert!(
+            s_quad.font_scale < 1.50 && s_quad.font_scale > 1.15,
+            "expected readable quarter-screen font scale, got {}",
+            s_quad.font_scale
+        );
+
+        // Compact 13" laptop (1366x768 @ 125% DPI -> logical 1093x614)
+        let s_laptop = compute_adaptive_scales(120, 1366, 768, 1.0, 1.0, true, 1080);
+        assert!(s_laptop.cursor_scale < 1.05 && s_laptop.cursor_scale > 0.85);
     }
 
     #[test]

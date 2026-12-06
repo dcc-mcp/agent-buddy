@@ -14,6 +14,7 @@ pub(crate) mod goop;
 pub(crate) mod sprites;
 #[cfg(windows)]
 pub(crate) mod state;
+pub mod vector_pack;
 #[cfg(windows)]
 mod windows_overlay;
 
@@ -91,6 +92,18 @@ impl SwarmOverlayHandle {
     /// Push one cursor telemetry update without blocking (< 5µs).
     pub fn push_event(&self, event: SwarmCursorEvent) -> Result<(), String> {
         let normalized = event.normalized()?;
+        #[cfg(windows)]
+        self.inner.push_event(normalized);
+        #[cfg(not(windows))]
+        let _ = normalized;
+        Ok(())
+    }
+
+    /// Push a trusted planner-generated event that may use the internal `x = NaN`
+    /// hold-position / follow-parent sentinel (`y == 0.0` holds last work position;
+    /// `y >= 1.0` orbits parent in slot `y`).
+    pub(crate) fn push_planned_event(&self, event: SwarmCursorEvent) -> Result<(), String> {
+        let normalized = normalize_planned_event(event)?;
         #[cfg(windows)]
         self.inner.push_event(normalized);
         #[cfg(not(windows))]
@@ -180,9 +193,77 @@ pub fn resolve_skin_spec_with_source(
     Ok((skin, explicit))
 }
 
+/// Normalize a trusted planner-generated [`SwarmCursorEvent`] while preserving its
+/// internal `x = NaN` hold-position (`y == 0.0`) and parent-orbit (`y >= 1.0`) sentinels.
+pub(crate) fn normalize_planned_event(
+    mut event: SwarmCursorEvent,
+) -> Result<SwarmCursorEvent, String> {
+    let preserve_nan_x = !event.remove && event.x.is_nan() && event.y.is_finite();
+    if preserve_nan_x {
+        event.x = 0.0;
+    }
+    let mut normalized = event.normalized()?;
+    if preserve_nan_x {
+        normalized.x = f64::NAN;
+    }
+    Ok(normalized)
+}
+
 /// Load a skin pack from a built-in preset name, `codex:<pet-id>` shorthand,
 /// inline JSON object, skin slug in default search paths, or file/folder path.
 pub fn load_skin_spec_source(spec: &str) -> Result<SwarmSkinSpec, String> {
     let resolved = resolve_cua_config(&CliConfigOverrides::default())?;
     load_skin_spec_with_paths(spec, &resolved.skin_search_paths, &resolved.codex_pet_paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcc_buddy_protocol::skin::{
+        SwarmCursorEffect, SwarmCursorSpace, SwarmCursorTool, SwarmGoopMood,
+    };
+
+    #[test]
+    fn normalize_planned_event_preserves_nan_hold_position_sentinel_for_progress_updates() {
+        let ev = SwarmCursorEvent {
+            agent_id: "voxy-primary-ue".into(),
+            name: Some("帧章".into()),
+            avatar: None,
+            color: Some("#E11D48".into()),
+            window_handle: Some(0x1234),
+            space: SwarmCursorSpace::WindowNormalized,
+            x: f64::NAN,
+            y: 0.0,
+            highlight_rect: None,
+            zone_rect: None,
+            rubber_band_from: None,
+            handoff_from: None,
+            role: Some("anim".into()),
+            tool: SwarmCursorTool::Pointer,
+            verb: Some("导入 60 帧破碎缓存".into()),
+            detail: Some("导入 60 帧破碎缓存".into()),
+            progress: Some(0.68),
+            progress_target: None,
+            progress_duration_ms: None,
+            path: Vec::new(),
+            path_duration_ms: None,
+            effect: SwarmCursorEffect::None,
+            mood: Some(SwarmGoopMood::Work),
+            crown: None,
+            latch_anchor: None,
+            look_at: None,
+            radius: Some(24.0),
+            parent_id: None,
+            signal: None,
+            keys: Vec::new(),
+            ttl_ms: None,
+            remove: false,
+        };
+        let norm = normalize_planned_event(ev)
+            .expect("planner hold-position sentinel must not be dropped");
+        assert!(norm.x.is_nan());
+        assert_eq!(norm.y, 0.0);
+        assert_eq!(norm.progress, Some(0.68));
+        assert_eq!(norm.verb.as_deref(), Some("导入 60 帧破碎缓存"));
+    }
 }

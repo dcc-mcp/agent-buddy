@@ -18,22 +18,29 @@ use dcc_buddy_protocol::skin::{
     SwarmBodyShape, SwarmCursorEvent, SwarmCursorLod, SwarmDockMode, SwarmOverlaySettings,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
     DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_LEFT, DT_NOPREFIX,
     DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FF_SWISS, FW_MEDIUM, FW_SEMIBOLD,
-    HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    GetMonitorInfoW, HBITMAP, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, OUT_DEFAULT_PRECIS,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, KillTimer, MSG, PostMessageW,
-    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, KillTimer, MSG, PostMessageW, RegisterClassW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
     ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
     WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -46,7 +53,7 @@ use super::canvas::{
     Canvas, CursorLodStyle, Rgba, compute_desired_pill_rect, draw_swarm_cursor_chrome,
     format_cursor_title,
 };
-use super::goop::draw_goop_scene;
+use super::goop::{GoopSceneContext, draw_goop_scene_with_context};
 use super::state::{SwarmSceneState, resolve_pill_repulsion};
 
 const OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
@@ -316,7 +323,7 @@ struct TextRasterizer {
 
 impl TextRasterizer {
     fn new(font_scale: f32) -> Result<Self, String> {
-        let clamped = font_scale.clamp(0.70, 4.5);
+        let clamped = font_scale.clamp(0.58, 4.5);
         let scale_q = (clamped * 20.0).round() as u32;
         let scratch_w = (1024.0 * clamped.max(1.0)).round() as i32;
         let scratch_h = (96.0 * clamped.max(1.0)).round() as i32;
@@ -515,20 +522,333 @@ fn to_wide(text: &str) -> Vec<u16> {
         .collect()
 }
 
-fn query_target_rect(target: HWND) -> Option<[i32; 4]> {
-    if target.0.is_null() || unsafe { !IsWindow(Some(target)).as_bool() } {
+fn is_window_topmost(hwnd: HWND) -> bool {
+    let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    (ex & WS_EX_TOPMOST.0) != 0
+}
+
+fn is_window_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked: u32 = 0;
+    let res = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast::<core::ffi::c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    res.is_ok() && cloaked != 0
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid
+}
+
+/// Returns `true` when `target_hwnd` is a maximized window currently unoccluded at the
+/// top of the normal Z-band (either foreground/same-PID or with no visible normal-band
+/// window of another process above it).
+///
+/// Fullscreen / maximized DX12 flip-model windows such as Unreal Engine 5 (`UnrealWindow`)
+/// can engage Windows 11 DWM Independent Flip / MPO and silently occlude non-topmost
+/// `WS_EX_LAYERED` overlays even when `GW_HWNDPREV == overlay_hwnd`. Promoting the overlay
+/// to `HWND_TOPMOST` strictly while `target_hwnd` is maximized and unoccluded keeps the
+/// companion crisp and visible over UE 5.7, while immediately demoting it back to
+/// `HWND_NOTOPMOST` the instant another window rises above `target_hwnd` or it un-maximizes.
+fn is_maximized_target_unoccluded(
+    overlay_hwnd: HWND,
+    target_hwnd: HWND,
+    is_maximized: bool,
+) -> bool {
+    if !is_maximized || target_hwnd.0.is_null() {
+        return false;
+    }
+    let target_pid = window_pid(target_hwnd);
+    let overlay_pid = window_pid(overlay_hwnd);
+    let mut cur = target_hwnd;
+    for _ in 0..512 {
+        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+            break;
+        };
+        if prev.0.is_null() {
+            break;
+        }
+        cur = prev;
+        if prev == overlay_hwnd || is_window_topmost(prev) {
+            continue;
+        }
+        if unsafe { !IsWindowVisible(prev).as_bool() || IsIconic(prev).as_bool() }
+            || is_window_cloaked(prev)
+        {
+            continue;
+        }
+        let prev_pid = window_pid(prev);
+        if prev_pid == target_pid || (overlay_pid != 0 && prev_pid == overlay_pid) {
+            continue;
+        }
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(prev, &mut r) }.is_ok()
+            && (r.right - r.left) > 16
+            && (r.bottom - r.top) > 16
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Keep `overlay_hwnd` in the exact same Z-band as `target_hwnd` and positioned
+/// immediately ABOVE `target_hwnd` (strictly BELOW any window covering `target_hwnd`!).
+///
+/// For maximized unoccluded targets (e.g., DX12 Unreal Engine 5.7), temporarily promotes
+/// `overlay_hwnd` into the topmost band so DWM MPO/DirectFlip cannot hide it, and drops
+/// it back to `HWND_NOTOPMOST` immediately once occluded or restored.
+fn sync_overlay_z_order(
+    overlay_hwnd: HWND,
+    target_hwnd: HWND,
+    is_maximized: bool,
+    ensure_shown: bool,
+) {
+    if target_hwnd.0.is_null() {
+        let need_topmost = !is_window_topmost(overlay_hwnd);
+        let need_show = ensure_shown && unsafe { !IsWindowVisible(overlay_hwnd).as_bool() };
+        // Keep Desktop Stage above any temporarily promoted maximized-window overlay
+        let has_prev = unsafe { GetWindow(overlay_hwnd, GW_HWNDPREV) }
+            .map(|h| !h.0.is_null())
+            .unwrap_or(false);
+        if need_topmost || need_show || (ensure_shown && has_prev) {
+            let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if need_show {
+                flags |= SWP_SHOWWINDOW;
+            }
+            unsafe {
+                let _ = SetWindowPos(overlay_hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            }
+        }
+        return;
+    }
+
+    let promoted_maximized =
+        is_maximized_target_unoccluded(overlay_hwnd, target_hwnd, is_maximized);
+    let want_topmost = is_window_topmost(target_hwnd) || promoted_maximized;
+    let overlay_topmost = is_window_topmost(overlay_hwnd);
+
+    if promoted_maximized {
+        let need_show = ensure_shown && unsafe { !IsWindowVisible(overlay_hwnd).as_bool() };
+        if !overlay_topmost || need_show {
+            let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if need_show {
+                flags |= SWP_SHOWWINDOW;
+            }
+            unsafe {
+                let _ = SetWindowPos(overlay_hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            }
+        }
+        return;
+    }
+
+    if overlay_topmost == want_topmost
+        && let Ok(immediate_above) = unsafe { GetWindow(target_hwnd, GW_HWNDPREV) }
+        && immediate_above == overlay_hwnd
+    {
+        if ensure_shown && unsafe { !IsWindowVisible(overlay_hwnd).as_bool() } {
+            unsafe {
+                let _ = SetWindowPos(
+                    overlay_hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            }
+        }
+        return;
+    }
+
+    if overlay_topmost != want_topmost {
+        let band = if want_topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        unsafe {
+            let _ = SetWindowPos(
+                overlay_hwnd,
+                Some(band),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+
+    let mut cur = target_hwnd;
+    let mut insert_after: Option<HWND> = None;
+    for _ in 0..512 {
+        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+            break;
+        };
+        if prev.0.is_null() {
+            break;
+        }
+        cur = prev;
+        if prev == overlay_hwnd {
+            continue;
+        }
+        if is_window_topmost(prev) == want_topmost {
+            insert_after = Some(prev);
+            break;
+        }
+    }
+
+    let z_anchor = insert_after.unwrap_or(if want_topmost { HWND_TOPMOST } else { HWND_TOP });
+    let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if ensure_shown {
+        flags |= SWP_SHOWWINDOW;
+    }
+    unsafe {
+        let _ = SetWindowPos(overlay_hwnd, Some(z_anchor), 0, 0, 0, 0, flags);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TargetWindowGeometry {
+    bounds: [i32; 4],
+    is_maximized: bool,
+}
+
+fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
+    if target.0.is_null() {
+        // Multi-monitor Desktop Stage: if the entire virtual desktop fits cleanly within
+        // `MAX_SURFACE_DIM`, span all monitors so Lead dispatch crosses monitors seamlessly;
+        // otherwise follow the active foreground window's monitor (fallback: primary).
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        let fg = unsafe { GetForegroundWindow() };
+        let hmon = if !fg.0.is_null() {
+            unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY) }
+        } else {
+            unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+        };
+        if !hmon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
+                let work = mi.rcWork;
+                let mon_w = (work.right - work.left).max(1);
+                let mon_h = (work.bottom - work.top).max(1);
+                // Multi-monitor setup detected and fits within surface cap -> use virtual bounds!
+                if (vw > mon_w + 32 || vh > mon_h + 32)
+                    && vw > 0
+                    && vh > 0
+                    && vw <= MAX_SURFACE_DIM
+                    && vh <= MAX_SURFACE_DIM
+                {
+                    return Some(TargetWindowGeometry {
+                        bounds: [vx, vy, vw, vh],
+                        is_maximized: false,
+                    });
+                }
+                let w = mon_w.clamp(0, MAX_SURFACE_DIM);
+                let h = mon_h.clamp(0, MAX_SURFACE_DIM);
+                return Some(TargetWindowGeometry {
+                    bounds: [work.left, work.top, w, h],
+                    is_maximized: false,
+                });
+            }
+        }
         return None;
     }
-    if unsafe { !IsWindowVisible(target).as_bool() || IsIconic(target).as_bool() } {
-        return Some([0, 0, 0, 0]);
+    if unsafe { !IsWindow(Some(target)).as_bool() } {
+        return None;
     }
+    if unsafe { !IsWindowVisible(target).as_bool() || IsIconic(target).as_bool() }
+        || is_window_cloaked(target)
+    {
+        return Some(TargetWindowGeometry {
+            bounds: [0, 0, 0, 0],
+            is_maximized: false,
+        });
+    }
+
     let mut rect = RECT::default();
-    if unsafe { GetWindowRect(target, &mut rect) }.is_err() {
+    let dwm_ok = unsafe {
+        DwmGetWindowAttribute(
+            target,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut rect).cast::<core::ffi::c_void>(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok();
+    if !dwm_ok && unsafe { GetWindowRect(target, &mut rect) }.is_err() {
         return None;
     }
+
+    let zoomed = unsafe { IsZoomed(target).as_bool() };
+    let mut is_maximized = zoomed;
+
+    // Intersect maximized / fullscreen windows with their monitor's visible work area (`rcWork`)
+    // so Windows' `-8px` maximized border overhang never clips the 4-edge frame off-screen
+    // or bleeds onto adjacent monitors / taskbars!
+    let hmon = unsafe { MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST) };
+    if !hmon.is_invalid() {
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
+            let work = mi.rcWork;
+            let work_w = (work.right - work.left).max(1);
+            let work_h = (work.bottom - work.top).max(1);
+            let raw_w = rect.right - rect.left;
+            let raw_h = rect.bottom - rect.top;
+            if !is_maximized && raw_w >= work_w * 92 / 100 && raw_h >= work_h * 90 / 100 {
+                is_maximized = true;
+            }
+            if zoomed {
+                rect.left = rect.left.max(work.left);
+                rect.top = rect.top.max(work.top);
+                rect.right = rect.right.min(work.right);
+                rect.bottom = rect.bottom.min(work.bottom);
+            }
+        }
+    }
+
     let w = (rect.right - rect.left).clamp(0, MAX_SURFACE_DIM);
     let h = (rect.bottom - rect.top).clamp(0, MAX_SURFACE_DIM);
-    Some([rect.left, rect.top, w, h])
+    Some(TargetWindowGeometry {
+        bounds: [rect.left, rect.top, w, h],
+        is_maximized,
+    })
+}
+
+fn query_local_mouse(bounds: [i32; 4]) -> Option<[f32; 2]> {
+    if bounds[2] <= 0 || bounds[3] <= 0 {
+        return None;
+    }
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return None;
+    }
+    let lx = pt.x - bounds[0];
+    let ly = pt.y - bounds[1];
+    if lx >= -24 && lx <= bounds[2] + 24 && ly >= -24 && ly <= bounds[3] + 24 {
+        Some([lx as f32, ly as f32])
+    } else {
+        None
+    }
 }
 
 struct DockRowText {
@@ -547,11 +867,13 @@ fn run_overlay_thread(
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    let is_desktop_stage = config.target_window_handle == 0;
     let target_hwnd = HWND(config.target_window_handle as usize as *mut _);
-    let Some(mut bounds) = query_target_rect(target_hwnd) else {
+    let Some(init_geom) = query_target_geometry(target_hwnd) else {
         let _ = ready_tx.send(Err("target window handle is not a valid window".into()));
         return;
     };
+    let mut bounds = init_geom.bounds;
 
     let class_w = to_wide(OVERLAY_CLASS);
     let title_w = to_wide(super::OVERLAY_WINDOW_TITLE);
@@ -566,7 +888,10 @@ fn run_overlay_thread(
         let _ = RegisterClassW(&wc);
     }
 
-    let mut ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+    let mut ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+    if is_desktop_stage || is_window_topmost(target_hwnd) {
+        ex_style |= WS_EX_TOPMOST;
+    }
     if !config.capture_visible {
         ex_style |= WS_EX_TOOLWINDOW;
     }
@@ -602,8 +927,6 @@ fn run_overlay_thread(
     };
     unsafe {
         let _ = SetWindowDisplayAffinity(hwnd, affinity);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetTimer(Some(hwnd), FRAME_TIMER_ID, FRAME_INTERVAL_MS, None);
     }
 
     let mut surface = match DibSurface::new(init_w, init_h) {
@@ -617,7 +940,9 @@ fn run_overlay_thread(
         }
     };
     surface.pixels_mut().fill(0);
-    if config.capture_visible {
+    // Commit a fully transparent premultiplied DIB BEFORE showing the layered
+    // window so Windows DWM never flashes an unpainted black rectangle on creation.
+    {
         let dst_pt = POINT {
             x: bounds[0],
             y: bounds[1],
@@ -645,12 +970,16 @@ fn run_overlay_thread(
                 Some(&blend),
                 ULW_ALPHA,
             );
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            sync_overlay_z_order(hwnd, target_hwnd, init_geom.is_maximized, false);
+            let _ = SetTimer(Some(hwnd), FRAME_TIMER_ID, FRAME_INTERVAL_MS, None);
         }
     }
 
     let mut scene = SwarmSceneState::default();
     scene.apply_settings(config.initial_settings);
-    let init_dpi = unsafe { GetDpiForWindow(target_hwnd) }.max(96);
+    let init_dpi =
+        unsafe { GetDpiForWindow(if is_desktop_stage { hwnd } else { target_hwnd }) }.max(96);
     let init_scales = super::compute_adaptive_scales(
         init_dpi,
         surface.width,
@@ -672,6 +1001,8 @@ fn run_overlay_thread(
     };
     let (init_pr, init_pg, init_pb) = scene.skin.primary_rgb();
     crate::renderer::platform::set_active_frame_accent_rgb(init_pr, init_pg, init_pb);
+    let mut border_rgb = [f32::from(init_pr), f32::from(init_pg), f32::from(init_pb)];
+    let mut border_seeded = false;
     let session_start = Instant::now();
     let mut last_tick = Instant::now();
     let mut last_export = Instant::now() - Duration::from_secs(1);
@@ -697,10 +1028,11 @@ fn run_overlay_thread(
             continue;
         }
 
-        let Some(next_bounds) = query_target_rect(target_hwnd) else {
+        let Some(next_geom) = query_target_geometry(target_hwnd) else {
             break;
         };
-        bounds = next_bounds;
+        bounds = next_geom.bounds;
+        let is_maximized = next_geom.is_maximized;
 
         let pending = queue
             .ops
@@ -718,49 +1050,21 @@ fn run_overlay_thread(
                 }
                 PendingOp::Event(event) => scene.apply_event(*event, bounds, now),
                 PendingOp::Yield(ack_tx) => {
+                    // Hide only the window visibility flag while preserving `scene` springs,
+                    // velocities, moods, and `surface` pixels in memory so `Restore` never
+                    // triggers a spawn pop-in or redraw flash!
                     yielded = true;
-                    scene.clear();
-                    surface.pixels_mut().fill(0);
-                    need_full_clear = true;
-                    prev_dirty.clear();
-                    let dst_pt = POINT {
-                        x: bounds[0],
-                        y: bounds[1],
-                    };
-                    let size = SIZE {
-                        cx: surface.width,
-                        cy: surface.height,
-                    };
-                    let src_pt = POINT { x: 0, y: 0 };
-                    let blend = BLENDFUNCTION {
-                        BlendOp: AC_SRC_OVER as u8,
-                        BlendFlags: 0,
-                        SourceConstantAlpha: 255,
-                        AlphaFormat: AC_SRC_ALPHA as u8,
-                    };
-                    unsafe {
-                        let _ = UpdateLayeredWindow(
-                            hwnd,
-                            None,
-                            Some(&dst_pt),
-                            Some(&size),
-                            Some(surface.dc),
-                            Some(&src_pt),
-                            COLORREF(0),
-                            Some(&blend),
-                            ULW_ALPHA,
-                        );
-                        if visible {
+                    if visible {
+                        unsafe {
                             let _ = ShowWindow(hwnd, SW_HIDE);
                         }
+                        visible = false;
                     }
-                    visible = false;
                     let hidden = unsafe { !IsWindowVisible(hwnd).as_bool() };
                     let _ = ack_tx.send(hidden);
                 }
                 PendingOp::Restore => {
                     yielded = false;
-                    need_full_clear = true;
                 }
             }
         }
@@ -780,17 +1084,54 @@ fn run_overlay_thread(
             }
             visible = true;
         }
+        sync_overlay_z_order(hwnd, target_hwnd, is_maximized, false);
 
         let dt = now.saturating_duration_since(last_tick).as_secs_f32();
         last_tick = now;
-        scene.step(dt, now);
+        let cur_dpi =
+            unsafe { GetDpiForWindow(if is_desktop_stage { hwnd } else { target_hwnd }) }.max(96);
+        let local_mouse = query_local_mouse(bounds);
+        scene.step_interactive(dt, now, Some(bounds), cur_dpi, is_maximized, local_mouse);
 
-        let cur_dpi = unsafe { GetDpiForWindow(target_hwnd) }.max(96);
         let active_count = scene.cursors.len();
-        if active_count == 0 && !was_non_empty {
+        if active_count == 0 {
+            if was_non_empty {
+                surface.pixels_mut().fill(0);
+                need_full_clear = true;
+                prev_dirty.clear();
+                was_non_empty = false;
+                let dst_pt = POINT {
+                    x: bounds[0],
+                    y: bounds[1],
+                };
+                let size = SIZE {
+                    cx: surface.width,
+                    cy: surface.height,
+                };
+                let src_pt = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                unsafe {
+                    let _ = UpdateLayeredWindow(
+                        hwnd,
+                        None,
+                        Some(&dst_pt),
+                        Some(&size),
+                        Some(surface.dc),
+                        Some(&src_pt),
+                        COLORREF(0),
+                        Some(&blend),
+                        ULW_ALPHA,
+                    );
+                }
+            }
             continue;
         }
-        was_non_empty = active_count > 0;
+        was_non_empty = true;
 
         if surface.width != bounds[2] || surface.height != bounds[3] {
             if let Ok(resized) = DibSurface::new(bounds[2], bounds[3]) {
@@ -813,18 +1154,23 @@ fn run_overlay_thread(
             scene.adaptive_resolution,
             scene.reference_height,
         );
-        let target_font_q = (scales.font_scale.clamp(0.70, 4.5) * 20.0).round() as u32;
+        let target_font_q = (scales.font_scale.clamp(0.58, 4.5) * 20.0).round() as u32;
         if target_font_q != text.scale_q
             && let Ok(rebuilt) = TextRasterizer::new(scales.font_scale)
         {
             text = rebuilt;
         }
 
-        let scale = scales.ui_scale;
-        let cursor_scale = scales.cursor_scale;
-        let font_scale = scales.font_scale;
+        let max_damp = if is_maximized { 0.85 } else { 1.0 };
+        let scale = scales.ui_scale * if is_maximized { 0.88 } else { 1.0 };
+        let cursor_scale = scales.cursor_scale * max_damp;
+        let font_scale = scales.font_scale * if is_maximized { 0.90 } else { 1.0 };
         let eff_lod = scene.effective_lod();
-        let show_frame = active_count > 0 && scene.dock_mode != SwarmDockMode::Off;
+        let has_non_idle = scene
+            .cursors
+            .values()
+            .any(|c| c.mood != dcc_buddy_protocol::skin::SwarmGoopMood::Idle);
+        let show_frame = !is_desktop_stage && has_non_idle && scene.dock_mode != SwarmDockMode::Off;
         let show_hud =
             active_count > 0 && matches!(scene.dock_mode, SwarmDockMode::Hud | SwarmDockMode::Feed);
         let show_dock = active_count > 0 && scene.dock_mode == SwarmDockMode::Feed && width >= 1100;
@@ -944,26 +1290,71 @@ fn run_overlay_thread(
             canvas.clear_rects(&prev_dirty);
         }
 
-        // 0. Skin-colored breathing 4-edge target window border (replaces top-right HUD pill by default!)
+        // 0. Agent-colored breathing 4-edge target window border (slim micro-glow when maximized!).
+        // Follows the currently acting agent's role hue (e.g. orange LookDev, purple Maya Agent,
+        // red Animator, cyan Blender Agent) with smooth color transitions.
         if show_frame {
             let elapsed = session_start.elapsed();
-            let outer_alpha = crate::renderer::breathing_frame_alpha(elapsed);
+            let raw_alpha = crate::renderer::breathing_frame_alpha(elapsed);
+            let outer_alpha = if is_maximized {
+                (u16::from(raw_alpha) * 55 / 100) as u8
+            } else {
+                raw_alpha
+            };
             let phase =
                 elapsed.as_secs_f32() / crate::renderer::TARGET_FRAME_PULSE_PERIOD.as_secs_f32();
             let wave = (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5;
-            let thickness = ((36.0 * scale).round() as i32).clamp(16, 64);
-            let mut primary = scene.skin.primary_rgb();
-            let secondary = scene.skin.secondary_rgb();
-            // If a single lead cursor is operating with a distinct custom/role color, harmonize gently
-            if active_count == 1
-                && let Some(only) = scene.cursors.values().next()
-            {
-                primary = (
-                    ((u16::from(primary.0) * 3 + u16::from(only.rgb.0)) / 4) as u8,
-                    ((u16::from(primary.1) * 3 + u16::from(only.rgb.1)) / 4) as u8,
-                    ((u16::from(primary.2) * 3 + u16::from(only.rgb.2)) / 4) as u8,
-                );
+            let min_dim = width.min(height) as f32;
+            let thickness = if is_maximized {
+                ((9.0 * scales.dpi_scale).round() as i32).clamp(8, 16)
+            } else {
+                let raw_t = (24.0 * scale).min(min_dim * 0.022);
+                (raw_t.round() as i32).clamp(8, 36)
+            };
+            let acting_rgb = scene
+                .cursors
+                .values()
+                .filter(|c| {
+                    c.mood != dcc_buddy_protocol::skin::SwarmGoopMood::Idle && c.merge_age.is_none()
+                })
+                .max_by_key(|c| {
+                    let has_interaction = c.tool
+                        != dcc_buddy_protocol::skin::SwarmCursorTool::Pointer
+                        || c.highlight_rect.is_some();
+                    let is_active_child = c.parent_id.is_some();
+                    (
+                        u8::from(has_interaction),
+                        u8::from(is_active_child),
+                        c.last_event_at,
+                    )
+                })
+                .map(|c| c.rgb)
+                .unwrap_or_else(|| scene.skin.primary_rgb());
+            let target_rgb = [
+                f32::from(acting_rgb.0),
+                f32::from(acting_rgb.1),
+                f32::from(acting_rgb.2),
+            ];
+            if !border_seeded {
+                border_rgb = target_rgb;
+                border_seeded = true;
+            } else {
+                let lerp = (dt * 7.5).clamp(0.05, 1.0);
+                for ch in 0..3 {
+                    border_rgb[ch] += (target_rgb[ch] - border_rgb[ch]) * lerp;
+                }
             }
+            let primary = (
+                border_rgb[0].round().clamp(0.0, 255.0) as u8,
+                border_rgb[1].round().clamp(0.0, 255.0) as u8,
+                border_rgb[2].round().clamp(0.0, 255.0) as u8,
+            );
+            // Deep harmonized secondary shade derived from the acting agent's own hue
+            let secondary = (
+                (border_rgb[0] * 0.58).round().clamp(0.0, 255.0) as u8,
+                (border_rgb[1] * 0.54).round().clamp(0.0, 255.0) as u8,
+                (border_rgb[2] * 0.68).round().clamp(0.0, 255.0) as u8,
+            );
             canvas.draw_breathing_target_frame(thickness, outer_alpha, primary, secondary, wave);
         }
 
@@ -1128,13 +1519,17 @@ fn run_overlay_thread(
         if scene.cursor_style.uses_sdf_companion()
             && scene.skin.body_shape != SwarmBodyShape::ClassicPointer
         {
-            layouts = draw_goop_scene(
+            layouts = draw_goop_scene_with_context(
                 &mut canvas,
                 &cursors_vec,
                 &scene.skin,
                 &scene.sprite_cache,
                 cursor_scale,
                 font_scale,
+                GoopSceneContext {
+                    is_desktop_stage,
+                    is_maximized,
+                },
                 &mut |label| text.measure_width(FONT_COMPACT, label),
             );
         } else {
@@ -1213,16 +1608,17 @@ fn run_overlay_thread(
             } else {
                 FONT_TITLE
             };
+            let title_rgb = layout.title_color.unwrap_or(pill_text_rgb);
             text.draw_into(
                 &mut canvas,
                 title_slot,
                 &layout.title_text,
                 layout.title_rect,
                 Rgba::new(
-                    pill_text_rgb.0,
-                    pill_text_rgb.1,
-                    pill_text_rgb.2,
-                    (250.0 * layout.opacity) as u8,
+                    title_rgb.0,
+                    title_rgb.1,
+                    title_rgb.2,
+                    (252.0 * layout.opacity) as u8,
                 ),
             );
             if let (Some(detail_text), Some(detail_rect)) =
@@ -1269,16 +1665,8 @@ fn run_overlay_thread(
                 Some(&blend),
                 ULW_ALPHA,
             );
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
         }
+        sync_overlay_z_order(hwnd, target_hwnd, is_maximized, true);
         if let Some(ref export_path) = config.export_frame_path
             && last_export.elapsed() >= Duration::from_millis(30)
         {
