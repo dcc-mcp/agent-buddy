@@ -2962,43 +2962,54 @@ fn draw_agent_selection_and_edit_fx(
             Rgba::new(r, g, b, (238.0 * op) as u8),
         );
 
-        // Dark `#111318` owner tag chip sitting outside top-left (`y - tag_h - 4px`)
+        // Spec §B `.afield .tag`: solid role-hue rounded pill perched OUTSIDE top-left
+        // (`left: 8px; top: -18px; border-radius: 9px; background: var(--hue); color: #fff`).
         let tag_label = match c.verb.as_deref() {
             Some(v) if !v.is_empty() && v.chars().count() <= 20 => format!("{} · {v}", c.name),
             _ => c.name.clone(),
         };
         let tag_tw = measure_text(&tag_label);
-        let tag_pad_x = (8.0 * fscale).round() as i32;
+        let tag_pad_x = (9.0 * fscale).round() as i32;
         let dot_w = (12.0 * fscale).round() as i32;
         let tag_h = (20.0 * fscale).round() as i32;
         let tag_w = (tag_tw + tag_pad_x * 2 + dot_w)
             .min(((canvas.width as f32) * 0.60) as i32)
-            .max((62.0 * fscale) as i32);
-        let tag_x = (rx.round() as i32).clamp(6, (canvas.width - tag_w - 6).max(6));
-        let tag_y = (ry.round() as i32 - tag_h - (3.0 * scale).round() as i32)
+            .max((64.0 * fscale) as i32);
+        let tag_x = (rx.round() as i32 + (8.0 * scale).round() as i32)
+            .clamp(6, (canvas.width - tag_w - 6).max(6));
+        let tag_y = (ry.round() as i32 - tag_h - (4.0 * scale).round() as i32)
             .clamp(4, (canvas.height - tag_h - 4).max(4));
+        let tag_rad = (tag_h as f32) * 0.5;
+        let ink = Rgba::new(19, 36, 59, (240.0 * op) as u8);
+        let verified_type = c.mood == SwarmGoopMood::Happy;
+        let (tr, tg, tb) = if verified_type {
+            (16, 185, 129)
+        } else {
+            (r, g, b)
+        };
         canvas.fill_round_rect(
             tag_x as f32,
             tag_y as f32,
             tag_w as f32,
             tag_h as f32,
-            4.5 * fscale,
-            Rgba::new(17, 19, 24, (244.0 * op) as u8),
+            tag_rad,
+            Rgba::new(tr, tg, tb, (248.0 * op) as u8),
         );
-        // 2px bottom role-hue signature underline (`border-bottom: 2px solid role_hue`)
-        canvas.fill_round_rect(
-            tag_x as f32 + 2.0 * fscale,
-            (tag_y + tag_h) as f32 - (2.2 * fscale),
-            (tag_w as f32 - 4.0 * fscale).max(4.0),
-            2.2 * fscale,
-            1.0 * fscale,
-            Rgba::new(r, g, b, (248.0 * op) as u8),
+        canvas.stroke_round_rect(
+            tag_x as f32,
+            tag_y as f32,
+            tag_w as f32,
+            tag_h as f32,
+            tag_rad,
+            (1.25 * scale).max(1.1),
+            ink,
         );
+        // Tiny white mini-voxy eye dot inside left of pill
         canvas.fill_circle(
-            tag_x as f32 + (9.0 * fscale),
-            tag_y as f32 + (tag_h as f32) * 0.48,
+            tag_x as f32 + (9.5 * fscale),
+            tag_y as f32 + (tag_h as f32) * 0.5,
             3.0 * fscale,
-            Rgba::new(r, g, b, (250.0 * op) as u8),
+            Rgba::new(255, 255, 255, (250.0 * op) as u8),
         );
         layouts.push(CursorTextLayout {
             title_text: tag_label,
@@ -3006,9 +3017,9 @@ fn draw_agent_selection_and_edit_fx(
                 tag_x + tag_pad_x + dot_w - (4.0 * fscale) as i32,
                 tag_y + (1.5 * fscale) as i32,
                 tag_x + tag_w - tag_pad_x + 4,
-                tag_y + tag_h - (2.5 * fscale) as i32,
+                tag_y + tag_h - (2.0 * fscale) as i32,
             ],
-            title_color: Some((240, 242, 247)),
+            title_color: Some((255, 255, 255)),
             detail_text: None,
             detail_rect: None,
             opacity: op,
@@ -3866,9 +3877,9 @@ fn draw_voxy_paws(
     }
 }
 
-/// Floating 3D keycap badges & role-colored typed text ink (Spec §B).
-/// Cream `#FFFEF8` keycaps for regular typing, warm coral `#FFCAAD` for hotkey chords,
-/// `#13243B` crisp ink outline + hard 2px bottom shadow + dark `#13243B` bold text!
+/// Floating 3D keycap badges & role-colored typed text ink (Spec §10 B `inkLab`).
+/// Single keystrokes pop as crisp pure-white `#FFFFFF` keycaps with `#111318` 3D lip & dark ink;
+/// Hotkey chords (`Ctrl + S`) fuse into ONE unified role-hue (`c.rgb`) block with bold white text!
 fn draw_floating_keycaps(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
@@ -3880,66 +3891,68 @@ fn draw_floating_keycaps(
     let op = c.opacity;
     let is_hotkey_chord = c.keys.len() >= 2;
     let key_h = (22.0 * fscale).round() as i32;
-    let pad_x = (8.0 * fscale).round() as i32;
-    let gap = (5.0 * fscale).round() as i32;
-    let depth = (2.6 * fscale).round().max(2.0);
-    let ink = Rgba::new(19, 36, 59, (246.0 * op) as u8);
+    let pad_x = (9.0 * fscale).round() as i32;
+    let depth = (2.4 * fscale).round().max(2.0);
+    let ink = Rgba::new(17, 19, 24, (248.0 * op) as u8);
 
-    let widths: Vec<i32> = c
-        .keys
-        .iter()
-        .map(|k| (measure_text(k) + pad_x * 2).max((24.0 * fscale).round() as i32))
-        .collect();
-    let total_w: i32 = widths.iter().sum::<i32>() + gap * (widths.len().saturating_sub(1) as i32);
-
-    // Spec §B: released keycaps pop cleanly UP & OUTWARD from Voxy's top-right shoulder
-    let bob = ((c.anim_phase * 3.4).sin() * 2.8 * fscale).round() as i32;
-    let anchor_x = if node.cx + node.r * 1.3 + total_w as f32 * 0.5 < canvas.width as f32 - 12.0 {
-        node.cx as i32 + (node.r * 1.15) as i32
+    // Spec §10 B: hotkey chords combine into ONE unified `Ctrl + S` role-hue block;
+    // single keystrokes pop individually as crisp white `#FFFFFF` keycaps.
+    let label_text = if is_hotkey_chord {
+        c.keys.join(" + ")
     } else {
-        node.cx as i32 - total_w / 2
+        c.keys.first().cloned().unwrap_or_default()
     };
-    let mut cur_x = anchor_x.clamp(8, (canvas.width - total_w - 8).max(8));
+    if label_text.is_empty() {
+        return;
+    }
+    let kw = (measure_text(&label_text) + pad_x * 2).max((26.0 * fscale).round() as i32);
+
+    // Spec §B: released keycap pops cleanly UP & OUTWARD from Voxy's shoulder
+    let bob = ((c.anim_phase * 3.4).sin() * 2.8 * fscale).round() as i32;
+    let anchor_x = if node.cx + node.r * 1.2 + kw as f32 * 0.5 < canvas.width as f32 - 12.0 {
+        node.cx as i32 + (node.r * 1.05) as i32
+    } else {
+        node.cx as i32 - kw / 2
+    };
+    let cur_x = anchor_x.clamp(8, (canvas.width - kw - 8).max(8));
     let base_y = (node.cy as i32 - (node.r * 1.35) as i32 - key_h - (6.0 * fscale) as i32 + bob)
         .clamp(8, (canvas.height - key_h - 10).max(8));
 
-    for (idx, (key, kw)) in c.keys.iter().zip(widths.iter().copied()).enumerate() {
-        let kx = cur_x as f32;
-        let ky = base_y as f32 + ((idx as f32 * 0.9 + c.anim_phase * 3.2).sin() * 1.8 * fscale);
-        let kw_f = kw as f32;
-        let kh_f = key_h as f32;
-        let rad = 5.0 * fscale;
+    let kx = cur_x as f32;
+    let ky = base_y as f32;
+    let kw_f = kw as f32;
+    let kh_f = key_h as f32;
+    let rad = 5.0 * fscale;
 
-        // Solid `#13243B` hard comic 3D bottom lip (`box-shadow: 0 2px 0 #13243B`)
-        canvas.fill_round_rect(kx, ky + depth, kw_f, kh_f, rad, ink);
-        // Cream `#FFFEF8` face (or `#FFCAAD` coral for hotkey chords like `Ctrl+S`)
-        let face_col = if is_hotkey_chord {
-            Rgba::new(255, 202, 173, (252.0 * op) as u8)
-        } else {
-            Rgba::new(255, 254, 248, (252.0 * op) as u8)
-        };
-        canvas.fill_round_rect(kx, ky, kw_f, kh_f, rad, face_col);
-        canvas.stroke_round_rect(kx, ky, kw_f, kh_f, rad, (1.45 * fscale).max(1.2), ink);
+    // Solid `#111318` hard comic 3D bottom lip (`roundRect(x, y + 2, bw, bh, 4)`)
+    canvas.fill_round_rect(kx, ky + depth, kw_f, kh_f, rad, ink);
+    let (face_col, text_col) = if is_hotkey_chord {
+        (
+            Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (252.0 * op) as u8),
+            (255, 255, 255),
+        )
+    } else {
+        (Rgba::new(255, 255, 255, (254.0 * op) as u8), (17, 19, 24))
+    };
+    canvas.fill_round_rect(kx, ky, kw_f, kh_f, rad, face_col);
+    canvas.stroke_round_rect(kx, ky, kw_f, kh_f, rad, (1.35 * fscale).max(1.2), ink);
 
-        let ky_i = ky.round() as i32;
-        layouts.push(CursorTextLayout {
-            title_text: key.clone(),
-            title_rect: [
-                cur_x + pad_x,
-                ky_i + (2.0 * fscale) as i32,
-                cur_x + kw - pad_x + 4,
-                ky_i + key_h - (2.0 * fscale) as i32,
-            ],
-            title_color: Some((19, 36, 59)),
-            detail_text: None,
-            detail_rect: None,
-            opacity: op,
-            detail_opacity: 0.0,
-            compact_font: true,
-        });
-
-        cur_x += kw + gap;
-    }
+    let ky_i = ky.round() as i32;
+    layouts.push(CursorTextLayout {
+        title_text: label_text,
+        title_rect: [
+            cur_x + pad_x,
+            ky_i + (2.0 * fscale) as i32,
+            cur_x + kw - pad_x + 4,
+            ky_i + key_h - (2.0 * fscale) as i32,
+        ],
+        title_color: Some(text_col),
+        detail_text: None,
+        detail_rect: None,
+        opacity: op,
+        detail_opacity: 0.0,
+        compact_font: true,
+    });
 }
 
 fn draw_done_badge(

@@ -1347,15 +1347,15 @@ impl NativeOverlayRenderer {
                 InteractionKind::Drag { to, .. } => Some((to.x, to.y)),
                 InteractionKind::Type { .. } => i.target.rect.map(|r| {
                     // Spec §B: perch Voxy cleanly ABOVE the text field (never obscuring letters!)
-                    // and gaze down at the active caret inside the field.
+                    // with full clearance for the 2 mechanical keycaps along the top edge.
                     let is_screen_px = r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
                     if is_screen_px {
-                        let px = r.x + r.width * 0.72;
-                        let py = (r.y - 54.0).max(24.0);
+                        let px = r.x + r.width * 0.80;
+                        let py = (r.y - 68.0).max(28.0);
                         (px, py)
                     } else {
-                        let px = (r.x + r.width * 0.72).clamp(0.10, 0.90);
-                        let py = (r.y - 0.08).clamp(0.06, 0.90);
+                        let px = (r.x + r.width * 0.80).clamp(0.10, 0.90);
+                        let py = (r.y - 0.10).clamp(0.06, 0.90);
                         (px, py)
                     }
                 }),
