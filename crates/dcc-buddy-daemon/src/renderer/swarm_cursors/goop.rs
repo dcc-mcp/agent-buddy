@@ -24,6 +24,301 @@ use dcc_buddy_protocol::skin::{
 use super::canvas::{Canvas, CursorTextLayout, Rgba};
 use super::sprites::SpriteCache;
 use super::state::{ActiveSwarmCursor, resolve_pill_repulsion};
+use super::vector_pack::{
+    DynamicIslandRenderParams, FoldDangoRenderParams, MouseActionCue, MouseActiveButton,
+    RelayAssetKind, compute_operator_desk_keyboard_pos, compute_operator_desk_mouse_pos,
+    compute_relay_portal_pos, current_design_pack, is_fold_profile_active,
+    render_dango_progress_ring, render_dual_paw_node_wire, render_dynamic_island,
+    render_fold_dango, render_fx_recipe, render_motion_blur_dash, render_operator_desk_keyboard,
+    render_operator_desk_mouse, render_relay_meteor_arc, render_relay_portal_handoff,
+    render_studio_viewfinder, render_typing_output_arc, render_typing_tail_caret,
+    render_workstation_card,
+};
+
+#[derive(Debug, Clone, Copy)]
+struct DynamicIslandSpringState {
+    width: f32,
+    vel: f32,
+    last_instant: Option<std::time::Instant>,
+}
+
+impl Default for DynamicIslandSpringState {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            vel: 0.0,
+            last_instant: None,
+        }
+    }
+}
+
+thread_local! {
+    static DYNAMIC_ISLAND_SPRING: std::cell::RefCell<DynamicIslandSpringState> =
+        std::cell::RefCell::new(DynamicIslandSpringState::default());
+}
+
+fn step_dynamic_island_spring_width(target_w: f32) -> f32 {
+    let now = std::time::Instant::now();
+    DYNAMIC_ISLAND_SPRING.with(|cell| {
+        let mut st = cell.borrow_mut();
+        let dt = st
+            .last_instant
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(1.0);
+        st.last_instant = Some(now);
+        if st.width <= 1.0 || dt > 0.25 {
+            st.width = target_w;
+            st.vel = 0.0;
+            return target_w;
+        }
+        let step_dt = dt.clamp(0.001, 0.033);
+        let stiffness = 190.0f32;
+        let damping = 24.0f32;
+        let acc = (target_w - st.width) * stiffness - st.vel * damping;
+        st.vel += acc * step_dt;
+        st.width = (st.width + st.vel * step_dt).max(64.0);
+        if (st.width - target_w).abs() < 0.35 && st.vel.abs() < 1.5 {
+            st.width = target_w;
+            st.vel = 0.0;
+        }
+        st.width
+    })
+}
+
+/// Surface context passed from the OS overlay host so visual elements like the
+/// Dynamic Island (`灵动岛`) only appear at restrained, high-signal moments instead
+/// of duplicating across every tiled quadrant window.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct GoopSceneContext {
+    pub is_desktop_stage: bool,
+    pub is_maximized: bool,
+}
+
+impl GoopSceneContext {
+    #[must_use]
+    pub(crate) const fn maximized_window() -> Self {
+        Self {
+            is_desktop_stage: false,
+            is_maximized: true,
+        }
+    }
+}
+
+struct DynamicIslandCandidate<'a> {
+    cursor: &'a ActiveSwarmCursor,
+    phrase: String,
+    progress: Option<f32>,
+    done: bool,
+    priority: u8,
+}
+
+fn select_dynamic_island_hero<'a>(
+    cursors: &[&'a ActiveSwarmCursor],
+    di: &super::vector_pack::DynamicIslandConfig,
+    ctx: GoopSceneContext,
+) -> Option<DynamicIslandCandidate<'a>> {
+    use dcc_buddy_protocol::skin::SwarmCursorTool;
+    if !di.allows_surface(ctx.is_desktop_stage, ctx.is_maximized) {
+        return None;
+    }
+
+    let allow_orchestration = di.has_trigger("orchestration");
+    let allow_long_progress = di.has_trigger("long_progress");
+    let allow_timeline = di.has_trigger("timeline_scrub");
+    let allow_warn = di.has_trigger("warn");
+    let allow_all = di.has_trigger("all");
+
+    let mut best: Option<DynamicIslandCandidate<'a>> = None;
+
+    for &c in cursors {
+        if c.opacity <= 0.04 {
+            continue;
+        }
+        let clean_badge = c
+            .signal
+            .as_ref()
+            .and_then(|s| s.badge.as_deref())
+            .and_then(sanitize_overlay_label);
+        let clean_verb = c.verb.as_deref().and_then(sanitize_overlay_label);
+        let clean_detail = c.detail.as_deref().and_then(sanitize_overlay_label);
+
+        let is_local_dedicated_cue = c.tool == SwarmCursorTool::Type
+            || !c.keys.is_empty()
+            || matches!(
+                c.tool,
+                SwarmCursorTool::NodeWire
+                    | SwarmCursorTool::Relay
+                    | SwarmCursorTool::Gizmo
+                    | SwarmCursorTool::Marquee
+                    | SwarmCursorTool::Inspect
+            );
+        if is_local_dedicated_cue && !allow_all {
+            continue;
+        }
+
+        let is_long_prog = is_long_running_progress_task(c);
+        let is_timeline = c.tool == SwarmCursorTool::RigAxis;
+        let is_warn = c.mood == SwarmGoopMood::Warn;
+        let is_done = c.mood == SwarmGoopMood::Happy;
+        let has_viewfinder_box = c.highlight_rect.is_some() && !is_timeline && !is_long_prog;
+
+        let (priority, phrase, show_progress) = if ctx.is_desktop_stage {
+            // Single global top-center Dynamic Island for Desktop Stage orchestration & finale
+            if !allow_orchestration && !allow_all {
+                continue;
+            }
+            if is_long_prog {
+                let p = clean_badge
+                    .or(clean_verb)
+                    .or(clean_detail)
+                    .or_else(|| sanitize_overlay_label(&c.name))?;
+                (3u8, p, true)
+            } else if is_done {
+                let p = clean_badge.or(clean_verb).or(clean_detail)?;
+                (2u8, p, false)
+            } else if is_warn && allow_warn {
+                let p = clean_badge.or(clean_verb).or(clean_detail)?;
+                (3u8, p, false)
+            } else if c.mood != SwarmGoopMood::Idle
+                && (clean_verb.is_some() || clean_detail.is_some() || clean_badge.is_some())
+            {
+                let p = clean_badge.or(clean_verb).or(clean_detail)?;
+                (1u8, p, c.target_progress.is_some())
+            } else {
+                continue;
+            }
+        } else {
+            // Maximized single-app window: ONLY show Dynamic Island for restrained high-level
+            // moments (long-running background progress, Sequencer/timeline playback, or error).
+            // Never duplicate local Viewfinder / Mini Keyboard / NodeWire / Relay / Done cues!
+            if has_viewfinder_box && !allow_all {
+                continue;
+            }
+            if is_long_prog && allow_long_progress {
+                let p = clean_badge
+                    .or(clean_verb)
+                    .or(clean_detail)
+                    .or_else(|| sanitize_overlay_label(&c.name))?;
+                (3u8, p, true)
+            } else if is_timeline && allow_timeline {
+                let p = clean_badge.or(clean_verb).or(clean_detail)?;
+                (2u8, p, c.target_progress.is_some())
+            } else if is_warn && allow_warn {
+                let p = clean_badge.or(clean_verb).or(clean_detail)?;
+                (3u8, p, false)
+            } else if allow_all && (clean_badge.is_some() || clean_verb.is_some()) {
+                let p = clean_badge.or(clean_verb).or(clean_detail)?;
+                (1u8, p, c.target_progress.is_some())
+            } else {
+                continue;
+            }
+        };
+
+        let progress = show_progress.then(|| effective_progress_fraction(c));
+        let replace = match &best {
+            None => true,
+            Some(prev) => {
+                priority > prev.priority
+                    || (priority == prev.priority && c.last_event_at >= prev.cursor.last_event_at)
+            }
+        };
+        if replace {
+            best = Some(DynamicIslandCandidate {
+                cursor: c,
+                phrase,
+                progress,
+                done: is_done && !show_progress,
+                priority,
+            });
+        }
+    }
+    best
+}
+
+/// Returns `true` when the cursor represents a long-running / export / compile / import task
+/// (`progress` in `0.01..0.99`, not typing, not timeline scrub / gizmo / node wire / relay).
+/// In this mode we suppress any big target selection box and instead render the Dango radial
+/// progress ring + compact 2-line Work-Station Card + clay kneading motion.
+pub(crate) fn is_long_running_progress_task(c: &ActiveSwarmCursor) -> bool {
+    use dcc_buddy_protocol::skin::SwarmCursorTool;
+    let is_type = c.tool == SwarmCursorTool::Type || !c.keys.is_empty();
+    if is_type
+        || matches!(
+            c.tool,
+            SwarmCursorTool::RigAxis
+                | SwarmCursorTool::Gizmo
+                | SwarmCursorTool::NodeWire
+                | SwarmCursorTool::Relay
+        )
+    {
+        return false;
+    }
+    c.target_progress.is_some_and(|p| {
+        (p > 0.01 && p < 0.99)
+            || (p >= 0.99 && c.display_progress > 0.01 && c.display_progress < 0.99)
+    })
+}
+
+fn effective_progress_fraction(c: &ActiveSwarmCursor) -> f32 {
+    if c.display_progress > 0.005 {
+        c.display_progress.clamp(0.0, 1.0)
+    } else {
+        c.target_progress.unwrap_or(0.0).clamp(0.0, 1.0)
+    }
+}
+
+/// Defense-in-depth display-text sanitizer: suppresses silent read-only background RPC polling
+/// (`call_batch`, `list_windows`, `get_scene_info`, `gate_*`, `*_info`) and prevents raw ASCII
+/// `snake_case` technical identifiers from ever flashing verbatim on screen.
+fn sanitize_overlay_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if crate::renderer::NativeOverlayRenderer::is_silent_background_rpc(trimmed) {
+        return None;
+    }
+    if crate::renderer::NativeOverlayRenderer::is_pure_ascii_snake_case(trimmed) {
+        let readable =
+            crate::renderer::NativeOverlayRenderer::humanize_snake_case_identifier(trimmed);
+        return (!readable.is_empty()).then_some(readable);
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Resolve the active typing tail anchor `(tail_x, tail_cy)` at the right/caret end of the
+/// target rect (or beside the cursor when no target rect is provided).
+fn compute_typing_tail(
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    canvas_w: f32,
+    canvas_h: f32,
+    scale: f32,
+) -> (f32, f32) {
+    if let Some([raw_x, raw_y, raw_w, raw_h]) = c.highlight_rect
+        && raw_w >= 6.0
+        && raw_h >= 6.0
+    {
+        let rx = raw_x.clamp(6.0, (canvas_w - 12.0).max(6.0));
+        let ry = raw_y.clamp(6.0, (canvas_h - 12.0).max(6.0));
+        let rw = raw_w.min((canvas_w - rx - 6.0).max(6.0));
+        let rh = raw_h.min((canvas_h - ry - 6.0).max(6.0));
+        let tail_x = if c.target_progress.is_some() {
+            rx + (rw - 6.0 * scale).max(4.0) * c.display_progress.clamp(0.45, 0.98)
+        } else {
+            (rx + rw - 4.0 * scale).max(rx + 4.0 * scale)
+        };
+        let tail_cy = ry + rh.min(36.0 * scale) * 0.5;
+        return (
+            tail_x.clamp(8.0, (canvas_w - 8.0).max(8.0)),
+            tail_cy.clamp(16.0, (canvas_h - 16.0).max(16.0)),
+        );
+    }
+    (
+        (node.cx - node.r * 1.25).clamp(10.0, (canvas_w - 10.0).max(10.0)),
+        (node.cy + node.r * 0.15).clamp(16.0, (canvas_h - 16.0).max(16.0)),
+    )
+}
 
 #[inline]
 pub(crate) fn smin(a: f32, b: f32, k: f32) -> f32 {
@@ -244,6 +539,12 @@ impl CompanionNode {
             } else if spd < 18.0 && skin.motion.idle_animation != SwarmIdleAnimation::Still {
                 // Subtle living micro-float while inspecting/working in place
                 cy += (c.anim_phase * 0.85).sin() * base_r * 0.05 * hover_amp;
+            }
+            // Gentle rhythmic clay kneading squash-stretch during long-running progress tasks
+            if is_long_running_progress_task(c) {
+                let knead = (c.anim_phase * 4.4).sin() * 0.068;
+                hop_stretch *= 1.0 + knead;
+                hop_squash /= 1.0 + knead;
             }
         }
 
@@ -544,6 +845,7 @@ impl CompanionNode {
 
 /// Render all active cursors in skin-driven SDF or Custom-Sprite companion mode
 /// (default: **Voxy**) and return lightweight anti-overlap text layouts.
+#[cfg_attr(windows, allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_goop_scene(
     canvas: &mut Canvas<'_>,
@@ -554,6 +856,29 @@ pub(crate) fn draw_goop_scene(
     font_scale: f32,
     measure_text: &mut dyn FnMut(&str) -> i32,
 ) -> Vec<CursorTextLayout> {
+    draw_goop_scene_with_context(
+        canvas,
+        cursors,
+        skin,
+        sprites,
+        scale,
+        font_scale,
+        GoopSceneContext::maximized_window(),
+        measure_text,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_goop_scene_with_context(
+    canvas: &mut Canvas<'_>,
+    cursors: &[&ActiveSwarmCursor],
+    skin: &SwarmSkinSpec,
+    sprites: &SpriteCache,
+    scale: f32,
+    font_scale: f32,
+    ctx: GoopSceneContext,
+    measure_text: &mut dyn FnMut(&str) -> i32,
+) -> Vec<CursorTextLayout> {
     if cursors.is_empty() {
         return Vec::new();
     }
@@ -561,6 +886,7 @@ pub(crate) fn draw_goop_scene(
     let has_atlas = skin.body_shape == SwarmBodyShape::SpriteAtlas
         && skin.sprite_atlas.is_some()
         && sprites.atlas().is_some();
+    let use_fold = is_fold_profile_active(skin);
     let nodes: Vec<CompanionNode> = cursors
         .iter()
         .map(|c| {
@@ -572,6 +898,11 @@ pub(crate) fn draw_goop_scene(
 
     let fscale = font_scale.clamp(0.62, 4.5);
     let mut layouts: Vec<CursorTextLayout> = Vec::new();
+    let design_pack = current_design_pack();
+    let show_tether_line = design_pack.family.motion_blur.show_tether_line;
+
+    let island_hero = select_dynamic_island_hero(cursors, &design_pack.family.dynamic_island, ctx);
+    let island_hero_id = island_hero.as_ref().map(|h| h.cursor.agent_id.as_str());
 
     // 1. Subtle low-alpha dotted landmark tethers, parent-child dispatch arcs,
     //    role-colored selection/edit highlights, declarative click bursts, and background auras
@@ -580,13 +911,54 @@ pub(crate) fn draw_goop_scene(
         let cx = c.x as f32;
         let cy = c.y as f32;
         let op = c.opacity;
+        let is_island_hero_here = island_hero_id == Some(c.agent_id.as_str());
 
-        // Role-colored selection / property edit / text-input highlight frame around target rect
-        if let Some(rect) = c.highlight_rect {
+        // Role-colored selection / property edit / text-input / gizmo / marquee highlight frame
+        if c.tool == dcc_buddy_protocol::skin::SwarmCursorTool::Relay {
+            draw_relay_handoff_fx(canvas, c, node, scale, fscale, measure_text, &mut layouts);
+        } else if is_long_running_progress_task(c) {
+            // Long-running export/import/compile tasks: skip drawing any big target box!
+            // The Dango renders its radial progress ring + compact 2-line Work-Station Card below.
+        } else if let Some(rect) = c.highlight_rect {
             draw_agent_selection_and_edit_fx(
                 canvas,
                 c,
+                node,
                 rect,
+                scale,
+                fscale,
+                is_island_hero_here,
+                measure_text,
+                &mut layouts,
+            );
+        } else if c.tool == dcc_buddy_protocol::skin::SwarmCursorTool::Type {
+            // Typing without a target rect still anchors the compact tail caret cleanly at cursor!
+            let (tail_x, tail_cy) =
+                compute_typing_tail(c, node, canvas.width as f32, canvas.height as f32, scale);
+            render_typing_tail_caret(
+                canvas,
+                tail_x,
+                tail_cy,
+                c.role.as_deref(),
+                c.rgb,
+                is_save_chord(c),
+                c.mood == SwarmGoopMood::Happy,
+                c.anim_phase,
+                c.elapsed_secs,
+                scale,
+                op,
+            );
+        } else if c.tool == dcc_buddy_protocol::skin::SwarmCursorTool::Gizmo {
+            let gx = c.look_at.map_or(cx, |[lx, _]| lx);
+            let gy = c.look_at.map_or(cy, |[_, ly]| ly);
+            let fallback_sz = (84.0 * scale).max(56.0);
+            draw_gizmo_transform_fx(
+                canvas,
+                c,
+                gx - fallback_sz * 0.5,
+                gy - fallback_sz * 0.5,
+                fallback_sz,
+                fallback_sz,
                 scale,
                 fscale,
                 measure_text,
@@ -594,8 +966,11 @@ pub(crate) fn draw_goop_scene(
             );
         }
 
-        // Color-coded dashed dispatch arc from parent to active specialist sub-agent (Spec §C)
-        if let Some(pid) = c.parent_id.as_deref()
+        // Optional dashed dispatch tether from parent to active specialist sub-agent.
+        // Disabled by default (`motionBlur.showTetherLine = false`) in favor of high-speed
+        // comic motion-blur dash afterimages + anime wind wisps!
+        if show_tether_line
+            && let Some(pid) = c.parent_id.as_deref()
             && let Some(parent_node) = cursors
                 .iter()
                 .zip(nodes.iter())
@@ -617,7 +992,9 @@ pub(crate) fn draw_goop_scene(
             }
         }
 
-        if let Some([ox, oy]) = c.rubber_band_from {
+        if c.tool != dcc_buddy_protocol::skin::SwarmCursorTool::Relay
+            && let Some([ox, oy]) = c.rubber_band_from
+        {
             use dcc_buddy_protocol::skin::SwarmCursorTool;
             if c.tool == SwarmCursorTool::Inspect {
                 // Spec #dcc-ops CameraNav (read-only): neutral slate dashed orbit ellipse +
@@ -658,31 +1035,79 @@ pub(crate) fn draw_goop_scene(
                     &mut layouts,
                 );
             } else if c.tool == SwarmCursorTool::NodeWire {
-                // Spec #dcc-ops GraphWire: smooth cubic Bezier wire + gold `#FBBF24` sockets!
-                let steps = 18usize;
-                let c1x = ox + (cx - ox) * 0.55 + 14.0 * scale;
-                let c2x = ox + (cx - ox) * 0.45 - 14.0 * scale;
-                let wire_col = Rgba::new(r, g, b, (242.0 * op) as u8);
-                let mut prev = (ox, oy);
-                for s in 1..=steps {
-                    let t = s as f32 / steps as f32;
-                    let u = 1.0 - t;
-                    let bx = u * u * u * ox
-                        + 3.0 * u * u * t * c1x
-                        + 3.0 * u * t * t * c2x
-                        + t * t * t * cx;
-                    let by = u * u * u * oy
-                        + 3.0 * u * u * t * oy
-                        + 3.0 * u * t * t * cy
-                        + t * t * t * cy;
-                    canvas.draw_line(prev.0, prev.1, bx, by, (2.4 * scale).max(1.8), wire_col);
-                    prev = (bx, by);
-                }
-                let ink = Rgba::new(19, 36, 59, (245.0 * op) as u8);
-                let gold = Rgba::new(251, 191, 36, (250.0 * op) as u8);
-                for (sx, sy) in [(ox, oy), (cx, cy)] {
-                    canvas.fill_circle(sx, sy, (4.0 * scale).max(3.2), gold);
-                    canvas.stroke_circle(sx, sy, (4.0 * scale).max(3.2), 1.3 * scale, ink);
+                if design_pack.family.node_wire.enabled {
+                    let dst = c
+                        .look_at
+                        .filter(|[lx, ly]| (lx - ox).hypot(ly - oy) > 8.0)
+                        .unwrap_or_else(|| {
+                            let tx = c.target_x as f32;
+                            let ty = c.target_y as f32;
+                            if (tx - ox).hypot(ty - oy) > 8.0 {
+                                [tx, ty]
+                            } else {
+                                [cx, cy]
+                            }
+                        });
+                    let connect_t = if c.target_progress.is_some() {
+                        effective_progress_fraction(c)
+                    } else if c.mood == SwarmGoopMood::Happy {
+                        1.0
+                    } else if c.path_duration > 0.05 {
+                        (c.path_elapsed / c.path_duration).clamp(0.10, 1.0)
+                    } else {
+                        (c.elapsed_secs / 0.65).clamp(0.22, 1.0)
+                    };
+                    render_dual_paw_node_wire(
+                        canvas,
+                        [ox, oy],
+                        dst,
+                        connect_t,
+                        c.rgb,
+                        c.anim_phase,
+                        scale,
+                        op,
+                    );
+                } else {
+                    // Fallback cubic Bezier wire + sockets when `nodeWire.enabled == false`
+                    let steps = 18usize;
+                    let c1x = ox + (cx - ox) * 0.55 + 14.0 * scale;
+                    let c2x = ox + (cx - ox) * 0.45 - 14.0 * scale;
+                    let wire_col = Rgba::new(r, g, b, (242.0 * op) as u8);
+                    let mut prev = (ox, oy);
+                    for s in 1..=steps {
+                        let t = s as f32 / steps as f32;
+                        let u = 1.0 - t;
+                        let bx = u * u * u * ox
+                            + 3.0 * u * u * t * c1x
+                            + 3.0 * u * t * t * c2x
+                            + t * t * t * cx;
+                        let by = u * u * u * oy
+                            + 3.0 * u * u * t * oy
+                            + 3.0 * u * t * t * cy
+                            + t * t * t * cy;
+                        canvas.draw_line(prev.0, prev.1, bx, by, (2.4 * scale).max(1.8), wire_col);
+                        prev = (bx, by);
+                    }
+                    let ink = Rgba::new(19, 36, 59, (245.0 * op) as u8);
+                    let gold = Rgba::new(251, 191, 36, (250.0 * op) as u8);
+                    for (sx, sy) in [(ox, oy), (cx, cy)] {
+                        canvas.fill_circle(sx, sy, (4.0 * scale).max(3.2), gold);
+                        canvas.stroke_circle(sx, sy, (4.0 * scale).max(3.2), 1.3 * scale, ink);
+                    }
+                    let snap_frame = ((c.elapsed_secs * 6.0) as usize) % 3;
+                    let _ = render_fx_recipe(
+                        canvas,
+                        "node-snap",
+                        cx,
+                        cy,
+                        (46.0 * scale).max(32.0),
+                        snap_frame,
+                        c.role.as_deref(),
+                        Some(c.rgb),
+                        0.0,
+                        false,
+                        op * 0.90,
+                    );
                 }
             } else {
                 canvas.draw_dashed_line(
@@ -704,7 +1129,10 @@ pub(crate) fn draw_goop_scene(
                 );
             }
         }
-        if let Some([hx, hy]) = c.handoff_from {
+        if show_tether_line
+            && c.tool != dcc_buddy_protocol::skin::SwarmCursorTool::Relay
+            && let Some([hx, hy]) = c.handoff_from
+        {
             let life = (1.0 - c.handoff_age_secs / 1.65).clamp(0.0, 1.0) * op;
             let travel = (c.handoff_age_secs / 0.85).clamp(0.0, 1.0);
             if life > 0.02 {
@@ -839,11 +1267,12 @@ pub(crate) fn draw_goop_scene(
         }
     }
 
-    // 3. Connected-component metaball SDF field pass for parametric nodes
+    // 3. Connected-component metaball SDF field pass for non-Fold parametric nodes
+    //    (classic Voxy when `DCC_BUDDY_PROFILE=classic`, plus OrbBot / DiamondPrism / Hexie / Nody / GoopCat)
     let mut visited = vec![false; nodes.len()];
     let mut clusters: Vec<Vec<usize>> = Vec::new();
     for i in 0..nodes.len() {
-        if visited[i] || nodes[i].use_custom_sprite {
+        if visited[i] || nodes[i].use_custom_sprite || use_fold {
             visited[i] = true;
             continue;
         }
@@ -853,7 +1282,7 @@ pub(crate) fn draw_goop_scene(
         while let Some(u) = stack.pop() {
             comp.push(u);
             for v in 0..nodes.len() {
-                if visited[v] || nodes[v].use_custom_sprite {
+                if visited[v] || nodes[v].use_custom_sprite || use_fold {
                     continue;
                 }
                 let dist = (nodes[u].cx - nodes[v].cx).hypot(nodes[u].cy - nodes[v].cy);
@@ -947,6 +1376,276 @@ pub(crate) fn draw_goop_scene(
                     }
                 }
             }
+        }
+    }
+
+    // 3a. Data-driven `fold` (折角粘土团子) `tiny-skia` Clay Dango pass (default profile!)
+    //     + High-Speed Comic Motion-Blur Dash + Operator Desk + Radial Progress Ring
+    if use_fold {
+        let blink_iv = skin.motion.blink_interval_secs;
+        let canvas_w = canvas.width as f32;
+        let canvas_h = canvas.height as f32;
+        for (c, node) in cursors.iter().zip(nodes.iter()) {
+            if node.use_custom_sprite || node.opacity <= 0.02 {
+                continue;
+            }
+            use dcc_buddy_protocol::skin::SwarmCursorTool;
+            let long_progress = is_long_running_progress_task(c);
+            let is_typing = c.tool == SwarmCursorTool::Type || !c.keys.is_empty();
+            let is_acting = matches!(
+                c.tool,
+                SwarmCursorTool::Click
+                    | SwarmCursorTool::Drag
+                    | SwarmCursorTool::Brush
+                    | SwarmCursorTool::RigAxis
+                    | SwarmCursorTool::Gizmo
+                    | SwarmCursorTool::NodeWire
+                    | SwarmCursorTool::Inspect
+                    | SwarmCursorTool::Marquee
+                    | SwarmCursorTool::Relay
+            ) || c.pulses.iter().any(|p| p.age_secs < 0.28);
+            let dual_paw_wire_active = c.tool == SwarmCursorTool::NodeWire
+                && design_pack.family.node_wire.enabled
+                && c.rubber_band_from.is_some();
+            let is_search_or_scan = matches!(
+                c.activity,
+                dcc_buddy_protocol::skin::SwarmCursorEffect::Seek
+                    | dcc_buddy_protocol::skin::SwarmCursorEffect::Scan
+                    | dcc_buddy_protocol::skin::SwarmCursorEffect::Assemble
+            );
+            let is_mouse_mode = !is_typing
+                && !long_progress
+                && !dual_paw_wire_active
+                && !is_search_or_scan
+                && c.dock_slot.is_none()
+                && c.mood != SwarmGoopMood::Idle
+                && matches!(
+                    c.tool,
+                    SwarmCursorTool::Click
+                        | SwarmCursorTool::Drag
+                        | SwarmCursorTool::Inspect
+                        | SwarmCursorTool::RigAxis
+                        | SwarmCursorTool::NodeWire
+                        | SwarmCursorTool::Gizmo
+                );
+            let natural_blink = blink_iv > 0.25
+                && c.blink_timer > (blink_iv - 0.16)
+                && c.blink_timer < (blink_iv - 0.04);
+            let pulse_impact = c
+                .pulses
+                .iter()
+                .filter(|p| p.age_secs < 0.24)
+                .map(|p| ((p.age_secs / 0.24) * std::f32::consts::PI).sin())
+                .fold(0.0f32, f32::max);
+            let reach_target = if c.tool == SwarmCursorTool::Relay
+                && !design_pack.family.relay_portal.show_long_arc
+            {
+                let portal = compute_relay_portal_pos(
+                    &design_pack,
+                    node.cx,
+                    node.cy,
+                    node.r,
+                    canvas_w,
+                    canvas_h,
+                    scale,
+                );
+                let dir_x = if portal[0] >= node.cx {
+                    1.0f32
+                } else {
+                    -1.0f32
+                };
+                Some([portal[0] - dir_x * node.r * 0.72, portal[1]])
+            } else if is_acting && !long_progress {
+                c.highlight_rect.map(|[hx, hy, hw, hh]| {
+                    let target_cx = hx + hw * 0.5;
+                    if c.tool == SwarmCursorTool::RigAxis {
+                        let frac = c
+                            .signal
+                            .as_ref()
+                            .and_then(|s| s.intensity)
+                            .unwrap_or(0.5)
+                            .clamp(0.0, 1.0);
+                        [hx + hw * frac, hy + hh * 0.45]
+                    } else {
+                        let corner_x = if node.cx >= target_cx { hx + hw } else { hx };
+                        [corner_x, hy + hh * 0.16]
+                    }
+                })
+            } else {
+                None
+            };
+            let typing_tail = is_typing.then(|| {
+                let (tx, ty) = compute_typing_tail(c, node, canvas_w, canvas_h, scale);
+                [tx, ty]
+            });
+
+            // High-Speed Comic Motion-Blur Dash (stretched clay afterimages + anime wind wisps)
+            // drawn right behind the streaking Dango body whenever speed exceeds dash threshold!
+            let _ = render_motion_blur_dash(
+                canvas,
+                node.cx,
+                node.cy,
+                node.r,
+                c.vx as f32,
+                c.vy as f32,
+                c.role.as_deref(),
+                Some(c.rgb),
+                scale,
+                node.opacity,
+            );
+
+            // Operator Desk Keyboard Mode (drawn underneath the Dango so paws tap on top of active keys)
+            let desk_keyboard_pos = if is_typing && c.dock_slot.is_none() {
+                let pos = compute_operator_desk_keyboard_pos(
+                    &design_pack,
+                    node.cx,
+                    node.cy,
+                    node.r,
+                    typing_tail,
+                    canvas_w,
+                    canvas_h,
+                    scale,
+                );
+                if let Some([kx, ky]) = pos {
+                    render_operator_desk_keyboard(
+                        canvas,
+                        kx,
+                        ky,
+                        node.r,
+                        c.rgb,
+                        c.anim_phase,
+                        scale,
+                        node.opacity,
+                    );
+                }
+                pos
+            } else {
+                None
+            };
+
+            // Operator Desk Mouse Mode (enlarged mini-mouse with unmistakable Click / Orbit / Scrub cues)
+            let mut desk_mouse_cue: Option<MouseActionCue> = None;
+            let desk_mouse_pos = if is_mouse_mode {
+                let base_pos = compute_operator_desk_mouse_pos(
+                    &design_pack,
+                    node.cx,
+                    node.cy,
+                    node.r,
+                    canvas_w,
+                    canvas_h,
+                    scale,
+                );
+                if let Some([base_mx, base_my]) = base_pos {
+                    let (active_btn, cue) = match c.tool {
+                        SwarmCursorTool::Inspect
+                        | SwarmCursorTool::Drag
+                        | SwarmCursorTool::Gizmo => {
+                            (MouseActiveButton::Middle, MouseActionCue::OrbitRotate)
+                        }
+                        SwarmCursorTool::RigAxis => {
+                            (MouseActiveButton::Middle, MouseActionCue::TimelineScrub)
+                        }
+                        _ => (MouseActiveButton::Left, MouseActionCue::Click),
+                    };
+                    desk_mouse_cue = Some(cue);
+                    // Subtle mouse glide motion synchronized with the paw sitting atop it
+                    let (glide_x, glide_y) = match cue {
+                        MouseActionCue::OrbitRotate => (
+                            (c.anim_phase * 2.4).cos() * 3.2 * scale,
+                            (c.anim_phase * 2.4).sin() * 2.2 * scale,
+                        ),
+                        MouseActionCue::TimelineScrub => {
+                            ((c.anim_phase * 3.0).sin() * 4.5 * scale, 0.0)
+                        }
+                        MouseActionCue::Click => (0.0, 0.0),
+                    };
+                    let mx = (base_mx + glide_x)
+                        .clamp(16.0 * scale, (canvas_w - 16.0 * scale).max(16.0 * scale));
+                    let my = (base_my + glide_y)
+                        .clamp(16.0 * scale, (canvas_h - 16.0 * scale).max(16.0 * scale));
+
+                    let click_ripple = c
+                        .pulses
+                        .iter()
+                        .filter(|p| p.age_secs < 0.42)
+                        .map(|p| (p.age_secs / 0.42).clamp(0.0, 1.0))
+                        .fold(0.0f32, f32::max);
+                    let ripple = if click_ripple > 0.01 {
+                        click_ripple
+                    } else if cue == MouseActionCue::Click {
+                        (c.elapsed_secs * 1.45).fract()
+                    } else {
+                        0.0
+                    };
+                    render_operator_desk_mouse(
+                        canvas,
+                        mx,
+                        my,
+                        node.r,
+                        c.rgb,
+                        active_btn,
+                        cue,
+                        ripple,
+                        c.anim_phase,
+                        scale,
+                        node.opacity,
+                    );
+                    Some([mx, my])
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            // Long-running task: Dango Radial Progress Ring drawn cleanly around the Dango
+            if long_progress {
+                render_dango_progress_ring(
+                    canvas,
+                    node.cx,
+                    node.cy,
+                    node.r,
+                    effective_progress_fraction(c),
+                    c.rgb,
+                    scale,
+                    node.opacity,
+                );
+            }
+
+            render_fold_dango(
+                canvas,
+                &FoldDangoRenderParams {
+                    cx: node.cx,
+                    cy: node.cy,
+                    radius: node.r,
+                    role: c.role.as_deref(),
+                    override_primary_rgb: Some(c.rgb),
+                    opacity: node.opacity,
+                    scale,
+                    mood: c.mood,
+                    look_dx: c.look_dx,
+                    look_dy: c.look_dy,
+                    gaze_strength: node.gaze_strength,
+                    blink: natural_blink,
+                    anim_phase: c.anim_phase,
+                    elapsed_secs: c.elapsed_secs,
+                    celebrate_age: c.celebrate_age,
+                    wake_pop_age: c.wake_pop_age,
+                    vx: c.vx as f32,
+                    vy: c.vy as f32,
+                    is_typing,
+                    is_acting,
+                    is_docked: c.dock_slot.is_some(),
+                    is_kneading_progress: long_progress,
+                    pulse_impact,
+                    reach_target,
+                    typing_tail,
+                    desk_keyboard_pos,
+                    desk_mouse_pos,
+                    landing_squash_age: c.landing_squash_age,
+                    desk_mouse_cue,
+                },
+            );
         }
     }
 
@@ -1067,56 +1766,146 @@ pub(crate) fn draw_goop_scene(
     let narrow_window = canvas.width < (820.0 * fscale) as i32;
     let max_chip_w = ((canvas.width as f32) * 0.56).max(96.0 * fscale).round() as i32;
 
+    let skip_legacy_dash_lines = use_fold && design_pack.family.motion_blur.enabled;
     for (idx, (c, node)) in cursors.iter().zip(nodes.iter()).enumerate() {
-        draw_companion_particles(canvas, c, node, skin, scale);
-        draw_companion_face_and_crown(canvas, c, node, skin, scale);
-        draw_voxy_paws(canvas, c, node, scale);
-        draw_comic_entrance_and_motion_fx(canvas, c, node, scale);
+        draw_companion_particles(canvas, c, node, skin, scale, skip_legacy_dash_lines);
+        if use_fold && !node.use_custom_sprite {
+            // Fold Clay Dango already rendered its face, cyan temple fold, amber tack & paws;
+            // layer declarative `effects.v1.json` completion / attention badges cleanly on top.
+            if c.mood == SwarmGoopMood::Happy {
+                let fx_frame = if c.celebrate_age > 0.35 { 2 } else { 1 };
+                let _ = render_fx_recipe(
+                    canvas,
+                    "verified-check",
+                    node.cx + node.r * 0.72,
+                    node.cy - node.r * 0.62,
+                    (node.r * 1.9).max(32.0 * scale),
+                    fx_frame,
+                    c.role.as_deref(),
+                    Some(c.rgb),
+                    0.0,
+                    false,
+                    node.opacity,
+                );
+            } else if c.mood == SwarmGoopMood::Warn {
+                let fx_frame = ((c.elapsed_secs * 5.0) as usize) % 3;
+                let _ = render_fx_recipe(
+                    canvas,
+                    "attention",
+                    node.cx + node.r * 0.72,
+                    node.cy - node.r * 0.56,
+                    (node.r * 2.0).max(34.0 * scale),
+                    fx_frame,
+                    c.role.as_deref(),
+                    Some(c.rgb),
+                    0.0,
+                    false,
+                    node.opacity,
+                );
+            }
+        } else {
+            draw_companion_face_and_crown(canvas, c, node, skin, scale);
+            draw_voxy_paws(canvas, c, node, scale);
+        }
+        draw_comic_entrance_and_motion_fx(canvas, c, node, scale, skip_legacy_dash_lines);
         draw_signal_foreground_effects(canvas, c, node, skin, scale);
 
-        let quiet_resting_idle = c.mood == SwarmGoopMood::Idle
-            && c.verb.is_none()
-            && c.detail.is_none()
-            && c.target_progress.is_none();
-        // Spec §B / #dcc-ops: when an `afield` owner tag or `SelectionReticle` / `TimelineKey`
-        // role pill is already anchored cleanly above the target, suppress the duplicate pill
-        // under Voxy so Voxy's paws & mechanical keycaps stay 100% crisp and uncluttered!
-        let has_target_role_pill = c.highlight_rect.is_some();
-        if node.is_latched || quiet_resting_idle || has_target_role_pill || !show_pills {
+        // Long-running task: keep ONLY the subtle organic breathing clay energy halo around Dango;
+        // hide the old blunt 2-line rectangular Work-Station Card when `dynamicIsland.showInlineWorkstationCard == false`.
+        if is_long_running_progress_task(c) && node.opacity > 0.04 {
+            if !use_fold || node.use_custom_sprite {
+                render_dango_progress_ring(
+                    canvas,
+                    node.cx,
+                    node.cy,
+                    node.r,
+                    effective_progress_fraction(c),
+                    c.rgb,
+                    scale,
+                    node.opacity,
+                );
+            }
+            if design_pack
+                .family
+                .dynamic_island
+                .show_inline_workstation_card
+            {
+                draw_workstation_progress_card(
+                    canvas,
+                    c,
+                    node,
+                    &design_pack.family.progress_ring,
+                    scale,
+                    fscale,
+                    measure_text,
+                    &mut layouts,
+                );
+            }
             continue;
         }
-        let signal_tag = format_signal_suffix(c, skin);
-        let mut label = match (&c.verb, signal_tag.as_deref(), c.target_progress) {
+
+        let is_island_hero = island_hero_id == Some(c.agent_id.as_str());
+
+        let clean_verb = c.verb.as_deref().and_then(sanitize_overlay_label);
+        let clean_detail = c.detail.as_deref().and_then(sanitize_overlay_label);
+        let quiet_resting_idle = c.mood == SwarmGoopMood::Idle
+            && clean_verb.is_none()
+            && clean_detail.is_none()
+            && c.target_progress.is_none();
+        // Spec §B / #dcc-ops: when a typing tail pill or `SelectionReticle` / `TimelineKey`
+        // role pill is already anchored cleanly beside the target, suppress the duplicate pill
+        // under Voxy so the Dango & floating keycaps stay 100% crisp and uncluttered!
+        let has_target_role_pill = c.highlight_rect.is_some()
+            || matches!(
+                c.tool,
+                dcc_buddy_protocol::skin::SwarmCursorTool::Relay
+                    | dcc_buddy_protocol::skin::SwarmCursorTool::Gizmo
+            );
+        if node.is_latched
+            || quiet_resting_idle
+            || has_target_role_pill
+            || is_island_hero
+            || !show_pills
+        {
+            continue;
+        }
+        let signal_tag = format_signal_suffix(c, skin).and_then(|s| sanitize_overlay_label(&s));
+        let clean_name = sanitize_overlay_label(&c.name).unwrap_or_else(|| "Voxy".to_owned());
+        let mut label = match (
+            clean_verb.as_deref(),
+            signal_tag.as_deref(),
+            c.target_progress,
+        ) {
             (Some(v), Some(sig), Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
                 if v.eq_ignore_ascii_case(sig) || narrow_window {
-                    format!("{} · {v} {pct}%", c.name)
+                    format!("{clean_name} · {v} {pct}%")
                 } else {
-                    format!("{} · {v} [{sig}] {pct}%", c.name)
+                    format!("{clean_name} · {v} [{sig}] {pct}%")
                 }
             }
             (Some(v), None, Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
-                format!("{} · {v} {pct}%", c.name)
+                format!("{clean_name} · {v} {pct}%")
             }
             (None, Some(sig), Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
-                format!("{} · {sig} {pct}%", c.name)
+                format!("{clean_name} · {sig} {pct}%")
             }
             (Some(v), Some(sig), None) => {
                 if v.eq_ignore_ascii_case(sig) || narrow_window {
-                    format!("{} · {v}", c.name)
+                    format!("{clean_name} · {v}")
                 } else {
-                    format!("{} · {v} [{sig}]", c.name)
+                    format!("{clean_name} · {v} [{sig}]")
                 }
             }
-            (Some(v), None, None) => format!("{} · {v}", c.name),
-            (None, Some(sig), None) => format!("{} · {sig}", c.name),
+            (Some(v), None, None) => format!("{clean_name} · {v}"),
+            (None, Some(sig), None) => format!("{clean_name} · {sig}"),
             (None, None, Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
-                format!("{} {pct}%", c.name)
+                format!("{clean_name} {pct}%")
             }
-            (None, None, None) => c.name.clone(),
+            (None, None, None) => clean_name,
         };
         let mut tw = measure_text(&label);
         if tw + pad_x * 2 > max_chip_w && label.chars().count() > 14 {
@@ -1202,6 +1991,70 @@ pub(crate) fn draw_goop_scene(
     for (c, node) in cursors.iter().zip(nodes.iter()) {
         if !c.keys.is_empty() && c.opacity > 0.05 {
             draw_floating_keycaps(canvas, c, node, fscale, measure_text, &mut layouts);
+        }
+    }
+
+    // 6. Top-Center Floating Dynamic Island (`灵动岛`) with spring width + circular micro-ring gauge
+    if design_pack.family.dynamic_island.enabled
+        && let Some(hero) = island_hero
+    {
+        let di = &design_pack.family.dynamic_island;
+        let compact_w = (di.compact_width_px * fscale).max(112.0 * fscale);
+        let expanded_w = (di.expanded_width_px * fscale).max(compact_w + 32.0 * fscale);
+        let max_w = ((canvas.width as f32) - 20.0).max(96.0);
+        let left_slot_w = 46.0 * fscale;
+        let right_slot_w = if hero.progress.is_some() {
+            82.0 * fscale
+        } else {
+            18.0 * fscale
+        };
+        let mut phrase = hero.phrase;
+        let mut tw = measure_text(&phrase) as f32;
+        let max_text_w = (max_w - left_slot_w - right_slot_w - 8.0 * fscale).max(40.0);
+        if tw > max_text_w && phrase.chars().count() > 14 {
+            let trimmed: String = phrase.chars().take(16).collect();
+            phrase = format!("{trimmed}…");
+            tw = measure_text(&phrase) as f32;
+        }
+        let content_w = left_slot_w + tw + right_slot_w + 10.0 * fscale;
+        let target_w = if hero.progress.is_some() {
+            content_w.max(expanded_w).min(max_w)
+        } else if hero.done || content_w > compact_w {
+            content_w.clamp(compact_w, expanded_w.max(content_w).min(max_w))
+        } else {
+            compact_w.min(max_w)
+        };
+        let animated_w = step_dynamic_island_spring_width(target_w).clamp(96.0, max_w);
+        let top_y = (di.top_margin_px * fscale).clamp(4.0, (canvas.height as f32 * 0.25).max(8.0));
+
+        if let Some(slots) = render_dynamic_island(
+            canvas,
+            &DynamicIslandRenderParams {
+                center_x: (canvas.width as f32) * 0.5,
+                top_y,
+                width_px: animated_w,
+                progress: hero.progress,
+                done: hero.done,
+                role_rgb: hero.cursor.rgb,
+                anim_phase: hero.cursor.anim_phase,
+                scale: fscale,
+                opacity: hero.cursor.opacity,
+            },
+        ) {
+            let pct_text = hero.progress.map(|frac| {
+                let pct = (frac * 100.0).round().clamp(1.0, 100.0) as i32;
+                format!("{pct}%")
+            });
+            layouts.push(CursorTextLayout {
+                title_text: phrase,
+                title_rect: slots.title_rect,
+                title_color: Some((248, 250, 252)),
+                detail_text: pct_text,
+                detail_rect: slots.pct_rect,
+                opacity: hero.cursor.opacity,
+                detail_opacity: if hero.progress.is_some() { 1.0 } else { 0.0 },
+                compact_font: true,
+            });
         }
     }
 
@@ -1480,6 +2333,7 @@ fn draw_companion_particles(
     node: &CompanionNode,
     skin: &SwarmSkinSpec,
     scale: f32,
+    skip_legacy_dash_wake: bool,
 ) {
     let r = node.r;
     let op = node.opacity;
@@ -1490,11 +2344,11 @@ fn draw_companion_particles(
     let acc = skin.accent_rgb();
     let ice = skin.eye_rgb();
 
-    // 0. Dynamic velocity wake particles (stardust/voxel motes trailing behind brisk movement!)
+    // 0. Dynamic velocity wake particles (superseded by tiny-skia comic motion-blur dash in Fold mode!)
     let vx = c.vx as f32;
     let vy = c.vy as f32;
     let spd = vx.hypot(vy);
-    if spd > 38.0 {
+    if spd > 38.0 && !(skip_legacy_dash_wake && spd > 95.0) {
         let nx = -vx / spd;
         let ny = -vy / spd;
         let px = -ny;
@@ -1557,7 +2411,7 @@ fn draw_companion_particles(
                 Rgba::new(ice.0, ice.1, ice.2, (235.0 * op) as u8),
             );
         }
-    } else if c.mood == SwarmGoopMood::Work && spd <= 38.0 {
+    } else if c.mood == SwarmGoopMood::Work && spd <= 38.0 && !is_long_running_progress_task(c) {
         // Luminous rotating orbital energy comet + active work sparks
         let comet_r = r * 1.38;
         for step in 0..5usize {
@@ -1936,39 +2790,55 @@ fn draw_activity_effect(
             }
         }
         SwarmCursorEffect::Seek => {
-            // Spec §5 `search`: comic cream-lens magnifying glass (`#FFF8E8` + `#13243B` ink)
-            // with role-hue highlight bar gliding smoothly beside Voxy + subtle radar ripple.
-            let p = (t / 1.65).fract();
-            let rad_ripple = node.r * (1.25 + 1.45 * p);
+            // Spec §5 `search`: balanced proportional comic magnifying glass (`#FFF8E8` + `#13243B` ink)
+            // gliding cleanly beside Voxy + tight proportional radar ripple (never colliding with
+            // the Dango body or bottom label pill, and never paired with an Operator Desk mouse!).
+            let p = (t / 1.55).fract();
+            let rad_ripple = node.r * (1.14 + 0.72 * p);
             canvas.stroke_circle(
                 node.cx,
                 node.cy,
                 rad_ripple,
-                1.3 * scale,
-                Rgba::new(r, g, b, (115.0 * (1.0 - p) * op) as u8),
+                (1.45 * scale).max(1.1),
+                Rgba::new(r, g, b, (128.0 * (1.0 - p) * op) as u8),
             );
-            let sweep = (t * 2.2).sin();
-            let gx = node.cx + node.r * (1.35 + 0.35 * sweep);
-            let gy = node.cy + node.r * (0.30 + 0.22 * (t * 1.5).cos());
-            let lens_r = (node.r * 0.42).clamp(7.0 * scale, 14.0 * scale);
-            // Magnifier handle
+            let sweep = (t * 2.1).sin();
+            let gx = node.cx + node.r * (1.34 + 0.18 * sweep);
+            let gy = node.cy - node.r * 0.12 + node.r * 0.14 * (t * 1.5).cos();
+            let lens_r = (node.r * 0.40).clamp(8.5 * scale, 18.0 * scale);
+            // Magnifier handle angled cleanly down-right away from the body
             canvas.draw_line(
-                gx + lens_r * 0.72,
-                gy + lens_r * 0.72,
-                gx + lens_r * 1.48,
-                gy + lens_r * 1.48,
-                (3.6 * scale).max(2.6),
+                gx + lens_r * 0.70,
+                gy + lens_r * 0.70,
+                gx + lens_r * 1.44,
+                gy + lens_r * 1.44,
+                (3.4 * scale).max(2.4),
                 ink,
             );
-            // Cream lens fill + ink rim + role-hue scan line inside lens
-            canvas.fill_circle(gx, gy, lens_r, paper);
-            canvas.stroke_circle(gx, gy, lens_r, (2.2 * scale).max(1.8), ink);
             canvas.draw_line(
-                gx - lens_r * 0.52,
-                gy + 1.0 * scale,
-                gx + lens_r * 0.48,
-                gy + 1.0 * scale,
-                (1.8 * scale).max(1.4),
+                gx + lens_r * 0.76,
+                gy + lens_r * 0.76,
+                gx + lens_r * 1.36,
+                gy + lens_r * 1.36,
+                (1.6 * scale).max(1.2),
+                Rgba::new(r, g, b, (220.0 * op) as u8),
+            );
+            // Cream lens fill + subtle specular dot + ink rim + role-hue scan line inside lens
+            canvas.fill_circle(gx, gy, lens_r, paper);
+            canvas.stroke_circle(gx, gy, lens_r, (2.1 * scale).max(1.6), ink);
+            canvas.fill_circle(
+                gx - lens_r * 0.30,
+                gy - lens_r * 0.30,
+                (lens_r * 0.18).max(1.5 * scale),
+                Rgba::new(255, 255, 255, (235.0 * op) as u8),
+            );
+            let scan_y = gy + (t * 3.0).sin() * lens_r * 0.34;
+            canvas.draw_line(
+                gx - lens_r * 0.50,
+                scan_y,
+                gx + lens_r * 0.50,
+                scan_y,
+                (1.8 * scale).max(1.3),
                 Rgba::new(r, g, b, (242.0 * op) as u8),
             );
         }
@@ -2951,15 +3821,17 @@ fn draw_companion_face_and_crown(
 fn draw_agent_selection_and_edit_fx(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
+    node: &CompanionNode,
     rect: [f32; 4],
     scale: f32,
     fscale: f32,
+    suppress_timeline_pill: bool,
     measure_text: &mut dyn FnMut(&str) -> i32,
     layouts: &mut Vec<CursorTextLayout>,
 ) {
     use dcc_buddy_protocol::skin::SwarmCursorTool;
     let op = c.opacity;
-    if op <= 0.04 {
+    if op <= 0.04 || is_long_running_progress_task(c) {
         return;
     }
     let [raw_x, raw_y, raw_w, raw_h] = rect;
@@ -2984,6 +3856,38 @@ fn draw_agent_selection_and_edit_fx(
     let h = (rh + pad * 2.0).min((canvas.height as f32 - y - 4.0).max(6.0));
     let rad = (8.0 * scale).min(w * 0.25).min(h * 0.25);
 
+    if c.tool == SwarmCursorTool::Gizmo {
+        draw_gizmo_transform_fx(
+            canvas,
+            c,
+            rx,
+            ry,
+            rw,
+            rh,
+            scale,
+            fscale,
+            measure_text,
+            layouts,
+        );
+        return;
+    }
+
+    if c.tool == SwarmCursorTool::Marquee {
+        draw_marquee_select_fx(
+            canvas,
+            c,
+            rx,
+            ry,
+            rw,
+            rh,
+            scale,
+            fscale,
+            measure_text,
+            layouts,
+        );
+        return;
+    }
+
     let is_prop_edit = c.tool == SwarmCursorTool::RigAxis
         || matches!(
             c.signal.as_ref().map(|s| s.impression),
@@ -3000,273 +3904,119 @@ fn draw_agent_selection_and_edit_fx(
         !is_prop_edit && !is_type && rw >= 48.0 * scale && rh >= 48.0 * scale && aspect <= 3.2;
 
     if is_type {
-        // Spec §B `afield`: crisp role-hue focus border + subtle outer ring (ZERO murky interior fill!),
-        // dark `#111318` owner tag perched OUTSIDE top-left with 2px role-hue bottom accent,
-        // crisp 2px role-hue caret + tiny white ink-outlined contact-puck paw tapping underneath!
-        let frad = (6.0 * scale).min(rw * 0.25).min(rh * 0.25);
-        canvas.stroke_round_rect(
-            rx - 2.0 * scale,
-            ry - 2.0 * scale,
-            rw + 4.0 * scale,
-            rh + 4.0 * scale,
-            frad + 2.0 * scale,
-            3.2 * scale,
-            Rgba::new(r, g, b, ((40.0 + 18.0 * pulse) * op) as u8),
-        );
-        canvas.stroke_round_rect(
-            rx,
-            ry,
-            rw,
-            rh,
-            frad,
-            (1.6 * scale).max(1.4),
-            Rgba::new(r, g, b, (238.0 * op) as u8),
-        );
-
-        // Spec §B `.afield .tag`: solid role-hue rounded pill perched OUTSIDE top-left
-        // (`left: 8px; top: -18px; border-radius: 9px; background: var(--hue); color: #fff`).
-        let tag_label = match c.verb.as_deref() {
-            Some(v) if !v.is_empty() && v.chars().count() <= 20 => format!("{} · {v}", c.name),
-            _ => c.name.clone(),
+        // Tail-append Typing UX (ZERO rigid full-row `.afield` rectangle box!):
+        // Anchors at the active typing tail (right/caret end of the target rect) with a compact
+        // 3px × 28px role-hue breathing vertical pill caret (`tiny-skia`), and on save chords
+        // (`Ctrl+S` / `Cmd+S`) renders a clean emerald `#10B981` radial completion ripple + `✓`
+        // sparkle directly at the tail.
+        let save_chord = is_save_chord(c);
+        let tail_x = if c.target_progress.is_some() {
+            rx + (rw - 6.0 * scale).max(4.0) * c.display_progress.clamp(0.45, 0.98)
+        } else {
+            (rx + rw - 4.0 * scale).max(rx + 4.0 * scale)
         };
-        let tag_tw = measure_text(&tag_label);
-        let tag_pad_x = (9.0 * fscale).round() as i32;
-        let dot_w = (12.0 * fscale).round() as i32;
-        let tag_h = (20.0 * fscale).round() as i32;
-        let tag_w = (tag_tw + tag_pad_x * 2 + dot_w)
-            .min(((canvas.width as f32) * 0.60) as i32)
-            .max((64.0 * fscale) as i32);
-        let tag_x = (rx.round() as i32 + (8.0 * scale).round() as i32)
-            .clamp(6, (canvas.width - tag_w - 6).max(6));
-        let tag_y = (ry.round() as i32 - tag_h - (4.0 * scale).round() as i32)
-            .clamp(4, (canvas.height - tag_h - 4).max(4));
-        let tag_rad = (tag_h as f32) * 0.5;
-        let ink = Rgba::new(19, 36, 59, (240.0 * op) as u8);
+        let tail_cy = ry + rh.min(36.0 * scale) * 0.5;
         let verified_type = c.mood == SwarmGoopMood::Happy;
-        let (tr, tg, tb) = if verified_type {
-            (16, 185, 129)
-        } else {
-            (r, g, b)
-        };
-        canvas.fill_round_rect(
-            tag_x as f32,
-            tag_y as f32,
-            tag_w as f32,
-            tag_h as f32,
-            tag_rad,
-            Rgba::new(tr, tg, tb, (248.0 * op) as u8),
-        );
-        canvas.stroke_round_rect(
-            tag_x as f32,
-            tag_y as f32,
-            tag_w as f32,
-            tag_h as f32,
-            tag_rad,
-            (1.25 * scale).max(1.1),
-            ink,
-        );
-        // Tiny white mini-voxy eye dot inside left of pill
-        canvas.fill_circle(
-            tag_x as f32 + (9.5 * fscale),
-            tag_y as f32 + (tag_h as f32) * 0.5,
-            3.0 * fscale,
-            Rgba::new(255, 255, 255, (250.0 * op) as u8),
-        );
-        layouts.push(CursorTextLayout {
-            title_text: tag_label,
-            title_rect: [
-                tag_x + tag_pad_x + dot_w - (4.0 * fscale) as i32,
-                tag_y + (1.5 * fscale) as i32,
-                tag_x + tag_w - tag_pad_x + 4,
-                tag_y + tag_h - (2.0 * fscale) as i32,
-            ],
-            title_color: Some((255, 255, 255)),
-            detail_text: None,
-            detail_rect: None,
-            opacity: op,
-            detail_opacity: 0.0,
-            compact_font: true,
-        });
 
-        // Spec §B `caret .paw`: crisp 2px vertical role-hue caret + tiny white ink-outlined contact puck
-        // tapping cleanly underneath the caret edge!
-        if c.mood == SwarmGoopMood::Happy {
-            // Verified emerald checkmark `✓` at right inside edge of field
-            let ck_x = rx + rw - 16.0 * scale;
-            let ck_y = ry + rh * 0.5;
-            let ck_r = (6.0 * scale).min(rh * 0.32);
-            let ck_col = Rgba::new(16, 185, 129, (250.0 * op) as u8);
-            let ck_th = (2.1 * scale).max(1.6);
-            canvas.draw_line(
-                ck_x - ck_r * 0.6,
-                ck_y,
-                ck_x - ck_r * 0.1,
-                ck_y + ck_r * 0.55,
-                ck_th,
-                ck_col,
-            );
-            canvas.draw_line(
-                ck_x - ck_r * 0.1,
-                ck_y + ck_r * 0.55,
-                ck_x + ck_r * 0.72,
-                ck_y - ck_r * 0.48,
-                ck_th,
-                ck_col,
-            );
-        } else {
-            let progress_x = c
-                .target_progress
-                .map(|_| c.display_progress.clamp(0.08, 0.94))
-                .unwrap_or_else(|| 0.14 + 0.74 * (c.elapsed_secs * 0.24).fract());
-            let caret_x = rx + 12.0 * scale + (rw - 24.0 * scale).max(8.0) * progress_x;
-            let caret_h = (rh * 0.56).clamp(12.0 * scale, 22.0 * scale);
-            let caret_cy = ry + rh.min(36.0 * scale) * 0.5;
-            if (c.anim_phase * 2.8).sin() > -0.35 {
-                canvas.draw_line(
-                    caret_x,
-                    caret_cy - caret_h * 0.5,
-                    caret_x,
-                    caret_cy + caret_h * 0.5,
-                    (2.0 * scale).max(1.6),
-                    Rgba::new(r, g, b, (252.0 * op) as u8),
-                );
-            }
-            // Tiny white ink-outlined contact-puck paw bouncing cleanly beneath the caret!
-            let tap = (c.anim_phase * 5.2).sin().abs();
-            let puck_r = (4.2 * scale).clamp(3.2, 6.5);
-            let puck_y = caret_cy + caret_h * 0.5 + puck_r + 1.8 * scale + tap * 2.6 * scale;
-            let ink = Rgba::new(19, 36, 59, (242.0 * op) as u8);
-            canvas.fill_circle(
-                caret_x,
-                puck_y,
-                puck_r,
-                Rgba::new(255, 255, 255, (252.0 * op) as u8),
-            );
-            canvas.stroke_circle(caret_x, puck_y, puck_r, (1.25 * scale).max(1.0), ink);
-        }
+        render_typing_tail_caret(
+            canvas,
+            tail_x,
+            tail_cy,
+            c.role.as_deref(),
+            c.rgb,
+            save_chord,
+            verified_type,
+            c.anim_phase,
+            c.elapsed_secs,
+            scale,
+            op,
+        );
+
+        // Compact floating owner tag tucked cleanly above the typing tail (never a full-row box!)
+        let clean_name = sanitize_overlay_label(&c.name).unwrap_or_else(|| "Voxy".to_owned());
+        let clean_verb = c.verb.as_deref().and_then(sanitize_overlay_label);
+        let tag_label = match clean_verb.as_deref() {
+            Some(v) if !v.is_empty() && v.chars().count() <= 18 => format!("{clean_name} · {v}"),
+            _ => clean_name,
+        };
+        let pill_y = (tail_cy - 26.0 * scale - 10.0 * fscale).max(16.0);
+        draw_dcc_role_pill(
+            canvas,
+            tail_x,
+            pill_y,
+            &tag_label,
+            c.rgb,
+            verified_type || save_chord,
+            op,
+            fscale,
+            measure_text,
+            layouts,
+        );
         return;
     }
 
     if is_3d_object {
-        // Spec #dcc-ops `SelectionReticle` (ZERO interior tint fill — never tints the 3D viewport!):
-        // Double-stroked comic ink (`#13243B`) + role-hue outer corner brackets tightening onto
-        // the target bounds, subtle receding 3D depth corner hints, bottom-left X/Y/Z axis triad,
-        // and crisp `#11151D` `drawRolePill` perched cleanly ABOVE top-center of the bounding box!
-        let ink = Rgba::new(19, 36, 59, (242.0 * op) as u8);
-        let accent = Rgba::new(r, g, b, (248.0 * op) as u8);
-        let dx = (w * 0.10).clamp(10.0 * scale, 28.0 * scale);
-        let dy = -(h * 0.09).clamp(8.0 * scale, 22.0 * scale);
-        let bx = (x + dx).min((canvas.width as f32 - w - 4.0).max(4.0));
-        let by = (y + dy).max(4.0);
+        // Ultra-Crisp Studio Viewfinder (0 interior paint, ZERO closed 4-edge perimeter box,
+        // ZERO thick double-bracket `selection-corners`, ZERO heavy L-bars!):
+        // 4 delicate rounded short corner pins + 2 tiny exterior registration dots (TL & BR),
+        // exterior `draw_dcc_role_pill` intent badge, and whisper-thin dashed leader line to Dango!
+        let lock_t = (c.highlight_age_secs / 0.18).clamp(0.0, 1.0);
+        let lock_ease = 1.0 - (1.0 - lock_t).powi(3);
+        let lock_expand = (1.0 - lock_ease) * (12.0 * scale);
+        let lx = (x - lock_expand).max(4.0);
+        let ly = (y - lock_expand).max(4.0);
+        let lw = (w + lock_expand * 2.0).min((canvas.width as f32 - lx - 4.0).max(8.0));
+        let lh = (h + lock_expand * 2.0).min((canvas.height as f32 - ly - 4.0).max(8.0));
 
-        let front_corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
-        let back_corners = [(bx, by), (bx + w, by), (bx + w, by + h), (bx, by + h)];
+        let pill_cx = lx + lw * 0.5;
+        let pill_cy = (ly - 14.0 * fscale).max(16.0);
 
-        // 1. Lightweight receding 3D wireframe depth cues (back dashed + 4 corner struts, zero fill!)
-        let back_col = Rgba::new(r, g, b, ((82.0 + 18.0 * pulse) * op) as u8);
-        let back_th = (1.15 * scale).max(1.0);
-        for i in 0..4 {
-            let (x0, y0) = back_corners[i];
-            let (x1, y1) = back_corners[(i + 1) % 4];
-            canvas.draw_dashed_line(x0, y0, x1, y1, back_th, 5.0 * scale, 5.0 * scale, back_col);
-        }
-        let depth_col = Rgba::new(r, g, b, ((125.0 + 25.0 * pulse) * op) as u8);
-        let depth_th = (1.25 * scale).max(1.05);
-        for i in 0..4 {
-            let (fx, fy) = front_corners[i];
-            let (rx0, ry0) = back_corners[i];
-            canvas.draw_line(fx, fy, rx0, ry0, depth_th, depth_col);
-        }
+        // Whisper-thin dashed leader line from exterior intent badge edge toward Dango standoff
+        let dx = node.cx - pill_cx;
+        let dy = node.cy - pill_cy;
+        let dist = dx.hypot(dy);
+        let dango_standoff = node.r * 1.42;
+        let pill_standoff = 18.0 * fscale;
+        let leader_line = if dist > dango_standoff + pill_standoff + 8.0 * scale {
+            let ux = dx / dist;
+            let uy = dy / dist;
+            Some((
+                [pill_cx + ux * pill_standoff, pill_cy + uy * pill_standoff],
+                [node.cx - ux * dango_standoff, node.cy - uy * dango_standoff],
+            ))
+        } else {
+            None
+        };
 
-        // 2. Spec `drawCornerBrackets`: bold `#13243B` ink backing + vibrant `role_hue` outer L-brackets
-        let arm = (22.0 * scale).min(w * 0.24).min(h * 0.24).max(10.0 * scale);
-        let fg_th = (2.6 * scale).max(2.1);
-        let bg_th = fg_th + (2.0 * scale).max(1.6);
-        let brk_corners = [
-            (x, y, 1.0f32, 1.0f32),
-            (x + w, y, -1.0, 1.0),
-            (x, y + h, 1.0, -1.0),
-            (x + w, y + h, -1.0, -1.0),
-        ];
-        for (cx0, cy0, sx, sy) in brk_corners {
-            canvas.draw_line(cx0, cy0, cx0 + sx * arm, cy0, bg_th, ink);
-            canvas.draw_line(cx0, cy0, cx0, cy0 + sy * arm, bg_th, ink);
-        }
-        for (cx0, cy0, sx, sy) in brk_corners {
-            canvas.draw_line(cx0, cy0, cx0 + sx * arm, cy0, fg_th, accent);
-            canvas.draw_line(cx0, cy0, cx0, cy0 + sy * arm, fg_th, accent);
-        }
+        render_studio_viewfinder(canvas, [lx, ly, lw, lh], (r, g, b), leader_line, scale, op);
 
-        // 3. Thin hairline perimeter connecting the 4 brackets (zero interior tint!)
-        canvas.stroke_round_rect(
-            x,
-            y,
-            w,
-            h,
-            2.5 * scale,
-            (1.1 * scale).max(1.0),
-            Rgba::new(r, g, b, (118.0 * op) as u8),
-        );
-
-        // 4. Mini X/Y/Z axis triad at bottom-left corner (keeps center 100% unobstructed!)
-        let ax_len = (16.0 * scale).min(w * 0.22).min(h * 0.22).max(10.0 * scale);
-        let ax0 = x + 10.0 * scale;
-        let ay0 = y + h - 10.0 * scale;
-        let ax_th = (2.0 * scale).max(1.5);
-        canvas.draw_line(
-            ax0,
-            ay0,
-            ax0 + ax_len,
-            ay0,
-            ax_th,
-            Rgba::new(239, 68, 68, (238.0 * op) as u8),
-        );
-        canvas.draw_line(
-            ax0,
-            ay0,
-            ax0,
-            ay0 - ax_len,
-            ax_th,
-            Rgba::new(34, 197, 94, (238.0 * op) as u8),
-        );
-        canvas.draw_line(
-            ax0,
-            ay0,
-            ax0 + ax_len * 0.62,
-            ay0 - ax_len * 0.52,
-            ax_th,
-            Rgba::new(59, 130, 246, (238.0 * op) as u8),
-        );
-        canvas.fill_circle(
-            ax0,
-            ay0,
-            2.4 * scale,
-            Rgba::new(255, 255, 255, (245.0 * op) as u8),
-        );
-
-        // 5. Spec `drawRolePill` perched cleanly ABOVE top-center of bounding box!
+        // Exterior `draw_dcc_role_pill` intent badge perched cleanly above top-center
         let verified = c.mood == SwarmGoopMood::Happy;
-        let obj_lbl = c
+        let raw_lbl = c
             .signal
             .as_ref()
             .and_then(|s| s.badge.as_deref())
             .or(c.verb.as_deref())
-            .unwrap_or(&c.name);
+            .and_then(sanitize_overlay_label)
+            .unwrap_or_else(|| {
+                sanitize_overlay_label(&c.name).unwrap_or_else(|| "Voxy".to_owned())
+            });
+        let clean_name = sanitize_overlay_label(&c.name).unwrap_or_else(|| "Voxy".to_owned());
         let pill_text = if verified {
-            if obj_lbl.ends_with('✓') {
-                obj_lbl.to_owned()
+            if raw_lbl.ends_with('✓') {
+                raw_lbl
             } else {
-                format!("{obj_lbl} ✓")
+                format!("{raw_lbl} ✓")
             }
-        } else if obj_lbl.is_empty() || obj_lbl == c.name || obj_lbl.starts_with(&c.name) {
-            obj_lbl.to_owned()
+        } else if raw_lbl.is_empty() || raw_lbl == clean_name || raw_lbl.starts_with(&clean_name) {
+            raw_lbl
         } else {
-            format!("{} · {obj_lbl}", c.name)
+            format!("{clean_name} · {raw_lbl}")
         };
         draw_dcc_role_pill(
             canvas,
-            x + w * 0.5,
-            (by - 14.0 * fscale).max(16.0),
+            pill_cx,
+            pill_cy,
             &pill_text,
             c.rgb,
             verified,
@@ -3289,7 +4039,7 @@ fn draw_agent_selection_and_edit_fx(
             .as_ref()
             .and_then(|s| s.intensity)
             .unwrap_or_else(|| 0.35 + 0.45 * (0.5 + 0.5 * (c.anim_phase * 1.4).sin()))
-            .clamp(0.05, 0.95);
+            .clamp(0.0, 1.0);
         canvas.stroke_round_rect(
             rx,
             ry,
@@ -3299,8 +4049,8 @@ fn draw_agent_selection_and_edit_fx(
             (1.6 * scale).max(1.3),
             Rgba::new(r, g, b, (185.0 * op) as u8),
         );
-        // Playhead line (`#38BDF8`) + stamped keyframe diamond (`◆`) at active frame!
-        let play_x = rx + 10.0 * scale + (rw - 20.0 * scale).max(12.0) * frac;
+        // Playhead line (`#38BDF8`) + stamped keyframe diamond (`◆`) at exact calibrated frame!
+        let play_x = rx + rw * frac;
         let mid_y = ry + rh * 0.5;
         canvas.draw_line(
             play_x,
@@ -3318,36 +4068,39 @@ fn draw_agent_selection_and_edit_fx(
             (play_x - kr, mid_y),
         ];
         canvas.fill_and_stroke_polygon(&dia, accent, ink, (1.4 * scale).max(1.1));
-        // Role pill perched cleanly above playhead
-        let base_lbl = c
-            .signal
-            .as_ref()
-            .and_then(|s| s.badge.as_deref())
-            .or(c.verb.as_deref())
-            .unwrap_or("Timeline");
-        let tl_text = if verified {
-            if base_lbl.ends_with('✓') {
-                format!("◆ {base_lbl}")
+        // Role pill perched cleanly above playhead — suppressed when already displayed in
+        // the top-center Dynamic Island so the playhead Dango & Mini Mouse stay 100% unobstructed!
+        if !suppress_timeline_pill {
+            let base_lbl = c
+                .signal
+                .as_ref()
+                .and_then(|s| s.badge.as_deref())
+                .or(c.verb.as_deref())
+                .unwrap_or("Timeline");
+            let tl_text = if verified {
+                if base_lbl.ends_with('✓') {
+                    format!("◆ {base_lbl}")
+                } else {
+                    format!("◆ {base_lbl} ✓")
+                }
+            } else if base_lbl == c.name || base_lbl.starts_with(&c.name) {
+                base_lbl.to_owned()
             } else {
-                format!("◆ {base_lbl} ✓")
-            }
-        } else if base_lbl == c.name || base_lbl.starts_with(&c.name) {
-            base_lbl.to_owned()
-        } else {
-            format!("{} · {base_lbl}", c.name)
-        };
-        draw_dcc_role_pill(
-            canvas,
-            play_x,
-            (ry - 14.0 * fscale).max(16.0),
-            &tl_text,
-            c.rgb,
-            verified,
-            op,
-            fscale,
-            measure_text,
-            layouts,
-        );
+                format!("{} · {base_lbl}", c.name)
+            };
+            draw_dcc_role_pill(
+                canvas,
+                play_x,
+                (ry - 14.0 * fscale).max(16.0),
+                &tl_text,
+                c.rgb,
+                verified,
+                op,
+                fscale,
+                measure_text,
+                layouts,
+            );
+        }
         return;
     }
 
@@ -3372,7 +4125,18 @@ fn draw_agent_selection_and_edit_fx(
         Rgba::new(r, g, b, ((215.0 + 30.0 * pulse) * op) as u8),
     );
 
-    // 2. Crisp `#13243B`-backed 4-corner selection brackets
+    // 2. Crisp `#13243B`-backed 4-corner selection brackets with 0..180ms lock-in ease
+    let lock_t = (c.highlight_age_secs / 0.18).clamp(0.0, 1.0);
+    let lock_ease = 1.0 - (1.0 - lock_t).powi(3);
+    let lock_expand = if c.tool == SwarmCursorTool::Click {
+        (1.0 - lock_ease) * (12.0 * scale)
+    } else {
+        0.0
+    };
+    let lx = (x - lock_expand).max(3.0);
+    let ly = (y - lock_expand).max(3.0);
+    let lw = (w + lock_expand * 2.0).min((canvas.width as f32 - lx - 3.0).max(8.0));
+    let lh = (h + lock_expand * 2.0).min((canvas.height as f32 - ly - 3.0).max(8.0));
     let brk = (10.0 * scale).min(w * 0.24).min(h * 0.24).max(5.0 * scale);
     let brk_th = (2.2 * scale).max(1.7);
     let hi = Rgba::new(
@@ -3382,16 +4146,26 @@ fn draw_agent_selection_and_edit_fx(
         (248.0 * op) as u8,
     );
     let corners = [
-        (x, y, 1.0f32, 1.0f32),
-        (x + w, y, -1.0, 1.0),
-        (x, y + h, 1.0, -1.0),
-        (x + w, y + h, -1.0, -1.0),
+        (lx, ly, 1.0f32, 1.0f32),
+        (lx + lw, ly, -1.0, 1.0),
+        (lx, ly + lh, 1.0, -1.0),
+        (lx + lw, ly + lh, -1.0, -1.0),
     ];
     for (cx0, cy0, sx, sy) in corners {
         canvas.draw_line(cx0, cy0, cx0 + sx * brk, cy0, brk_th + 1.5 * scale, ink);
         canvas.draw_line(cx0, cy0, cx0, cy0 + sy * brk, brk_th + 1.5 * scale, ink);
         canvas.draw_line(cx0, cy0, cx0 + sx * brk, cy0, brk_th, hi);
         canvas.draw_line(cx0, cy0, cx0, cy0 + sy * brk, brk_th, hi);
+    }
+    if c.tool == SwarmCursorTool::Click {
+        draw_comic_impact_ticks(
+            canvas,
+            lx + lw + 2.5 * scale,
+            ly - 2.5 * scale,
+            (r, g, b),
+            op * (0.72 + 0.28 * (1.0 - lock_t)).clamp(0.0, 1.0),
+            scale,
+        );
     }
 
     // 3. Property / slider edit effect: live role-hued scrub track + glowing thumb bead + role pill above
@@ -3536,12 +4310,117 @@ fn draw_dcc_role_pill(
     });
 }
 
+/// Sleek compact 2-line **Work-Station Card** perched right beside the Dango during long-running
+/// export / import / compile tasks (`#161D28` 90% translucent dark glass, `1.5px` role-hue border):
+/// - Line 1: clean humanized task label (e.g. `导入 60 帧刚体破碎缓存`)
+/// - Line 2: sleek horizontal progress bar (`4px` rounded track + role-hue gradient fill) + percentage (`68%`)
+#[allow(clippy::too_many_arguments)]
+fn draw_workstation_progress_card(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    pr: &super::vector_pack::ProgressRingConfig,
+    scale: f32,
+    fscale: f32,
+    measure_text: &mut dyn FnMut(&str) -> i32,
+    layouts: &mut Vec<CursorTextLayout>,
+) {
+    let op = node.opacity;
+    if op <= 0.04 {
+        return;
+    }
+    let frac = effective_progress_fraction(c);
+    let pct = (frac * 100.0).round().clamp(1.0, 99.0) as i32;
+    let pct_text = format!("{pct}%");
+
+    let raw_label = c
+        .signal
+        .as_ref()
+        .and_then(|s| s.badge.as_deref())
+        .and_then(sanitize_overlay_label)
+        .or_else(|| c.verb.as_deref().and_then(sanitize_overlay_label))
+        .or_else(|| c.detail.as_deref().and_then(sanitize_overlay_label))
+        .unwrap_or_else(|| sanitize_overlay_label(&c.name).unwrap_or_else(|| "Voxy".to_owned()));
+
+    let pad_x = (11.0 * fscale).round();
+    let pad_y = (7.0 * fscale).round();
+    let min_w = (pr.card_min_width_px * fscale).max(120.0 * fscale);
+    let max_w = ((canvas.width as f32) * 0.46).max(min_w);
+    let mut title_text = raw_label;
+    let mut tw = measure_text(&title_text) as f32;
+    if tw + pad_x * 2.0 > max_w && title_text.chars().count() > 16 {
+        let trimmed: String = title_text.chars().take(18).collect();
+        title_text = format!("{trimmed}…");
+        tw = measure_text(&title_text) as f32;
+    }
+    let card_w = (tw + pad_x * 2.0).clamp(min_w, max_w).round();
+    let card_h = (42.0 * fscale).round().max(34.0);
+
+    let ring_r = (node.r * pr.radius_mul).max(node.r + 8.0 * scale);
+    let gap = 12.0 * scale;
+    let right_x = node.cx + ring_r + gap;
+    let card_x = if right_x + card_w <= canvas.width as f32 - 8.0 {
+        right_x
+    } else {
+        (node.cx - ring_r - gap - card_w).clamp(8.0, (canvas.width as f32 - card_w - 8.0).max(8.0))
+    };
+    let card_y =
+        (node.cy - card_h * 0.5).clamp(8.0, (canvas.height as f32 - card_h - 8.0).max(8.0));
+
+    let pct_w = (measure_text(&pct_text) as f32).max(28.0 * fscale);
+    let bar_h = (4.0 * fscale).clamp(3.0, 6.0);
+    let bar_x = card_x + pad_x;
+    let bar_w = (card_w - pad_x * 2.0 - pct_w - 8.0 * fscale).max(36.0 * fscale);
+    let line2_mid_y = card_y + card_h - pad_y - 5.0 * fscale;
+    let bar_y = line2_mid_y - bar_h * 0.5;
+
+    render_workstation_card(
+        canvas,
+        [card_x, card_y, card_w, card_h],
+        [bar_x, bar_y, bar_w, bar_h],
+        frac,
+        c.rgb,
+        fscale,
+        op,
+    );
+
+    let cx_i = card_x.round() as i32;
+    let cy_i = card_y.round() as i32;
+    let cw_i = card_w.round() as i32;
+    let ch_i = card_h.round() as i32;
+    let pad_xi = pad_x as i32;
+    let pct_xi = (bar_x + bar_w + 6.0 * fscale).round() as i32;
+    let line2_top = (card_y + card_h * 0.50).round() as i32;
+
+    layouts.push(CursorTextLayout {
+        title_text,
+        title_rect: [
+            cx_i + pad_xi,
+            cy_i + (5.0 * fscale) as i32,
+            cx_i + cw_i - pad_xi + 4,
+            cy_i + (card_h * 0.55) as i32,
+        ],
+        title_color: Some((248, 250, 252)),
+        detail_text: Some(pct_text),
+        detail_rect: Some([
+            pct_xi,
+            line2_top,
+            cx_i + cw_i - pad_xi + 6,
+            cy_i + ch_i - (3.0 * fscale) as i32,
+        ]),
+        opacity: op,
+        detail_opacity: 1.0,
+        compact_font: true,
+    });
+}
+
 /// Comic / manga entrance burst ("PON!"), surprise `!` props, and anime speed lines.
 fn draw_comic_entrance_and_motion_fx(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
     node: &CompanionNode,
     scale: f32,
+    skip_legacy_speed_lines: bool,
 ) {
     let op = node.opacity;
     if op <= 0.04 || node.is_latched {
@@ -3611,11 +4490,12 @@ fn draw_comic_entrance_and_motion_fx(
         canvas.fill_circle(bx, by + bar_w * 0.90, bar_w * 0.65, coral);
     }
 
-    // 3. Crisp anime speed lines when dashing across the viewport
+    // 3. Crisp anime speed lines when dashing across the viewport (for non-Fold skins;
+    //    Fold Clay Dango uses `render_motion_blur_dash`'s tapered tiny-skia wind wisps!)
     let vx = c.vx as f32;
     let vy = c.vy as f32;
     let spd = vx.hypot(vy);
-    if spd > 135.0 {
+    if !skip_legacy_speed_lines && spd > 135.0 {
         let ux = -vx / spd;
         let uy = -vy / spd;
         let px = -uy;
@@ -3703,6 +4583,9 @@ fn draw_voxy_paws(
             | SwarmCursorTool::Drag
             | SwarmCursorTool::Brush
             | SwarmCursorTool::RigAxis
+            | SwarmCursorTool::Gizmo
+            | SwarmCursorTool::Marquee
+            | SwarmCursorTool::Relay
     ) || c.pulses.iter().any(|p| p.age_secs < 0.28);
 
     // Spec §B `statusKey`: 2 tactile cream mechanical keycaps (`#FFF8E8` + `#A3AFB3` 3D skirt +
@@ -3938,9 +4821,10 @@ fn draw_voxy_paws(
     }
 }
 
-/// Floating 3D keycap badges & role-colored typed text ink (Spec §10 B `inkLab`).
+/// Floating 3D keycap badges & smooth `tiny-skia` elastic parabolic Bezier output arc
+/// launching from the active typing tail!
 /// Single keystrokes pop as crisp pure-white `#FFFFFF` keycaps with `#111318` 3D lip & dark ink;
-/// Hotkey chords (`Ctrl + S`) fuse into ONE unified role-hue (`c.rgb`) block with bold white text!
+/// Hotkey chords (`Ctrl + S`) fuse into ONE unified role-hue (or emerald `#10B981` on save) block!
 fn draw_floating_keycaps(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
@@ -3954,10 +4838,7 @@ fn draw_floating_keycaps(
     let key_h = (22.0 * fscale).round() as i32;
     let pad_x = (9.0 * fscale).round() as i32;
     let depth = (2.4 * fscale).round().max(2.0);
-    let ink = Rgba::new(17, 19, 24, (248.0 * op) as u8);
 
-    // Spec §10 B: hotkey chords combine into ONE unified `Ctrl + S` role-hue block;
-    // single keystrokes pop individually as crisp white `#FFFFFF` keycaps.
     let label_text = if is_hotkey_chord {
         c.keys.join(" + ")
     } else {
@@ -3968,35 +4849,107 @@ fn draw_floating_keycaps(
     }
     let kw = (measure_text(&label_text) + pad_x * 2).max((26.0 * fscale).round() as i32);
 
-    // Spec §B: released keycap pops cleanly UP & OUTWARD from Voxy's shoulder
-    let bob = ((c.anim_phase * 3.4).sin() * 2.8 * fscale).round() as i32;
-    let anchor_x = if node.cx + node.r * 1.2 + kw as f32 * 0.5 < canvas.width as f32 - 12.0 {
-        node.cx as i32 + (node.r * 1.05) as i32
+    // Anchor launch origin at the active typing tail (or Dango shoulder if no rect)
+    let (tail_x, tail_cy) =
+        compute_typing_tail(c, node, canvas.width as f32, canvas.height as f32, fscale);
+
+    let save_chord = is_save_chord(c);
+    let (arc_dx, arc_dy, eff_op, launch_cycle) = if is_hotkey_chord {
+        let spring = (c.anim_phase * 3.8).sin() * 3.2 * fscale;
+        (
+            (18.0 * fscale).round() as i32,
+            (-36.0 * fscale + spring).round() as i32,
+            op,
+            (c.elapsed_secs * 1.45).fract(),
+        )
     } else {
-        node.cx as i32 - kw / 2
+        let cycle = (c.elapsed_secs * 1.65).fract();
+        let pop_in = (cycle / 0.16).clamp(0.0, 1.0);
+        // Elastic spring overshoot bounce along the parabolic ascent
+        let spring_bounce = 1.0 - (-cycle * 6.5).exp() * (cycle * 14.0).cos() * 0.28;
+        let tail_fade = if cycle > 0.80 {
+            ((1.0 - cycle) / 0.20).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let dx = ((14.0 + cycle * 24.0) * fscale * spring_bounce).round() as i32;
+        let dy =
+            -((28.0 + 4.0 * cycle * (1.0 - cycle) * 22.0 + cycle * 12.0) * fscale).round() as i32;
+        (dx, dy, op * (0.40 + 0.60 * pop_in) * tail_fade, cycle)
     };
-    let cur_x = anchor_x.clamp(8, (canvas.width - kw - 8).max(8));
-    let base_y = (node.cy as i32 - (node.r * 1.35) as i32 - key_h - (6.0 * fscale) as i32 + bob)
-        .clamp(8, (canvas.height - key_h - 10).max(8));
+    if eff_op <= 0.03 {
+        return;
+    }
+
+    // Prefer launching outward to the right of the typing tail; flip left near right window edge
+    let launch_dir = if tail_x + kw as f32 + 44.0 * fscale < canvas.width as f32 - 10.0 {
+        1.0f32
+    } else {
+        -1.0f32
+    };
+    let desired_x = if launch_dir > 0.0 {
+        tail_x as i32 + arc_dx
+    } else {
+        tail_x as i32 - kw - arc_dx
+    };
+    let cur_x = desired_x.clamp(8, (canvas.width - kw - 8).max(8));
+    let base_y =
+        (tail_cy as i32 + arc_dy - key_h / 2).clamp(8, (canvas.height - key_h - 10).max(8));
 
     let kx = cur_x as f32;
     let ky = base_y as f32;
     let kw_f = kw as f32;
     let kh_f = key_h as f32;
     let rad = 5.0 * fscale;
+    let ink_eff = Rgba::new(17, 19, 24, (248.0 * eff_op) as u8);
+
+    // Smooth anti-aliased `tiny-skia` elastic parabolic Bezier output arc from typing tail -> keycap!
+    render_typing_output_arc(
+        canvas,
+        tail_x,
+        tail_cy - 6.0 * fscale,
+        kx + kw_f * 0.5,
+        ky + kh_f * 0.65,
+        c.role.as_deref(),
+        c.rgb,
+        save_chord,
+        launch_cycle,
+        c.elapsed_secs,
+        fscale,
+        eff_op,
+    );
+
+    // Emerald pulse halo around unified `Ctrl + S` / `Cmd + S` save chord keycap
+    if is_hotkey_chord && save_chord {
+        let wave = (c.elapsed_secs * 1.65).fract();
+        let expand = (2.0 + wave * 6.5) * fscale;
+        canvas.stroke_round_rect(
+            (kx - expand).max(2.0),
+            (ky - expand).max(2.0),
+            kw_f + expand * 2.0,
+            kh_f + depth + expand * 2.0,
+            rad + expand * 0.5,
+            (1.9 * fscale).max(1.4),
+            Rgba::new(16, 185, 129, ((1.0 - wave) * 205.0 * eff_op) as u8),
+        );
+    }
 
     // Solid `#111318` hard comic 3D bottom lip (`roundRect(x, y + 2, bw, bh, 4)`)
-    canvas.fill_round_rect(kx, ky + depth, kw_f, kh_f, rad, ink);
+    canvas.fill_round_rect(kx, ky + depth, kw_f, kh_f, rad, ink_eff);
     let (face_col, text_col) = if is_hotkey_chord {
+        let (kr, kg, kb) = if save_chord { (16, 185, 129) } else { c.rgb };
         (
-            Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (252.0 * op) as u8),
+            Rgba::new(kr, kg, kb, (252.0 * eff_op) as u8),
             (255, 255, 255),
         )
     } else {
-        (Rgba::new(255, 255, 255, (254.0 * op) as u8), (17, 19, 24))
+        (
+            Rgba::new(255, 255, 255, (254.0 * eff_op) as u8),
+            (17, 19, 24),
+        )
     };
     canvas.fill_round_rect(kx, ky, kw_f, kh_f, rad, face_col);
-    canvas.stroke_round_rect(kx, ky, kw_f, kh_f, rad, (1.35 * fscale).max(1.2), ink);
+    canvas.stroke_round_rect(kx, ky, kw_f, kh_f, rad, (1.35 * fscale).max(1.2), ink_eff);
 
     let ky_i = ky.round() as i32;
     layouts.push(CursorTextLayout {
@@ -4010,10 +4963,579 @@ fn draw_floating_keycaps(
         title_color: Some(text_col),
         detail_text: None,
         detail_rect: None,
-        opacity: op,
+        opacity: eff_op,
         detail_opacity: 0.0,
         compact_font: true,
     });
+}
+
+/// Detect whether the active typing/keycap interaction is a Save hotkey chord (`Ctrl+S` / `Cmd+S`).
+fn is_save_chord(c: &ActiveSwarmCursor) -> bool {
+    if c.keys.len() >= 2 {
+        let has_mod = c.keys.iter().any(|k| {
+            let l = k.trim().to_ascii_lowercase();
+            matches!(
+                l.as_str(),
+                "ctrl" | "control" | "cmd" | "command" | "meta" | "⌘"
+            )
+        });
+        let has_s = c.keys.iter().any(|k| k.trim().eq_ignore_ascii_case("s"));
+        if has_mod && has_s {
+            return true;
+        }
+    }
+    for text in [
+        c.signal.as_ref().and_then(|s| s.badge.as_deref()),
+        c.verb.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let compact: String = text
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .map(|ch| ch.to_ascii_lowercase())
+            .collect();
+        if compact.contains("ctrl+s") || compact.contains("cmd+s") || compact.contains("⌘+s") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Draw 3 subtle outer comic impact ticks (`comicImpact`) strictly outside the top-right corner.
+fn draw_comic_impact_ticks(
+    canvas: &mut Canvas<'_>,
+    origin_x: f32,
+    origin_y: f32,
+    rgb: (u8, u8, u8),
+    op: f32,
+    scale: f32,
+) {
+    if op <= 0.04 {
+        return;
+    }
+    let ink = Rgba::new(19, 36, 59, (220.0 * op) as u8);
+    let col = Rgba::new(rgb.0, rgb.1, rgb.2, (240.0 * op) as u8);
+    let th = (1.75 * scale).max(1.3);
+    // 3 radiating outer ticks pointing up-right (`-70°`, `-44°`, `-18°` in screen space)
+    let ticks: [(f32, f32, f32); 3] = [
+        (-70.0f32.to_radians(), 4.0 * scale, 12.5 * scale),
+        (-44.0f32.to_radians(), 4.5 * scale, 15.0 * scale),
+        (-18.0f32.to_radians(), 4.0 * scale, 12.0 * scale),
+    ];
+    for (ang, r0, r1) in ticks {
+        let x0 = origin_x + ang.cos() * r0;
+        let y0 = origin_y + ang.sin() * r0;
+        let x1 = origin_x + ang.cos() * r1;
+        let y1 = origin_y + ang.sin() * r1;
+        canvas.draw_line(x0, y0, x1, y1, th + 1.4 * scale, ink);
+        canvas.draw_line(x0, y0, x1, y1, th, col);
+    }
+}
+
+/// Draw a small crisp arrowhead at `(tx, ty)` pointing along unit vector `(ux, uy)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_arrow_head(
+    canvas: &mut Canvas<'_>,
+    tx: f32,
+    ty: f32,
+    ux: f32,
+    uy: f32,
+    size: f32,
+    fill: Rgba,
+    ink: Rgba,
+    scale: f32,
+) {
+    let px = -uy;
+    let py = ux;
+    let bx = tx - ux * size;
+    let by = ty - uy * size;
+    let wing = size * 0.48;
+    let pts = [
+        (tx, ty),
+        (bx + px * wing, by + py * wing),
+        (bx - px * wing, by - py * wing),
+    ];
+    canvas.fill_and_stroke_polygon(&pts, fill, ink, (1.1 * scale).max(1.0));
+}
+
+/// Spec `#dcc-ops` `GizmoTransform`: 3-axis color-coded (`#EF4444` X / `#22C55E` Y / `#3B82F6` Z)
+/// arrows/arcs/scale-handles around the target center + subtle dashed ghost preview outline +
+/// clean, understated fact chip showing `delta` (e.g. `旋转 Y +180°` or `粗糙度 0.22 → 0.06`).
+#[allow(clippy::too_many_arguments)]
+fn draw_gizmo_transform_fx(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    rx: f32,
+    ry: f32,
+    rw: f32,
+    rh: f32,
+    scale: f32,
+    fscale: f32,
+    measure_text: &mut dyn FnMut(&str) -> i32,
+    layouts: &mut Vec<CursorTextLayout>,
+) {
+    let op = c.opacity;
+    if op <= 0.04 {
+        return;
+    }
+    let modifier = c
+        .signal
+        .as_ref()
+        .and_then(|s| s.modifier.as_deref())
+        .unwrap_or("translate");
+    let mut parts = modifier.splitn(2, ':');
+    let mode_str = parts.next().unwrap_or("translate").to_ascii_lowercase();
+    let active_axis = parts.next().unwrap_or("").to_ascii_uppercase();
+
+    let gx = rx + rw * 0.5;
+    let gy = ry + rh * 0.5;
+    let gizmo_r = (rw.min(rh) * 0.36).clamp(24.0 * scale, 62.0 * scale);
+    let ink = Rgba::new(19, 36, 59, (238.0 * op) as u8);
+    let sweep = (c.anim_phase * 1.4).sin();
+
+    // 1. Subtle dashed ghost preview outline (0 interior paint!)
+    let (ghost_dx, ghost_dy, ghost_scale) = match mode_str.as_str() {
+        "rotate" => (sweep * 4.5 * scale, -3.5 * scale, 1.0f32),
+        "scale" => (0.0, 0.0, 1.0 + 0.08 * (0.5 + 0.5 * sweep)),
+        _ => (
+            if active_axis.contains('X') {
+                (10.0 + 5.0 * sweep) * scale
+            } else {
+                6.0 * scale
+            },
+            if active_axis.contains('Y') {
+                -(10.0 + 5.0 * sweep) * scale
+            } else {
+                -5.0 * scale
+            },
+            1.0f32,
+        ),
+    };
+    let gw = rw * ghost_scale;
+    let gh = rh * ghost_scale;
+    let g_left = (gx - gw * 0.5 + ghost_dx).clamp(4.0, (canvas.width as f32 - 12.0).max(4.0));
+    let g_top = (gy - gh * 0.5 + ghost_dy).clamp(4.0, (canvas.height as f32 - 12.0).max(4.0));
+    let g_right = (g_left + gw).min((canvas.width as f32 - 4.0).max(g_left + 4.0));
+    let g_bottom = (g_top + gh).min((canvas.height as f32 - 4.0).max(g_top + 4.0));
+    let ghost_col = Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (118.0 * op) as u8);
+    let ghost_th = (1.35 * scale).max(1.1);
+    let dash = 5.5 * scale;
+    let gap = 4.5 * scale;
+    canvas.draw_dashed_line(
+        g_left, g_top, g_right, g_top, ghost_th, dash, gap, ghost_col,
+    );
+    canvas.draw_dashed_line(
+        g_right, g_top, g_right, g_bottom, ghost_th, dash, gap, ghost_col,
+    );
+    canvas.draw_dashed_line(
+        g_right, g_bottom, g_left, g_bottom, ghost_th, dash, gap, ghost_col,
+    );
+    canvas.draw_dashed_line(
+        g_left, g_bottom, g_left, g_top, ghost_th, dash, gap, ghost_col,
+    );
+
+    // Axis color coding: X = #EF4444, Y = #22C55E, Z = #3B82F6
+    let axis_alpha = |ch: char| -> f32 {
+        if active_axis.is_empty() || active_axis.contains(ch) {
+            1.0
+        } else {
+            0.55
+        }
+    };
+    let x_a = axis_alpha('X');
+    let y_a = axis_alpha('Y');
+    let z_a = axis_alpha('Z');
+    let col_x = Rgba::new(239, 68, 68, (248.0 * x_a * op) as u8);
+    let col_y = Rgba::new(34, 197, 94, (248.0 * y_a * op) as u8);
+    let col_z = Rgba::new(59, 130, 246, (248.0 * z_a * op) as u8);
+
+    // 2. Declarative `effects.v1.json` `joint-arc` / `axis-ghost` accent + 3-axis color-coded handles
+    let fx_id = if mode_str == "rotate" {
+        "joint-arc"
+    } else {
+        "axis-ghost"
+    };
+    let fx_frame = ((c.elapsed_secs * 5.0) as usize) % 3;
+    let _ = render_fx_recipe(
+        canvas,
+        fx_id,
+        gx,
+        gy,
+        (gizmo_r * 2.2).max(52.0 * scale),
+        fx_frame,
+        c.role.as_deref(),
+        Some(c.rgb),
+        0.0,
+        false,
+        op * 0.72,
+    );
+
+    match mode_str.as_str() {
+        "rotate" => {
+            // Outer Z gimbal circle (`#3B82F6`)
+            let z_th = if z_a > 0.8 { 2.6 * scale } else { 1.8 * scale };
+            canvas.stroke_circle(
+                gx,
+                gy,
+                gizmo_r,
+                z_th + 1.4 * scale,
+                ink.with_alpha_scale(z_a),
+            );
+            canvas.stroke_circle(gx, gy, gizmo_r, z_th, col_z);
+            // X vertical-tilted ellipse arc (`#EF4444`) & Y horizontal-tilted ellipse arc (`#22C55E`)
+            let segs = 28usize;
+            for (rx_m, ry_m, col, a_w) in [
+                (0.42f32, 0.96f32, col_x, x_a),
+                (0.96f32, 0.42f32, col_y, y_a),
+            ] {
+                let th = if a_w > 0.8 { 2.6 * scale } else { 1.8 * scale };
+                let mut prev = (gx + gizmo_r * rx_m, gy);
+                for s in 1..=segs {
+                    let ang = (s as f32 / segs as f32) * std::f32::consts::TAU;
+                    let nx = gx + ang.cos() * gizmo_r * rx_m;
+                    let ny = gy + ang.sin() * gizmo_r * ry_m;
+                    canvas.draw_line(
+                        prev.0,
+                        prev.1,
+                        nx,
+                        ny,
+                        th + 1.3 * scale,
+                        ink.with_alpha_scale(a_w * 0.85),
+                    );
+                    canvas.draw_line(prev.0, prev.1, nx, ny, th, col);
+                    prev = (nx, ny);
+                }
+            }
+            // Active rotation sweep indicator tick
+            let active_ang = -0.6 + sweep * 0.85;
+            let (arx, ary, acol) = if active_axis.contains('X') {
+                (0.42, 0.96, col_x)
+            } else if active_axis.contains('Z') {
+                (1.0, 1.0, col_z)
+            } else {
+                (0.96, 0.42, col_y)
+            };
+            let tx = gx + active_ang.cos() * gizmo_r * arx;
+            let ty = gy + active_ang.sin() * gizmo_r * ary;
+            let tang_x = -active_ang.sin() * arx;
+            let tang_y = active_ang.cos() * ary;
+            let tlen = tang_x.hypot(tang_y).max(1e-4);
+            draw_arrow_head(
+                canvas,
+                tx,
+                ty,
+                tang_x / tlen,
+                tang_y / tlen,
+                (7.5 * scale).max(6.0),
+                acol,
+                ink,
+                scale,
+            );
+        }
+        "scale" => {
+            let axes = [
+                (1.0f32, 0.0f32, col_x, x_a),
+                (0.0, -1.0, col_y, y_a),
+                (0.68, 0.50, col_z, z_a),
+            ];
+            let handle_sz = (7.2 * scale).max(5.6);
+            for (ux, uy, col, a_w) in axes {
+                let len = gizmo_r * (1.0 + if a_w > 0.8 { 0.12 * sweep } else { 0.0 });
+                let ex = gx + ux * len;
+                let ey = gy + uy * len;
+                let th = if a_w > 0.8 { 2.7 * scale } else { 1.9 * scale };
+                canvas.draw_line(gx, gy, ex, ey, th + 1.5 * scale, ink.with_alpha_scale(a_w));
+                canvas.draw_line(gx, gy, ex, ey, th, col);
+                canvas.fill_round_rect(
+                    ex - handle_sz * 0.5,
+                    ey - handle_sz * 0.5,
+                    handle_sz,
+                    handle_sz,
+                    1.6 * scale,
+                    col,
+                );
+                canvas.stroke_round_rect(
+                    ex - handle_sz * 0.5,
+                    ey - handle_sz * 0.5,
+                    handle_sz,
+                    handle_sz,
+                    1.6 * scale,
+                    (1.2 * scale).max(1.0),
+                    ink.with_alpha_scale(a_w),
+                );
+            }
+        }
+        _ => {
+            // Translate: 3 color-coded axis arrows (+X red, +Y green, +Z blue)
+            let axes = [
+                (1.0f32, 0.0f32, col_x, x_a),
+                (0.0, -1.0, col_y, y_a),
+                (0.68, 0.50, col_z, z_a),
+            ];
+            let head_sz = (8.2 * scale).max(6.4);
+            for (ux, uy, col, a_w) in axes {
+                let len = gizmo_r * (1.0 + if a_w > 0.8 { 0.10 * sweep } else { 0.0 });
+                let ex = gx + ux * len;
+                let ey = gy + uy * len;
+                let th = if a_w > 0.8 { 2.7 * scale } else { 1.9 * scale };
+                canvas.draw_line(gx, gy, ex, ey, th + 1.5 * scale, ink.with_alpha_scale(a_w));
+                canvas.draw_line(gx, gy, ex, ey, th, col);
+                draw_arrow_head(
+                    canvas,
+                    ex,
+                    ey,
+                    ux,
+                    uy,
+                    head_sz,
+                    col,
+                    ink.with_alpha_scale(a_w),
+                    scale,
+                );
+            }
+        }
+    }
+
+    // Crisp center pivot dot
+    canvas.fill_circle(
+        gx,
+        gy,
+        (3.8 * scale).max(3.0),
+        Rgba::new(255, 255, 255, (248.0 * op) as u8),
+    );
+    canvas.stroke_circle(gx, gy, (3.8 * scale).max(3.0), (1.3 * scale).max(1.0), ink);
+
+    // 3. Clean, understated fact chip showing `delta` (e.g. `旋转 Y +180°` or `粗糙度 0.22 → 0.06`)
+    let verified = c.mood == SwarmGoopMood::Happy;
+    let fact_lbl = c
+        .signal
+        .as_ref()
+        .and_then(|s| s.badge.as_deref())
+        .or(c.verb.as_deref())
+        .unwrap_or(&c.name);
+    let chip_text = if verified && !fact_lbl.ends_with('✓') {
+        format!("{fact_lbl} ✓")
+    } else {
+        fact_lbl.to_owned()
+    };
+    draw_dcc_role_pill(
+        canvas,
+        gx,
+        (ry - 14.0 * fscale).max(16.0),
+        &chip_text,
+        c.rgb,
+        verified,
+        op,
+        fscale,
+        measure_text,
+        layouts,
+    );
+}
+
+/// Spec `#dcc-ops` `MarqueeSelect`: dashed role-hue selection box or smooth freehand lasso
+/// with translucent 8% fill and crisp corner ticks.
+#[allow(clippy::too_many_arguments)]
+fn draw_marquee_select_fx(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    rx: f32,
+    ry: f32,
+    rw: f32,
+    rh: f32,
+    scale: f32,
+    fscale: f32,
+    measure_text: &mut dyn FnMut(&str) -> i32,
+    layouts: &mut Vec<CursorTextLayout>,
+) {
+    let op = c.opacity;
+    if op <= 0.04 {
+        return;
+    }
+    let (r, g, b) = c.rgb;
+    let is_lasso = c
+        .signal
+        .as_ref()
+        .and_then(|s| s.modifier.as_deref())
+        .is_some_and(|m| m.eq_ignore_ascii_case("lasso"));
+    let fill_col = Rgba::new(r, g, b, (255.0 * 0.08 * op).round() as u8);
+    let stroke_col = Rgba::new(r, g, b, (238.0 * op) as u8);
+    let ink = Rgba::new(19, 36, 59, (225.0 * op) as u8);
+    let line_th = (1.75 * scale).max(1.4);
+
+    if is_lasso {
+        // Smooth closed 24-vertex organic lasso loop inscribed inside `(rx, ry, rw, rh)`
+        let cx = rx + rw * 0.5;
+        let cy = ry + rh * 0.5;
+        let rad_x = rw * 0.46;
+        let rad_y = rh * 0.46;
+        let mut pts = Vec::with_capacity(24);
+        for i in 0..24usize {
+            let a = (i as f32 / 24.0) * std::f32::consts::TAU;
+            let wobble = 1.0 + 0.075 * (a * 3.0 + 0.6).sin() + 0.045 * (a * 5.0 - 0.4).cos();
+            pts.push((cx + a.cos() * rad_x * wobble, cy + a.sin() * rad_y * wobble));
+        }
+        canvas.fill_and_stroke_polygon(&pts, fill_col, Rgba::new(0, 0, 0, 0), 0.0);
+        for i in (0..pts.len()).step_by(2) {
+            let p0 = pts[i];
+            let p1 = pts[(i + 1) % pts.len()];
+            canvas.draw_line(p0.0, p0.1, p1.0, p1.1, line_th + 1.0 * scale, ink);
+            canvas.draw_line(p0.0, p0.1, p1.0, p1.1, line_th, stroke_col);
+        }
+        if let Some(&(sx, sy)) = pts.first() {
+            canvas.fill_circle(sx, sy, (3.2 * scale).max(2.4), stroke_col);
+            canvas.stroke_circle(sx, sy, (3.2 * scale).max(2.4), (1.1 * scale).max(1.0), ink);
+        }
+    } else {
+        // Dashed role-hue selection box with translucent 8% fill
+        canvas.fill_round_rect(rx, ry, rw, rh, 3.0 * scale, fill_col);
+        let dash = 6.0 * scale;
+        let gap = 4.5 * scale;
+        canvas.draw_dashed_line(rx, ry, rx + rw, ry, line_th, dash, gap, stroke_col);
+        canvas.draw_dashed_line(
+            rx + rw,
+            ry,
+            rx + rw,
+            ry + rh,
+            line_th,
+            dash,
+            gap,
+            stroke_col,
+        );
+        canvas.draw_dashed_line(
+            rx + rw,
+            ry + rh,
+            rx,
+            ry + rh,
+            line_th,
+            dash,
+            gap,
+            stroke_col,
+        );
+        canvas.draw_dashed_line(rx, ry + rh, rx, ry, line_th, dash, gap, stroke_col);
+    }
+
+    // Crisp corner ticks anchoring the marquee bounds
+    let tick = (11.0 * scale)
+        .min(rw * 0.22)
+        .min(rh * 0.22)
+        .max(6.0 * scale);
+    let tick_th = (2.2 * scale).max(1.7);
+    let corners = [
+        (rx, ry, 1.0f32, 1.0f32),
+        (rx + rw, ry, -1.0, 1.0),
+        (rx, ry + rh, 1.0, -1.0),
+        (rx + rw, ry + rh, -1.0, -1.0),
+    ];
+    for (cx0, cy0, sx, sy) in corners {
+        canvas.draw_line(cx0, cy0, cx0 + sx * tick, cy0, tick_th + 1.4 * scale, ink);
+        canvas.draw_line(cx0, cy0, cx0, cy0 + sy * tick, tick_th + 1.4 * scale, ink);
+        canvas.draw_line(cx0, cy0, cx0 + sx * tick, cy0, tick_th, stroke_col);
+        canvas.draw_line(cx0, cy0, cx0, cy0 + sy * tick, tick_th, stroke_col);
+    }
+
+    if let Some(lbl) = c
+        .signal
+        .as_ref()
+        .and_then(|s| s.badge.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        draw_dcc_role_pill(
+            canvas,
+            rx + rw * 0.5,
+            (ry - 14.0 * fscale).max(16.0),
+            lbl,
+            c.rgb,
+            c.mood == SwarmGoopMood::Happy,
+            op,
+            fscale,
+            measure_text,
+            layouts,
+        );
+    }
+}
+
+/// Spec `#dcc-ops` `Relay`: compact, tactile **Comic Pack-Pop & Portal Warp** right beside the
+/// Dango (`cx + 2.35 * r`, `cy - 0.35 * r`, clamped inside screen — ZERO long cross-screen wire!).
+/// Renders 2 concentric glowing `tiny-skia` Portal Warp Rings + inner swirl + 4 twinkling corner
+/// sparkles, with the miniature asset badge (`Cube` / `Crystal` / `MaterialOrb`) popping out from
+/// the Dango's paws with 3 short motion-blur ghosts into the portal + clean dark-glass pill above!
+#[allow(clippy::too_many_arguments)]
+fn draw_relay_handoff_fx(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    scale: f32,
+    fscale: f32,
+    measure_text: &mut dyn FnMut(&str) -> i32,
+    layouts: &mut Vec<CursorTextLayout>,
+) {
+    let op = c.opacity;
+    if op <= 0.04 {
+        return;
+    }
+
+    let modifier = c
+        .signal
+        .as_ref()
+        .and_then(|s| s.modifier.as_deref())
+        .unwrap_or("mesh");
+    let asset_kind = RelayAssetKind::from_modifier(modifier);
+    let pack = current_design_pack();
+
+    let (pill_x, pill_y) = if pack.family.relay_portal.show_long_arc {
+        let end_x = node.cx;
+        let end_y = node.cy;
+        let [start_x, start_y] = c.rubber_band_from.or(c.handoff_from).unwrap_or([
+            (16.0 * scale).min(end_x * 0.25),
+            (end_y - 24.0 * scale).max(24.0),
+        ]);
+        let (apex_x, apex_y) = render_relay_meteor_arc(
+            canvas,
+            [start_x, start_y],
+            [end_x, end_y],
+            c.rgb,
+            asset_kind,
+            c.elapsed_secs,
+            scale,
+            op,
+        );
+        (apex_x, (apex_y - 16.0 * fscale).max(16.0))
+    } else {
+        let (portal_x, portal_y, portal_r) = render_relay_portal_handoff(
+            canvas,
+            node.cx,
+            node.cy,
+            node.r,
+            c.rgb,
+            asset_kind,
+            c.elapsed_secs,
+            scale,
+            op,
+        );
+        (portal_x, (portal_y - portal_r - 16.0 * fscale).max(16.0))
+    };
+
+    // Clean, understated dark-glass pill right above the portal (ZERO long wire across viewport!)
+    let relay_lbl = c
+        .signal
+        .as_ref()
+        .and_then(|s| s.badge.as_deref())
+        .or(c.verb.as_deref())
+        .and_then(sanitize_overlay_label)
+        .unwrap_or_else(|| "Relay".to_owned());
+    draw_dcc_role_pill(
+        canvas,
+        pill_x,
+        pill_y,
+        &relay_lbl,
+        c.rgb,
+        c.mood == SwarmGoopMood::Happy,
+        op,
+        fscale,
+        measure_text,
+        layouts,
+    );
 }
 
 fn draw_done_badge(
@@ -4320,5 +5842,848 @@ mod tests {
         let left = sd_rounded_hexagon(-12.0, 5.0, 20.0, 4.0);
         let right = sd_rounded_hexagon(12.0, 5.0, 20.0, 4.0);
         assert!((left - right).abs() < 1e-5);
+    }
+
+    #[test]
+    fn selection_reticle_keeps_zero_interior_paint_and_semantic_ops_render_cleanly() {
+        use dcc_buddy_protocol::skin::{SwarmCursorTool, SwarmSignalSlot};
+
+        let now = Instant::now();
+        let bounds = [0, 0, 500, 400];
+
+        // 1. SelectionReticle: 0 interior paint at target center during 0..180ms lock-in!
+        let mut pixels = vec![0u8; 500 * 400 * 4];
+        let mut scene = SwarmSceneState::default();
+        let click_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"sel","x":360,"y":190,"space":"window_px","tool":"click","mood":"work","color":"#16B9E6","highlight_rect":[120,120,160,140],"signal":{"impression":"click","badge":"HeroMesh"}}"##,
+        )
+        .unwrap();
+        scene.apply_event(click_ev.normalized().unwrap(), bounds, now);
+        scene.step(0.06, now); // mid-way through 180ms lock-in
+        {
+            let cursors: Vec<_> = scene.cursors.values().collect();
+            let mut canvas = Canvas::new(500, 400, &mut pixels);
+            let _ = draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &scene.skin,
+                &scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 64,
+            );
+        }
+        // Center of the selected 3D object `(200, 190)` must have strictly 0 alpha (zero interior paint)
+        let center_alpha = pixels[(190 * 500 + 200) * 4 + 3];
+        assert_eq!(
+            center_alpha, 0,
+            "SelectionReticle must not paint over the 3D asset interior"
+        );
+
+        // 2. Typing UX with Ctrl+S save chord emits emerald halo pixels around `.afield`
+        pixels.fill(0);
+        let mut type_scene = SwarmSceneState::default();
+        let type_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"code","x":300,"y":120,"space":"window_px","tool":"type","mood":"work","color":"#6366F1","highlight_rect":[100,190,260,34],"keys":["Ctrl","S"],"signal":{"impression":"type","badge":"Ctrl+S"}}"##,
+        )
+        .unwrap();
+        type_scene.apply_event(type_ev.normalized().unwrap(), bounds, now);
+        type_scene.step(0.15, now);
+        {
+            let cursors: Vec<_> = type_scene.cursors.values().collect();
+            assert!(is_save_chord(cursors[0]));
+            let mut canvas = Canvas::new(500, 400, &mut pixels);
+            let _ = draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &type_scene.skin,
+                &type_scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 64,
+            );
+        }
+        let emerald_pixels = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 30 && p[1] > p[2].saturating_add(40))
+            .count();
+        assert!(
+            emerald_pixels > 80,
+            "expected emerald #10B981 pulse halo pixels on Ctrl+S save chord, got {emerald_pixels}"
+        );
+        // Verify ZERO rigid full-row `.afield` rectangle box is drawn at the left edge of [100, 190, 260, 34]!
+        let left_edge_alpha = pixels[(207 * 500 + 100) * 4 + 3];
+        assert_eq!(
+            left_edge_alpha, 0,
+            "typing UX must NOT draw a rigid full-row box at the left edge of the text field"
+        );
+
+        // 3. GizmoTransform (Translate/Rotate/Scale), MarqueeSelect (Box/Lasso), and Relay (mesh/material)
+        let semantic_cases = [
+            (SwarmCursorTool::Gizmo, "translate:X", "移动 X +1.5m", None),
+            (SwarmCursorTool::Gizmo, "rotate:Y", "旋转 Y +180°", None),
+            (SwarmCursorTool::Gizmo, "scale:XYZ", "缩放 1.25x", None),
+            (SwarmCursorTool::Marquee, "box", "Box Select", None),
+            (SwarmCursorTool::Marquee, "lasso", "Lasso Select", None),
+            (
+                SwarmCursorTool::Relay,
+                "mesh",
+                "Blender → Maya · mesh",
+                Some([30.0, 140.0]),
+            ),
+            (
+                SwarmCursorTool::Relay,
+                "material",
+                "Blender → Maya · material",
+                Some([30.0, 140.0]),
+            ),
+        ];
+        for (tool, modifier, badge, rb) in semantic_cases {
+            pixels.fill(0);
+            let mut s = SwarmSceneState::default();
+            let ev = SwarmCursorEvent {
+                agent_id: format!("op-{modifier}"),
+                name: Some("Modeler".into()),
+                avatar: None,
+                color: Some("#16B9E6".into()),
+                window_handle: None,
+                space: SwarmCursorSpace::WindowPx,
+                x: 340.0,
+                y: 200.0,
+                highlight_rect: (tool != SwarmCursorTool::Relay)
+                    .then_some([120.0, 120.0, 160.0, 140.0]),
+                zone_rect: None,
+                rubber_band_from: rb,
+                handoff_from: rb,
+                role: Some("model".into()),
+                tool,
+                verb: Some(badge.into()),
+                detail: None,
+                progress: None,
+                progress_target: None,
+                progress_duration_ms: None,
+                path: Vec::new(),
+                path_duration_ms: None,
+                effect: SwarmCursorEffect::Trail,
+                mood: Some(SwarmGoopMood::Work),
+                crown: Some(SwarmGoopCrown::Clay),
+                latch_anchor: None,
+                look_at: Some([200.0, 190.0]),
+                radius: Some(22.0),
+                parent_id: None,
+                signal: Some(SwarmSignalSlot {
+                    impression: SwarmCursorImpression::Grab,
+                    modifier: Some(modifier.into()),
+                    badge: Some(badge.into()),
+                    ..Default::default()
+                }),
+                keys: Vec::new(),
+                ttl_ms: None,
+                remove: false,
+            };
+            s.apply_event(ev.normalized().unwrap(), bounds, now);
+            s.step(0.25, now);
+            let cursors: Vec<_> = s.cursors.values().collect();
+            let mut canvas = Canvas::new(500, 400, &mut pixels);
+            let layouts = draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &s.skin,
+                &s.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 84,
+            );
+            assert!(
+                !layouts.is_empty(),
+                "expected at least one fact/role chip layout for {modifier}"
+            );
+            let drawn = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 15)
+                .count();
+            assert!(
+                drawn > 600,
+                "expected rich comic FX pixels for {modifier}, got {drawn}"
+            );
+        }
+    }
+
+    #[test]
+    fn typing_single_keycap_uses_tail_arc_without_full_row_box_and_silences_rpc_verbs() {
+        let now = Instant::now();
+        let bounds = [0, 0, 500, 400];
+        let mut pixels = vec![0u8; 500 * 400 * 4];
+
+        // 1. Single keycap typing ("Plan") renders tail caret + elastic output arc with ZERO left-edge box
+        let mut type_scene = SwarmSceneState::default();
+        let type_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"writer","name":"Code","role":"code","x":395,"y":200,"space":"window_px","tool":"type","mood":"work","color":"#EC4899","highlight_rect":[80,190,260,32],"keys":["Plan"],"signal":{"impression":"type","badge":"Plan"}}"##,
+        )
+        .unwrap();
+        type_scene.apply_event(type_ev.normalized().unwrap(), bounds, now);
+        type_scene.step(0.12, now);
+        let layouts = {
+            let cursors: Vec<_> = type_scene.cursors.values().collect();
+            let mut canvas = Canvas::new(500, 400, &mut pixels);
+            draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &type_scene.skin,
+                &type_scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 42,
+            )
+        };
+        assert!(
+            layouts.iter().any(|l| l.title_text == "Plan"),
+            "expected floating 'Plan' keycap layout"
+        );
+        // Far left of rect [80, 190, 260, 32] must have strictly 0 alpha (no rigid full-row box!)
+        assert_eq!(pixels[(206 * 500 + 80) * 4 + 3], 0);
+        // Active typing tail at x≈336, y≈206 must have non-zero caret pixels!
+        let mut tail_drawn = 0usize;
+        for x in 330..=342 {
+            for y in 194..=218 {
+                if pixels[(y * 500 + x) * 4 + 3] > 25 {
+                    tail_drawn += 1;
+                }
+            }
+        }
+        assert!(
+            tail_drawn > 25,
+            "expected crisp breathing caret pixels at active typing tail, got {tail_drawn}"
+        );
+
+        // 2. Direct raw SwarmCursorEvent with noisy RPC verb (`call_batch`) is silenced in HUD pill
+        pixels.fill(0);
+        let mut rpc_scene = SwarmSceneState::default();
+        let rpc_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"lead","name":"Voxy","role":"lead","x":250,"y":200,"space":"window_px","mood":"work","verb":"call_batch","detail":"gate_status"}"##,
+        )
+        .unwrap();
+        rpc_scene.apply_event(rpc_ev.normalized().unwrap(), bounds, now);
+        let rpc_layouts = {
+            let cursors: Vec<_> = rpc_scene.cursors.values().collect();
+            let mut canvas = Canvas::new(500, 400, &mut pixels);
+            draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &rpc_scene.skin,
+                &rpc_scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 48,
+            )
+        };
+        for l in &rpc_layouts {
+            assert!(
+                !l.title_text.contains("call_batch") && !l.title_text.contains("gate_status"),
+                "internal RPC verb must never render in overlay pill, got {:?}",
+                l.title_text
+            );
+        }
+    }
+
+    #[test]
+    fn long_running_progress_skips_target_box_and_renders_radial_ring_plus_workstation_card() {
+        let now = Instant::now();
+        let bounds = [0, 0, 720, 460];
+        let mut pixels = vec![0u8; 720 * 460 * 4];
+
+        // Long-running export/import task (progress = 0.68) with a large highlight_rect on the left
+        // and the Dango perched cleanly on the right at (420, 220).
+        let mut scene = SwarmSceneState::default();
+        let ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"exporter","name":"Lookdev","role":"lookdev","x":420,"y":220,"space":"window_px","tool":"click","mood":"work","color":"#F97316","progress":0.68,"highlight_rect":[40,60,220,240],"verb":"导入 60 帧刚体破碎缓存","signal":{"impression":"render","badge":"导入 60 帧刚体破碎缓存"}}"##,
+        )
+        .unwrap();
+        scene.apply_event(ev.normalized().unwrap(), bounds, now);
+        scene.step(0.10, now);
+
+        let layouts = {
+            let cursors: Vec<_> = scene.cursors.values().collect();
+            assert!(is_long_running_progress_task(cursors[0]));
+            let mut canvas = Canvas::new(720, 460, &mut pixels);
+            draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &scene.skin,
+                &scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 132,
+            )
+        };
+
+        // 1. Target selection box [40, 60, 220, 240] must be COMPLETELY SKIPPED (0 pixels on all corners & interior!)
+        for (px, py) in [
+            (40usize, 60usize),
+            (260, 60),
+            (40, 300),
+            (260, 300),
+            (150, 180),
+        ] {
+            let a = pixels[(py * 720 + px) * 4 + 3];
+            assert_eq!(
+                a, 0,
+                "long-running progress task must skip target selection box at ({px}, {py}), got alpha={a}"
+            );
+        }
+
+        // 2. Radial progress ring around the Dango at (420, 220) with radius ~24 * 1.62 ≈ 39px must have painted pixels!
+        let mut ring_pixels = 0usize;
+        for deg in 0..240 {
+            let ang = -std::f32::consts::FRAC_PI_2 + (deg as f32).to_radians();
+            for r_off in 34..=46 {
+                let x = (420.0 + ang.cos() * (r_off as f32)).round() as usize;
+                let y = (220.0 + ang.sin() * (r_off as f32)).round() as usize;
+                if x < 720 && y < 460 && pixels[(y * 720 + x) * 4 + 3] > 25 {
+                    ring_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            ring_pixels > 200,
+            "expected Dango radial progress ring pixels around (420, 220), got {ring_pixels}"
+        );
+
+        // 3. Top-Center Dynamic Island (`灵动岛`) carries humanized label & percentage ("68%"),
+        //    while the old blunt 2-line rectangular inline Work-Station Card beside Dango is hidden!
+        let summary: Vec<_> = layouts
+            .iter()
+            .map(|l| (l.title_text.as_str(), l.detail_text.as_deref()))
+            .collect();
+        assert!(
+            layouts
+                .iter()
+                .any(|l| l.title_text == "导入 60 帧刚体破碎缓存"
+                    && l.detail_text.as_deref() == Some("68%")
+                    && l.title_rect[1] < 48),
+            "expected top-center Dynamic Island layout with task label & '68%', got {summary:?}"
+        );
+        // Verify top-center Dynamic Island capsule pixels exist at y in 14..56, x in 205..515
+        let mut island_px = 0usize;
+        for y in 14..=56 {
+            for x in 205..=515 {
+                if pixels[(y * 720 + x) * 4 + 3] > 180 {
+                    island_px += 1;
+                }
+            }
+        }
+        assert!(
+            island_px > 6000,
+            "expected matte-obsidian top-center Dynamic Island capsule pixels, got {island_px}"
+        );
+        // Verify old blunt inline rectangular Work-Station Card box to the right of Dango (`x in 500..660, y in 200..242`) is hidden!
+        let mut inline_card_px = 0usize;
+        for y in 200..=242 {
+            for x in 500..=660 {
+                if pixels[(y * 720 + x) * 4 + 3] > 20 {
+                    inline_card_px += 1;
+                }
+            }
+        }
+        assert_eq!(
+            inline_card_px, 0,
+            "old inline rectangular Work-Station Card must be hidden when showInlineWorkstationCard=false (found {inline_card_px} px)"
+        );
+    }
+
+    #[test]
+    fn dual_paw_node_wire_and_dynamic_island_milestones_render_cleanly_in_goop_scene() {
+        let now = Instant::now();
+        let bounds = [0, 0, 760, 440];
+        let mut pixels = vec![0u8; 760 * 440 * 4];
+
+        // 1. Dual-Paw Catenary NodeWire (`Houdini / Nuke / ComfyUI / UE Blueprint`) snapping at t >= 0.88
+        let mut wire_scene = SwarmSceneState::default();
+        let wire_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"graph","name":"Param","role":"param","x":540,"y":220,"space":"window_px","tool":"node_wire","mood":"work","color":"#F59E0B","progress":0.94,"rubber_band_from":[180,220],"verb":"连接刚体解算节点"}"##,
+        )
+        .unwrap();
+        wire_scene.apply_event(wire_ev.normalized().unwrap(), bounds, now);
+        {
+            let c = wire_scene.cursors.get_mut("graph").expect("graph cursor");
+            c.x = 540.0;
+            c.y = 220.0;
+            c.target_x = 540.0;
+            c.target_y = 220.0;
+            c.display_progress = 0.94;
+            c.anim_phase = 0.85;
+        }
+        let wire_layouts = {
+            let cursors: Vec<_> = wire_scene.cursors.values().collect();
+            let mut canvas = Canvas::new(760, 440, &mut pixels);
+            draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &wire_scene.skin,
+                &wire_scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 120,
+            )
+        };
+        // Under the restrained Dynamic Island policy, NodeWire uses its own dedicated
+        // Dual-Paw Catenary Wire cue and must NOT duplicate a top-center Dynamic Island.
+        assert!(
+            !wire_layouts
+                .iter()
+                .any(|l| l.detail_text.as_deref() == Some("94%")),
+            "NodeWire should not duplicate a Dynamic Island progress pill"
+        );
+        // Catenary wire midpoint `(x=360)` MUST droop below the straight chord `y=220` (`y in 232..276`)!
+        let mut sag_px = 0usize;
+        for y in 232..=276 {
+            for x in 340..=380 {
+                if pixels[(y * 760 + x) * 4 + 3] > 35 {
+                    sag_px += 1;
+                }
+            }
+        }
+        assert!(
+            sag_px > 40,
+            "expected catenary downward-sagging Bezier wire pixels around x=360, y=232..276, got {sag_px}"
+        );
+        // Source output socket + pinching Paw #1 around `(180, 220)` must be vividly painted!
+        let mut src_px = 0usize;
+        for y in 202..=238 {
+            for x in 158..=196 {
+                if pixels[(y * 760 + x) * 4 + 3] > 80 {
+                    src_px += 1;
+                }
+            }
+        }
+        assert!(
+            src_px > 260,
+            "expected glowing source socket + pinching Paw #1 pixels around (180, 220), got {src_px}"
+        );
+
+        // 2. Long-running background progress in a maximized app renders the Dynamic Island with `%` gauge
+        pixels.fill(0);
+        let mut prog_scene = SwarmSceneState::default();
+        let prog_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"exp","name":"Param","role":"param","x":380,"y":280,"space":"window_px","tool":"pointer","mood":"work","color":"#F59E0B","progress":0.62,"verb":"导出 60 帧破碎缓存"}"##,
+        )
+        .unwrap();
+        prog_scene.apply_event(prog_ev.normalized().unwrap(), bounds, now);
+        {
+            let c = prog_scene.cursors.get_mut("exp").expect("exp cursor");
+            c.display_progress = 0.62;
+        }
+        let prog_layouts = {
+            let cursors: Vec<_> = prog_scene.cursors.values().collect();
+            let mut canvas = Canvas::new(760, 440, &mut pixels);
+            draw_goop_scene_with_context(
+                &mut canvas,
+                &cursors,
+                &prog_scene.skin,
+                &prog_scene.sprite_cache,
+                1.0,
+                1.0,
+                GoopSceneContext::maximized_window(),
+                &mut |_| 132,
+            )
+        };
+        assert!(
+            prog_layouts
+                .iter()
+                .any(|l| l.title_text == "导出 60 帧破碎缓存"
+                    && l.detail_text.as_deref() == Some("62%")),
+            "expected Dynamic Island progress layout for long-running export"
+        );
+
+        // 3. Global Desktop Stage completed milestone (`四软件管线全部完成`) with emerald check & no progress bar
+        pixels.fill(0);
+        let mut done_scene = SwarmSceneState::default();
+        let done_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"lead","name":"Voxy","role":"lead","x":380,"y":280,"space":"window_px","mood":"happy","color":"#16B9E6","verb":"四软件管线全部完成"}"##,
+        )
+        .unwrap();
+        done_scene.apply_event(done_ev.normalized().unwrap(), bounds, now);
+        let done_layouts = {
+            let cursors: Vec<_> = done_scene.cursors.values().collect();
+            let mut canvas = Canvas::new(760, 440, &mut pixels);
+            draw_goop_scene_with_context(
+                &mut canvas,
+                &cursors,
+                &done_scene.skin,
+                &done_scene.sprite_cache,
+                1.0,
+                1.0,
+                GoopSceneContext {
+                    is_desktop_stage: true,
+                    is_maximized: false,
+                },
+                &mut |_| 132,
+            )
+        };
+        assert!(
+            done_layouts
+                .iter()
+                .any(|l| l.title_text == "四软件管线全部完成" && l.detail_text.is_none()),
+            "expected completed Dynamic Island milestone layout without progress %, got {:?}",
+            done_layouts
+                .iter()
+                .map(|l| (&l.title_text, &l.detail_text))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn studio_viewfinder_has_no_closed_perimeter_and_operator_desk_renders_keyboard_and_mouse() {
+        let now = Instant::now();
+        let bounds = [0, 0, 520, 420];
+        let mut pixels = vec![0u8; 520 * 420 * 4];
+
+        // 1. Studio Viewfinder + Operator Desk Mouse Mode on 3D object click
+        let mut scene = SwarmSceneState::default();
+        let ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"modeler","name":"Model","role":"model","x":380,"y":200,"space":"window_px","tool":"click","mood":"work","color":"#3B82F6","highlight_rect":[60,110,180,160],"signal":{"impression":"click","badge":"HeroMesh"}}"##,
+        )
+        .unwrap();
+        scene.apply_event(ev.normalized().unwrap(), bounds, now);
+        scene.step(0.25, now); // lock-in complete
+        {
+            let cursors: Vec<_> = scene.cursors.values().collect();
+            let mut canvas = Canvas::new(520, 420, &mut pixels);
+            let _ = draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &scene.skin,
+                &scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 64,
+            );
+        }
+        // Strictly 0 interior paint AND 0 bottom-mid perimeter line (x=150, y=274)
+        assert_eq!(pixels[(190 * 520 + 150) * 4 + 3], 0);
+        assert_eq!(
+            pixels[(274 * 520 + 150) * 4 + 3],
+            0,
+            "Studio Viewfinder must not draw a closed bottom perimeter line"
+        );
+        // Operator Desk Mouse rendered on viewer-left side of Dango (~x=330..355, y=200..235)
+        let mut mouse_px = 0usize;
+        for y in 195..=235 {
+            for x in 325..=358 {
+                if pixels[(y * 520 + x) * 4 + 3] > 40 {
+                    mouse_px += 1;
+                }
+            }
+        }
+        assert!(
+            mouse_px > 120,
+            "expected Operator Desk mini-mouse pixels on viewer-left of Dango, got {mouse_px}"
+        );
+
+        // 2. Operator Desk Keyboard Mode during typing
+        pixels.fill(0);
+        let mut kb_scene = SwarmSceneState::default();
+        let kb_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"coder","name":"Code","role":"code","x":360,"y":180,"space":"window_px","tool":"type","mood":"work","color":"#EC4899","keys":["Ctrl","S"]}"##,
+        )
+        .unwrap();
+        kb_scene.apply_event(kb_ev.normalized().unwrap(), bounds, now);
+        kb_scene.step(0.15, now);
+        {
+            let cursors: Vec<_> = kb_scene.cursors.values().collect();
+            let mut canvas = Canvas::new(520, 420, &mut pixels);
+            let _ = draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &kb_scene.skin,
+                &kb_scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 48,
+            );
+        }
+        // Cream enlarged mini comic keyboard directly beneath Dango (~y=192..226, x=322..398)
+        let mut kb_px = 0usize;
+        for y in 192..=226 {
+            for x in 322..=398 {
+                if pixels[(y * 520 + x) * 4 + 3] > 40 {
+                    kb_px += 1;
+                }
+            }
+        }
+        assert!(
+            kb_px > 600,
+            "expected enlarged Operator Desk mini comic keyboard pixels beneath Dango, got {kb_px}"
+        );
+    }
+
+    #[test]
+    fn sub_agent_dash_renders_motion_blur_without_tether_and_relay_uses_compact_portal_pop() {
+        let now = Instant::now();
+        let bounds = [0, 0, 760, 420];
+        let mut pixels = vec![0u8; 760 * 420 * 4];
+
+        // 1. Master Lead at (100, 120) + dispatched sub-agent flying rapidly rightward at (560, 260)
+        //    with `parent_id = Some("lead")` and high velocity `(vx=620, vy=0)`.
+        //    Must render stretched motion-blur ghosts behind `(560, 260)` AND ZERO tether line across `(260..420, 150..215)`!
+        let mut scene = SwarmSceneState::default();
+        let lead_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"lead","name":"Voxy","role":"lead","x":100,"y":120,"space":"window_px","mood":"work","color":"#16B9E6"}"##,
+        )
+        .unwrap();
+        scene.apply_event(lead_ev.normalized().unwrap(), bounds, now);
+        let sub_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"modeler","name":"Model","role":"model","parent_id":"lead","x":560,"y":260,"space":"window_px","mood":"work","color":"#3B82F6"}"##,
+        )
+        .unwrap();
+        scene.apply_event(sub_ev.normalized().unwrap(), bounds, now);
+        // Set exact mid-flight coordinates & high horizontal velocity for deterministic dash check
+        {
+            let sub = scene.cursors.get_mut("modeler").expect("sub exists");
+            sub.x = 560.0;
+            sub.y = 260.0;
+            sub.target_x = 680.0;
+            sub.target_y = 260.0;
+            sub.vx = 620.0;
+            sub.vy = 0.0;
+            sub.goop_radius = 22.0;
+            sub.target_radius = 22.0;
+        }
+        {
+            let cursors: Vec<_> = scene.cursors.values().collect();
+            let mut canvas = Canvas::new(760, 420, &mut pixels);
+            let _ = draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &scene.skin,
+                &scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 48,
+            );
+        }
+        // Check stretched motion-blur ghosts trailing behind `-u` (x in 475..540, y in 235..285)
+        let mut ghost_px = 0usize;
+        for y in 235..=285 {
+            for x in 475..=540 {
+                if pixels[(y * 760 + x) * 4 + 3] > 12 {
+                    ghost_px += 1;
+                }
+            }
+        }
+        assert!(
+            ghost_px > 500,
+            "expected motion-blur clay afterimage pixels behind dashing sub-agent, got {ghost_px}"
+        );
+        // Midpoint along line from Lead (100,120) to Sub (560,260) is (330,190):
+        // must have STRICTLY ZERO tether line pixels!
+        let mut tether_px = 0usize;
+        for y in 170..=210 {
+            for x in 290..=370 {
+                if pixels[(y * 760 + x) * 4 + 3] > 0 {
+                    tether_px += 1;
+                }
+            }
+        }
+        assert_eq!(
+            tether_px, 0,
+            "must NOT draw thin tether line between Lead and dispatched sub-agent (found {tether_px} px)"
+        );
+
+        // 2. Portal-Pop Relay Handoff: even with `rubber_band_from` at far-left `[40, 120]`,
+        //    must render compact portal rings beside Dango at `(520, 220)` with ZERO long cross-screen arc!
+        pixels.fill(0);
+        let mut relay_scene = SwarmSceneState::default();
+        let relay_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"relay-agent","name":"Lookdev","role":"lookdev","x":520,"y":220,"space":"window_px","tool":"relay","mood":"work","color":"#F97316","rubber_band_from":[40,120],"handoff_from":[40,120],"signal":{"impression":"grab","modifier":"pbr_material","badge":"PBR 材质 → UE 5.7"}}"##,
+        )
+        .unwrap();
+        relay_scene.apply_event(relay_ev.normalized().unwrap(), bounds, now);
+        {
+            let c = relay_scene
+                .cursors
+                .get_mut("relay-agent")
+                .expect("relay cursor");
+            c.x = 520.0;
+            c.y = 220.0;
+            c.target_x = 520.0;
+            c.target_y = 220.0;
+            c.goop_radius = 24.0;
+            c.target_radius = 24.0;
+            c.elapsed_secs = 0.45;
+        }
+        let relay_layouts = {
+            let cursors: Vec<_> = relay_scene.cursors.values().collect();
+            let mut canvas = Canvas::new(760, 420, &mut pixels);
+            draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &relay_scene.skin,
+                &relay_scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 110,
+            )
+        };
+        let relay_titles: Vec<&str> = relay_layouts
+            .iter()
+            .map(|l| l.title_text.as_str())
+            .collect();
+        assert!(
+            relay_titles.contains(&"PBR 材质 → UE 5.7"),
+            "expected clean dark-glass pill above portal, got {relay_titles:?}"
+        );
+        // Portal sits beside Dango around `(520 + 2.35*24 = 576, 212)` -> must have rich portal ring pixels!
+        let mut portal_px = 0usize;
+        for y in 175..=255 {
+            for x in 545..=625 {
+                if pixels[(y * 760 + x) * 4 + 3] > 20 {
+                    portal_px += 1;
+                }
+            }
+        }
+        assert!(
+            portal_px > 600,
+            "expected compact Portal-Pop ring + asset pixels beside Dango, got {portal_px}"
+        );
+        // Cross-screen middle band (`x in 80..320`) must have STRICTLY ZERO long arc pixels!
+        let mut cross_screen_px = 0usize;
+        for y in 40..=360 {
+            for x in 80..=320 {
+                if pixels[(y * 760 + x) * 4 + 3] > 0 {
+                    cross_screen_px += 1;
+                }
+            }
+        }
+        assert_eq!(
+            cross_screen_px, 0,
+            "Relay Portal-Pop must NOT draw a long cross-screen wire (found {cross_screen_px} px)"
+        );
+
+        // 3. Operator Desk Mouse Action Cues across Inspect (OrbitRotate) & RigAxis (TimelineScrub)
+        for (tool_str, badge) in [("inspect", "旋转视角"), ("rig_axis", "拖动时间轴")] {
+            pixels.fill(0);
+            let mut desk_scene = SwarmSceneState::default();
+            let ev_json = format!(
+                r##"{{"agent_id":"op","name":"Anim","role":"anim","x":380,"y":200,"space":"window_px","tool":"{tool_str}","mood":"work","color":"#F43F5E","signal":{{"impression":"scroll","badge":"{badge}"}}}}"##
+            );
+            let ev: SwarmCursorEvent = serde_json::from_str(&ev_json).unwrap();
+            desk_scene.apply_event(ev.normalized().unwrap(), bounds, now);
+            desk_scene.step(0.18, now);
+            let cursors: Vec<_> = desk_scene.cursors.values().collect();
+            let mut canvas = Canvas::new(760, 420, &mut pixels);
+            let _ = draw_goop_scene(
+                &mut canvas,
+                &cursors,
+                &desk_scene.skin,
+                &desk_scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 64,
+            );
+            // Mouse + action cue sits on viewer-left beside Dango (`x in 295..365, y in 160..260`)
+            let mut cue_px = 0usize;
+            for y in 160..=260 {
+                for x in 295..=365 {
+                    if pixels[(y * 760 + x) * 4 + 3] > 25 {
+                        cue_px += 1;
+                    }
+                }
+            }
+            assert!(
+                cue_px > 550,
+                "expected enlarged Operator Desk mouse + action cue pixels for {tool_str}, got {cue_px}"
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_island_restrained_scope_and_triggers() {
+        let now = Instant::now();
+        let bounds = [0, 0, 1920, 1080];
+        let di = super::super::vector_pack::DynamicIslandConfig::default();
+
+        let make_scene = |json: &str| {
+            let mut scene = SwarmSceneState::default();
+            let ev: SwarmCursorEvent = serde_json::from_str(json).unwrap();
+            scene.apply_event(ev.normalized().unwrap(), bounds, now);
+            scene.step(0.12, now);
+            scene
+        };
+
+        // 1. Tiled 2x2 quadrant window (`!is_desktop_stage && !is_maximized`) must NEVER show a Dynamic Island!
+        let tiled_ctx = GoopSceneContext {
+            is_desktop_stage: false,
+            is_maximized: false,
+        };
+        let s_prog = make_scene(
+            r##"{"agent_id":"h1","name":"刻度团","role":"param","x":400,"y":300,"space":"window_px","tool":"pointer","mood":"work","progress":0.62,"verb":"导出 60 帧破碎缓存"}"##,
+        );
+        let cursors_prog: Vec<_> = s_prog.cursors.values().collect();
+        assert!(
+            select_dynamic_island_hero(&cursors_prog, &di, tiled_ctx).is_none(),
+            "tiled quadrant window must NOT duplicate Dynamic Island"
+        );
+
+        // 2. Desktop Stage (`is_desktop_stage = true`) DOES show single global Dynamic Island for finale/orchestration!
+        let desktop_ctx = GoopSceneContext {
+            is_desktop_stage: true,
+            is_maximized: false,
+        };
+        let s_done = make_scene(
+            r##"{"agent_id":"lead","name":"主控","role":"lead","x":960,"y":64,"space":"window_px","tool":"pointer","mood":"happy","verb":"四软件管线全部完成"}"##,
+        );
+        let cursors_done: Vec<_> = s_done.cursors.values().collect();
+        let hero_desktop = select_dynamic_island_hero(&cursors_done, &di, desktop_ctx)
+            .expect("Desktop Stage should render single global Dynamic Island");
+        assert_eq!(hero_desktop.phrase, "四软件管线全部完成");
+        assert!(hero_desktop.done);
+
+        // 3. Maximized single-app window (`is_maximized = true`):
+        //    - Shows Dynamic Island for `long_progress` and `timeline_scrub` (`RigAxis`)
+        //    - Suppresses Dynamic Island for local cues (`Type`, `NodeWire`, `Click` + Viewfinder, per-window `Done`)
+        let max_ctx = GoopSceneContext::maximized_window();
+        let hero_prog = select_dynamic_island_hero(&cursors_prog, &di, max_ctx)
+            .expect("maximized long-running progress should show Dynamic Island");
+        assert!(hero_prog.progress.is_some());
+
+        let s_seq = make_scene(
+            r##"{"agent_id":"u1","name":"帧章","role":"anim","x":960,"y":900,"space":"window_px","tool":"rig_axis","mood":"work","verb":"夏 · 烈日撞击碎裂"}"##,
+        );
+        let cursors_seq: Vec<_> = s_seq.cursors.values().collect();
+        assert!(
+            select_dynamic_island_hero(&cursors_seq, &di, max_ctx).is_some(),
+            "maximized Sequencer/timeline scrub should show Dynamic Island"
+        );
+
+        for (label, json) in [
+            (
+                "Type",
+                r##"{"agent_id":"t1","name":"主控","role":"lead","x":400,"y":300,"space":"window_px","tool":"type","mood":"work","verb":"输入计划","keys":["B"]}"##,
+            ),
+            (
+                "NodeWire",
+                r##"{"agent_id":"n1","name":"刻度团","role":"param","x":400,"y":300,"space":"window_px","tool":"node_wire","mood":"work","verb":"连接节点","rubber_band_from":[200,260]}"##,
+            ),
+            (
+                "ViewfinderClick",
+                r##"{"agent_id":"c1","name":"拓扑方糖","role":"model","x":400,"y":300,"space":"window_px","tool":"click","mood":"work","verb":"创建底座","highlight_rect":[200,200,320,260]}"##,
+            ),
+            (
+                "PerWindowDone",
+                r##"{"agent_id":"d1","name":"灯滴","role":"lookdev","x":400,"y":300,"space":"window_px","tool":"pointer","mood":"happy","verb":"材质完成"}"##,
+            ),
+        ] {
+            let sc = make_scene(json);
+            let cs: Vec<_> = sc.cursors.values().collect();
+            assert!(
+                select_dynamic_island_hero(&cs, &di, max_ctx).is_none(),
+                "{label} already has a dedicated local cue and must NOT duplicate a Dynamic Island"
+            );
+        }
     }
 }

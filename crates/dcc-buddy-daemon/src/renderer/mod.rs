@@ -10,7 +10,8 @@ use dcc_buddy_protocol::skin::{
     SwarmGoopMood, SwarmOverlaySettings, SwarmSkinSpec,
 };
 use dcc_buddy_protocol::{
-    BuddyRole, BuddyStatus, DaemonSnapshot, InteractionKind, SessionSnapshot,
+    BuddyRole, BuddyStatus, CoordSpace, DaemonSnapshot, GizmoMode, InteractionKind,
+    InteractionPhase, MarqueeShape, ScreenPoint, ScreenRect, SessionSnapshot, TargetRef,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -891,7 +892,7 @@ fn is_valid_target_window(hwnd: u64) -> bool {
 }
 
 #[cfg(windows)]
-fn query_window_center_screen_px(hwnd: u64) -> Option<(f64, f64)> {
+pub(crate) fn query_window_rect_screen_px(hwnd: u64) -> Option<ScreenRect> {
     if hwnd == 0 {
         return None;
     }
@@ -914,9 +915,34 @@ fn query_window_center_screen_px(hwnd: u64) -> Option<(f64, f64)> {
     if w <= 0 || h <= 0 {
         return None;
     }
+    Some(ScreenRect {
+        x: f64::from(rect.left),
+        y: f64::from(rect.top),
+        width: f64::from(w),
+        height: f64::from(h),
+    })
+}
+
+#[cfg(windows)]
+fn query_window_dpi_scale(hwnd: u64) -> f64 {
+    if hwnd == 0 {
+        return 1.0;
+    }
+    let raw = windows::Win32::Foundation::HWND(hwnd as usize as *mut _);
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(raw) };
+    if dpi == 0 {
+        1.0
+    } else {
+        (f64::from(dpi) / 96.0).clamp(1.0, 4.0)
+    }
+}
+
+#[cfg(windows)]
+fn query_window_center_screen_px(hwnd: u64) -> Option<(f64, f64)> {
+    let wr = query_window_rect_screen_px(hwnd)?;
     Some((
-        f64::from(rect.left) + f64::from(w) * ARRIVAL_POINT[0],
-        f64::from(rect.top) + f64::from(h) * ARRIVAL_POINT[1],
+        wr.x + wr.width * ARRIVAL_POINT[0],
+        wr.y + wr.height * ARRIVAL_POINT[1],
     ))
 }
 
@@ -926,8 +952,118 @@ fn is_valid_target_window(hwnd: u64) -> bool {
 }
 
 #[cfg(not(windows))]
+pub(crate) fn query_window_rect_screen_px(_hwnd: u64) -> Option<ScreenRect> {
+    None
+}
+
+#[cfg(not(windows))]
+fn query_window_dpi_scale(_hwnd: u64) -> f64 {
+    1.0
+}
+
+#[cfg(not(windows))]
 fn query_window_center_screen_px(_hwnd: u64) -> Option<(f64, f64)> {
     None
+}
+
+/// Resolve a `TargetRef::rect` into `(ScreenRect, SwarmCursorSpace)` honoring
+/// `CoordSpace::WindowNormalized` against the target window's live OS bounds (`window_rect`)
+/// so callers never need to compute DPI/Win32 pixels manually.
+pub(crate) fn resolve_target_rect(
+    target: &TargetRef,
+    window_rect: Option<ScreenRect>,
+    dpi_scale: f64,
+) -> Option<(ScreenRect, SwarmCursorSpace)> {
+    let r = target.rect?;
+    if !r.x.is_finite()
+        || !r.y.is_finite()
+        || !r.width.is_finite()
+        || !r.height.is_finite()
+        || r.width <= 0.0
+        || r.height <= 0.0
+    {
+        return None;
+    }
+    match target.coord_space {
+        Some(CoordSpace::WindowNormalized) => {
+            if let Some(wr) = window_rect
+                && wr.width > 0.0
+                && wr.height > 0.0
+            {
+                Some((
+                    ScreenRect {
+                        x: wr.x + r.x * wr.width,
+                        y: wr.y + r.y * wr.height,
+                        width: r.width * wr.width,
+                        height: r.height * wr.height,
+                    },
+                    SwarmCursorSpace::ScreenPx,
+                ))
+            } else {
+                Some((r, SwarmCursorSpace::WindowNormalized))
+            }
+        }
+        Some(CoordSpace::ScreenLogical) => {
+            let s = dpi_scale.clamp(0.5, 4.0);
+            Some((
+                ScreenRect {
+                    x: r.x * s,
+                    y: r.y * s,
+                    width: r.width * s,
+                    height: r.height * s,
+                },
+                SwarmCursorSpace::ScreenPx,
+            ))
+        }
+        Some(CoordSpace::ScreenPhysical) => Some((r, SwarmCursorSpace::ScreenPx)),
+        None => {
+            let is_screen_px = r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
+            let sp = if is_screen_px {
+                SwarmCursorSpace::ScreenPx
+            } else {
+                SwarmCursorSpace::WindowNormalized
+            };
+            Some((r, sp))
+        }
+    }
+}
+
+/// Resolve an interaction [`ScreenPoint`] honoring `coord_space` against `window_rect`.
+pub(crate) fn resolve_target_point(
+    pt: ScreenPoint,
+    coord_space: Option<CoordSpace>,
+    window_rect: Option<ScreenRect>,
+    dpi_scale: f64,
+) -> (f64, f64, SwarmCursorSpace) {
+    match coord_space {
+        Some(CoordSpace::WindowNormalized) => {
+            if let Some(wr) = window_rect
+                && wr.width > 0.0
+                && wr.height > 0.0
+            {
+                (
+                    wr.x + pt.x * wr.width,
+                    wr.y + pt.y * wr.height,
+                    SwarmCursorSpace::ScreenPx,
+                )
+            } else {
+                (pt.x, pt.y, SwarmCursorSpace::WindowNormalized)
+            }
+        }
+        Some(CoordSpace::ScreenLogical) => {
+            let s = dpi_scale.clamp(0.5, 4.0);
+            (pt.x * s, pt.y * s, SwarmCursorSpace::ScreenPx)
+        }
+        Some(CoordSpace::ScreenPhysical) => (pt.x, pt.y, SwarmCursorSpace::ScreenPx),
+        None => {
+            let sp = if pt.x > 1.0 || pt.y > 1.0 {
+                SwarmCursorSpace::ScreenPx
+            } else {
+                SwarmCursorSpace::WindowNormalized
+            };
+            (pt.x, pt.y, sp)
+        }
+    }
 }
 
 /// Native OS overlay renderer backed by the migrated `swarm_cursors` engine.
@@ -982,10 +1118,22 @@ impl NativeOverlayRenderer {
     ///    at the top-right perch ("原始状态").
     pub(crate) fn plan_overlay_events_with_filter<F>(
         snapshot: &DaemonSnapshot,
-        mut hwnd_valid: F,
+        hwnd_valid: F,
     ) -> BTreeMap<u64, Vec<SwarmCursorEvent>>
     where
         F: FnMut(u64) -> bool,
+    {
+        Self::plan_overlay_events_with_resolver(snapshot, hwnd_valid, query_window_rect_screen_px)
+    }
+
+    pub(crate) fn plan_overlay_events_with_resolver<F, R>(
+        snapshot: &DaemonSnapshot,
+        mut hwnd_valid: F,
+        mut resolve_window_rect: R,
+    ) -> BTreeMap<u64, Vec<SwarmCursorEvent>>
+    where
+        F: FnMut(u64) -> bool,
+        R: FnMut(u64) -> Option<ScreenRect>,
     {
         let mut by_hwnd: BTreeMap<u64, Vec<SwarmCursorEvent>> = BTreeMap::new();
         let focus_hwnd = snapshot
@@ -1023,8 +1171,13 @@ impl NativeOverlayRenderer {
         // must NEVER steal the primary slot from its parent, otherwise the primary body
         // flips identity and duplicates the parent's pill during the split transition.
         let mut primary_per_hwnd: BTreeMap<u64, &SessionSnapshot> = BTreeMap::new();
+        let mut window_rects: HashMap<u64, Option<ScreenRect>> = HashMap::new();
         let mut any_active_window = false;
         for (&hwnd, candidates) in &sessions_by_hwnd {
+            let win_rect = *window_rects
+                .entry(hwnd)
+                .or_insert_with(|| resolve_window_rect(hwnd));
+            let dpi_scale = query_window_dpi_scale(hwnd);
             let candidate_ids: HashSet<&str> =
                 candidates.iter().map(|s| s.session.as_str()).collect();
             let primary = candidates.iter().copied().max_by_key(|s| {
@@ -1061,7 +1214,12 @@ impl NativeOverlayRenderer {
                 let is_sub = other.role != BuddyRole::Lead || other.parent.is_some();
                 if is_sub && other.status != BuddyStatus::Idle {
                     slot_counter = slot_counter.saturating_add(1).min(10);
-                    let mut ev = Self::session_to_cursor_event_with_slot(other, slot_counter);
+                    let mut ev = Self::session_to_cursor_event_with_slot_and_bounds(
+                        other,
+                        slot_counter,
+                        win_rect,
+                        dpi_scale,
+                    );
                     ev.parent_id = Some(Self::lead_agent_id_for_hwnd(hwnd));
                     by_hwnd.entry(hwnd).or_default().push(ev);
                 }
@@ -1173,13 +1331,14 @@ impl NativeOverlayRenderer {
                                 handoff_from: None,
                                 role: Some(format!("{:?}", primary.role).to_lowercase()),
                                 tool: SwarmCursorTool::Pointer,
-                                verb: primary
-                                    .detail
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|d| !d.is_empty() && d.chars().count() <= 34)
-                                    .map(str::to_owned),
-                                detail: primary.detail.clone(),
+                                verb: Self::humanize_detail_verb(
+                                    primary.detail.as_deref(),
+                                    BuddyStatus::Idle,
+                                ),
+                                detail: Self::humanize_detail_verb(
+                                    primary.detail.as_deref(),
+                                    BuddyStatus::Idle,
+                                ),
                                 progress: None,
                                 progress_target: None,
                                 progress_duration_ms: None,
@@ -1228,7 +1387,10 @@ impl NativeOverlayRenderer {
             if !should_render {
                 continue;
             }
-            let mut ev = Self::session_to_cursor_event(primary);
+            let win_rect = window_rects.get(&hwnd).copied().flatten();
+            let dpi_scale = query_window_dpi_scale(hwnd);
+            let mut ev =
+                Self::session_to_cursor_event_with_slot_and_bounds(primary, 1, win_rect, dpi_scale);
             ev.agent_id = Self::lead_agent_id_for_hwnd(hwnd);
             ev.parent_id = None;
             if ev.x.is_nan() {
@@ -1248,14 +1410,10 @@ impl NativeOverlayRenderer {
             if primary.status == BuddyStatus::Idle {
                 if stationed_under_active_parent {
                     // Stationed Standby: keep its distinct role persona, color, and caller detail.
-                    let standby_tag = primary
-                        .detail
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|d| !d.is_empty() && d.chars().count() <= 34)
-                        .map(str::to_owned);
-                    ev.verb = standby_tag;
-                    ev.detail = primary.detail.clone();
+                    let standby_tag =
+                        Self::humanize_detail_verb(primary.detail.as_deref(), BuddyStatus::Idle);
+                    ev.verb = standby_tag.clone();
+                    ev.detail = standby_tag;
                     ev.x = f64::NAN;
                     ev.y = 0.0;
                     ev.latch_anchor = None;
@@ -1278,22 +1436,34 @@ impl NativeOverlayRenderer {
     }
 
     fn session_to_cursor_event(session: &SessionSnapshot) -> SwarmCursorEvent {
-        Self::session_to_cursor_event_with_slot(session, 1)
+        Self::session_to_cursor_event_with_slot_and_bounds(session, 1, None, 1.0)
     }
 
-    fn session_to_cursor_event_with_slot(
+    fn session_to_cursor_event_with_slot_and_bounds(
         session: &SessionSnapshot,
         sub_header_slot: u8,
+        window_rect: Option<ScreenRect>,
+        dpi_scale: f64,
     ) -> SwarmCursorEvent {
         let spec = session.role.spec();
         let is_sub = session.role != BuddyRole::Lead || session.parent.is_some();
 
         // Distinguish specific UI element / selection rectangles from full-window bounds,
         // while allowing high-DPI maximized viewport 3D cages and wide text editors.
-        let element_rect =
-            session.target.as_ref().and_then(|t| t.rect).filter(|r| {
-                r.width > 0.0 && r.height > 0.0 && (r.width < 2000.0 || r.height < 1200.0)
-            });
+        let element_rect_resolved = session
+            .target
+            .as_ref()
+            .filter(|t| match (t.coord_space, t.rect) {
+                (Some(CoordSpace::WindowNormalized), Some(r)) => {
+                    r.width > 0.0 && r.height > 0.0 && (r.width < 0.98 || r.height < 0.98)
+                }
+                (_, Some(r)) => {
+                    r.width > 0.0 && r.height > 0.0 && (r.width < 2000.0 || r.height < 1200.0)
+                }
+                _ => false,
+            })
+            .and_then(|t| resolve_target_rect(t, window_rect, dpi_scale));
+        let element_rect = element_rect_resolved.map(|(r, _)| r);
 
         if session.status == BuddyStatus::Idle {
             return SwarmCursorEvent {
@@ -1335,87 +1505,118 @@ impl NativeOverlayRenderer {
             };
         }
 
-        let interaction_rect = session
+        let interaction_rect_resolved = session
             .active_interaction
             .as_ref()
-            .and_then(|i| i.target.rect)
-            .filter(|r| r.width > 0.0 && r.height > 0.0);
-        let explicit_point = session
+            .and_then(|i| resolve_target_rect(&i.target, window_rect, dpi_scale));
+        let interaction_rect = interaction_rect_resolved.map(|(r, _)| r);
+
+        let standoff_point = |r: ScreenRect,
+                              sp: SwarmCursorSpace|
+         -> (f64, f64, SwarmCursorSpace) {
+            let is_screen_px = sp == SwarmCursorSpace::ScreenPx;
+            let aspect = (r.width / r.height.max(1e-4)).max(r.height / r.width.max(1e-4));
+            let is_3d_box = is_screen_px && r.width >= 60.0 && r.height >= 60.0 && aspect <= 3.2;
+            if is_3d_box {
+                let standoff = f64::from(spec.default_radius_pt) * 2.6;
+                (r.x + r.width + standoff, r.y + r.height * 0.34, sp)
+            } else if !is_screen_px && r.width >= 0.12 && r.height >= 0.12 {
+                (
+                    (r.x + r.width + 0.06).min(0.92),
+                    (r.y + r.height * 0.34).clamp(0.10, 0.88),
+                    sp,
+                )
+            } else {
+                (r.x + r.width * 0.5, r.y + r.height * 0.5, sp)
+            }
+        };
+
+        let explicit_point: Option<(f64, f64, SwarmCursorSpace)> = session
             .active_interaction
             .as_ref()
             .and_then(|i| match &i.kind {
-                InteractionKind::Drag { to, .. } => Some((to.x, to.y)),
-                InteractionKind::Type { .. } => i.target.rect.map(|r| {
-                    // Spec §B: perch Voxy cleanly ABOVE the text field (never obscuring letters!)
-                    // with full clearance for the 2 mechanical keycaps along the top edge.
-                    let is_screen_px = r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
-                    if is_screen_px {
-                        let px = r.x + r.width * 0.80;
-                        let py = (r.y - 68.0).max(28.0);
-                        (px, py)
+                InteractionKind::Drag { to, .. } => Some(resolve_target_point(
+                    *to,
+                    i.target.coord_space,
+                    window_rect,
+                    dpi_scale,
+                )),
+                InteractionKind::Type { .. } => interaction_rect_resolved.map(|(r, sp)| {
+                    // Perch the Fold Clay Dango right beside the active typing tail (never obscuring
+                    // text and never requiring a rigid full-row `.afield` rectangle box!).
+                    if sp == SwarmCursorSpace::ScreenPx {
+                        let standoff = f64::from(spec.default_radius_pt) * 1.9 + 14.0;
+                        let tail_y = r.y + r.height.min(36.0) * 0.5;
+                        let mut px = r.x + r.width + standoff;
+                        let mut py = (tail_y - 10.0).max(28.0);
+                        if let Some(wr) = window_rect
+                            && wr.width > 80.0
+                            && px > wr.x + wr.width - 32.0
+                        {
+                            // Near right window edge: tuck cleanly just above the tail
+                            px = (r.x + r.width - 12.0).clamp(wr.x + 28.0, wr.x + wr.width - 32.0);
+                            py = (r.y - 36.0).max(wr.y + 28.0);
+                        }
+                        (px, py, sp)
                     } else {
-                        let px = (r.x + r.width * 0.80).clamp(0.10, 0.90);
-                        let py = (r.y - 0.10).clamp(0.06, 0.90);
-                        (px, py)
+                        let px = (r.x + r.width + 0.045).clamp(0.10, 0.94);
+                        let py = (r.y + r.height.min(0.08) * 0.5 - 0.015).clamp(0.06, 0.92);
+                        (px, py, sp)
                     }
                 }),
-                InteractionKind::Scrub { value } => i.target.rect.map(|r| {
-                    // Spec #dcc-ops TimelineKey & Channel Scrub: perch cleanly ABOVE the active
-                    // playhead / scrub thumb so frame numbers and values remain 100% legible.
-                    let is_screen_px = r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
-                    let frac = value.clamp(0.08, 0.92);
-                    if is_screen_px {
+                InteractionKind::Scrub { value } => interaction_rect_resolved.map(|(r, sp)| {
+                    // Spec #dcc-ops TimelineKey & Channel Scrub: perch cleanly ABOVE the exact
+                    // calibrated playhead / scrub thumb so frame numbers and values remain 100% legible.
+                    let frac = value.clamp(0.0, 1.0);
+                    if sp == SwarmCursorSpace::ScreenPx {
                         let px = r.x + r.width * frac;
                         let py = (r.y - 46.0).max(26.0);
-                        (px, py)
+                        (px, py, sp)
                     } else {
-                        let px = (r.x + r.width * frac).clamp(0.08, 0.92);
+                        let px = (r.x + r.width * frac).clamp(0.04, 0.96);
                         let py = (r.y - 0.07).clamp(0.06, 0.90);
-                        (px, py)
+                        (px, py, sp)
                     }
                 }),
-                InteractionKind::Click { .. } | InteractionKind::LongPress { .. } => {
-                    i.target.rect.map(|r| {
-                        // Spec #dcc-ops `standoff.margin >= 1.4r`: stand OUTSIDE the target's
-                        // bounding box so Voxy never covers the 3D object center or active vertex!
-                        let is_screen_px =
-                            r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
-                        let aspect = (r.width / r.height.max(1.0)).max(r.height / r.width.max(1.0));
-                        let is_3d_box =
-                            is_screen_px && r.width >= 60.0 && r.height >= 60.0 && aspect <= 3.2;
-                        if is_3d_box {
-                            let standoff = f64::from(spec.default_radius_pt) * 2.6;
-                            (r.x + r.width + standoff, r.y + r.height * 0.34)
-                        } else if !is_screen_px && r.width >= 0.12 && r.height >= 0.12 {
-                            (
-                                (r.x + r.width + 0.06).min(0.92),
-                                (r.y + r.height * 0.34).clamp(0.10, 0.88),
-                            )
+                InteractionKind::Click { .. }
+                | InteractionKind::LongPress { .. }
+                | InteractionKind::GizmoTransform { .. } => {
+                    interaction_rect_resolved.map(|(r, sp)| standoff_point(r, sp))
+                }
+                InteractionKind::MarqueeSelect { .. } => {
+                    interaction_rect_resolved.map(|(r, sp)| {
+                        if sp == SwarmCursorSpace::ScreenPx {
+                            let standoff = f64::from(spec.default_radius_pt) * 1.4;
+                            (r.x + r.width + standoff, r.y + r.height, sp)
                         } else {
-                            (r.x + r.width * 0.5, r.y + r.height * 0.5)
+                            (
+                                (r.x + r.width + 0.04).min(0.94),
+                                (r.y + r.height).clamp(0.10, 0.92),
+                                sp,
+                            )
                         }
                     })
                 }
+                InteractionKind::Relay { .. } => interaction_rect_resolved
+                    .map(|(r, sp)| (r.x + r.width * 0.5, r.y + r.height * 0.5, sp))
+                    .or(
+                        if let Some(wr) = window_rect
+                            && wr.width > 0.0
+                            && wr.height > 0.0
+                        {
+                            Some((
+                                wr.x + wr.width * 0.62,
+                                wr.y + wr.height * 0.42,
+                                SwarmCursorSpace::ScreenPx,
+                            ))
+                        } else {
+                            Some((0.62, 0.42, SwarmCursorSpace::WindowNormalized))
+                        },
+                    ),
             })
-            .or_else(|| {
-                element_rect.map(|r| {
-                    let is_screen_px = r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
-                    let aspect = (r.width / r.height.max(1.0)).max(r.height / r.width.max(1.0));
-                    if is_screen_px && r.width >= 60.0 && r.height >= 60.0 && aspect <= 3.2 {
-                        let standoff = f64::from(spec.default_radius_pt) * 2.6;
-                        (r.x + r.width + standoff, r.y + r.height * 0.34)
-                    } else {
-                        (r.x + r.width * 0.5, r.y + r.height * 0.5)
-                    }
-                })
-            });
+            .or_else(|| element_rect_resolved.map(|(r, sp)| standoff_point(r, sp)));
 
-        let (x, y, space, latch_anchor) = if let Some((px, py)) = explicit_point {
-            let sp = if px > 1.0 || py > 1.0 {
-                SwarmCursorSpace::ScreenPx
-            } else {
-                SwarmCursorSpace::WindowNormalized
-            };
+        let (x, y, space, latch_anchor) = if let Some((px, py, sp)) = explicit_point {
             (px, py, sp, None)
         } else if is_sub {
             // Helper sub-agents without their own work point gather around their parent's live
@@ -1433,16 +1634,26 @@ impl NativeOverlayRenderer {
             (f64::NAN, 0.0, SwarmCursorSpace::WindowNormalized, None)
         };
 
-        let mood = match session.status {
-            BuddyStatus::Idle => SwarmGoopMood::Idle,
-            BuddyStatus::Capture | BuddyStatus::Search => SwarmGoopMood::Look,
-            BuddyStatus::Busy => SwarmGoopMood::Work,
-            BuddyStatus::Connecting => SwarmGoopMood::Shy,
-            BuddyStatus::Done => SwarmGoopMood::Happy,
-            BuddyStatus::Failed => SwarmGoopMood::Warn,
+        let silent_rpc_only = session.active_interaction.is_none()
+            && session
+                .detail
+                .as_deref()
+                .is_some_and(Self::is_silent_background_rpc);
+
+        let mood = if silent_rpc_only {
+            SwarmGoopMood::Idle
+        } else {
+            match session.status {
+                BuddyStatus::Idle => SwarmGoopMood::Idle,
+                BuddyStatus::Capture | BuddyStatus::Search => SwarmGoopMood::Look,
+                BuddyStatus::Busy => SwarmGoopMood::Work,
+                BuddyStatus::Connecting => SwarmGoopMood::Shy,
+                BuddyStatus::Done => SwarmGoopMood::Happy,
+                BuddyStatus::Failed => SwarmGoopMood::Warn,
+            }
         };
 
-        let (tool, effect, signal, keys, rubber_band_from) = match session
+        let (tool, effect, signal, keys, rubber_band_from, mut handoff_from) = match session
             .active_interaction
             .as_ref()
         {
@@ -1457,8 +1668,15 @@ impl NativeOverlayRenderer {
                     }),
                     Vec::new(),
                     None,
+                    None,
                 ),
                 InteractionKind::Drag { from, .. } => {
+                    let (fx, fy, _) = resolve_target_point(
+                        *from,
+                        inter.target.coord_space,
+                        window_rect,
+                        dpi_scale,
+                    );
                     let lbl_l = inter
                         .target
                         .label
@@ -1476,7 +1694,8 @@ impl NativeOverlayRenderer {
                         || det_l.contains("camera")
                         || det_l.contains("视角")
                         || det_l.contains("镜头");
-                    let is_wire = lbl_l.contains("wire")
+                    let is_wire = inter.target.anchor.as_deref() == Some("node_graph")
+                        || lbl_l.contains("wire")
                         || lbl_l.contains("node")
                         || lbl_l.contains("shader")
                         || lbl_l.contains("节点")
@@ -1499,7 +1718,8 @@ impl NativeOverlayRenderer {
                                 ..Default::default()
                             }),
                             Vec::new(),
-                            Some([from.x, from.y]),
+                            Some([fx, fy]),
+                            None,
                         )
                     } else if is_wire {
                         (
@@ -1511,7 +1731,8 @@ impl NativeOverlayRenderer {
                                 ..Default::default()
                             }),
                             Vec::new(),
-                            Some([from.x, from.y]),
+                            Some([fx, fy]),
+                            None,
                         )
                     } else {
                         (
@@ -1523,7 +1744,8 @@ impl NativeOverlayRenderer {
                                 ..Default::default()
                             }),
                             Vec::new(),
-                            Some([from.x, from.y]),
+                            Some([fx, fy]),
+                            None,
                         )
                     }
                 }
@@ -1540,6 +1762,7 @@ impl NativeOverlayRenderer {
                         }),
                         parsed_keys,
                         None,
+                        None,
                     )
                 }
                 InteractionKind::LongPress { .. } => (
@@ -1551,6 +1774,7 @@ impl NativeOverlayRenderer {
                         ..Default::default()
                     }),
                     Vec::new(),
+                    None,
                     None,
                 ),
                 InteractionKind::Scrub { value } => (
@@ -1568,7 +1792,98 @@ impl NativeOverlayRenderer {
                     }),
                     Vec::new(),
                     None,
+                    None,
                 ),
+                InteractionKind::GizmoTransform { mode, axis, delta } => {
+                    let mode_str = match mode {
+                        GizmoMode::Translate => "translate",
+                        GizmoMode::Rotate => "rotate",
+                        GizmoMode::Scale => "scale",
+                    };
+                    let modifier = match axis.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(ax) => Some(format!("{mode_str}:{}", ax.to_ascii_uppercase())),
+                        None => Some(mode_str.to_owned()),
+                    };
+                    let eff = if inter.phase == InteractionPhase::Begin {
+                        SwarmCursorEffect::Pulse
+                    } else {
+                        SwarmCursorEffect::Trail
+                    };
+                    (
+                        SwarmCursorTool::Gizmo,
+                        eff,
+                        Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Grab,
+                            modifier,
+                            badge: delta.clone().or_else(|| inter.target.label.clone()),
+                            ..Default::default()
+                        }),
+                        Vec::new(),
+                        None,
+                        None,
+                    )
+                }
+                InteractionKind::MarqueeSelect { shape } => {
+                    let shape_str = match shape {
+                        MarqueeShape::Box => "box",
+                        MarqueeShape::Lasso => "lasso",
+                    };
+                    (
+                        SwarmCursorTool::Marquee,
+                        SwarmCursorEffect::RubberBand,
+                        Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Select,
+                            modifier: Some(shape_str.to_owned()),
+                            badge: inter.target.label.clone(),
+                            ..Default::default()
+                        }),
+                        Vec::new(),
+                        None,
+                        None,
+                    )
+                }
+                InteractionKind::Relay {
+                    from_app,
+                    to_app,
+                    asset_kind,
+                } => {
+                    let from_name =
+                        Self::humanize_app_name(from_app).unwrap_or_else(|| from_app.clone());
+                    let to_name = Self::humanize_app_name(to_app).unwrap_or_else(|| to_app.clone());
+                    let kind_clean = asset_kind
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let relay_badge = match kind_clean {
+                        Some(kind) => format!("{from_name} → {to_name} · {kind}"),
+                        None => format!("{from_name} → {to_name}"),
+                    };
+                    let arc_origin = if space == SwarmCursorSpace::ScreenPx {
+                        if let Some(wr) = window_rect
+                            && wr.width > 0.0
+                            && wr.height > 0.0
+                        {
+                            [wr.x + wr.width * 0.06, wr.y + wr.height * 0.36]
+                        } else {
+                            [(x - 240.0).max(16.0), (y - 32.0).max(24.0)]
+                        }
+                    } else {
+                        [0.06, 0.36]
+                    };
+                    (
+                        SwarmCursorTool::Relay,
+                        SwarmCursorEffect::Trail,
+                        Some(dcc_buddy_protocol::skin::SwarmSignalSlot {
+                            impression: dcc_buddy_protocol::skin::SwarmCursorImpression::Extract,
+                            modifier: Some(kind_clean.unwrap_or("mesh").to_ascii_lowercase()),
+                            badge: Some(relay_badge),
+                            ..Default::default()
+                        }),
+                        Vec::new(),
+                        Some(arc_origin),
+                        Some(arc_origin),
+                    )
+                }
             },
             None => match session.status {
                 // Screenshot / observation: a laser sweep runs across the window.
@@ -1578,6 +1893,7 @@ impl NativeOverlayRenderer {
                     None,
                     Vec::new(),
                     None,
+                    None,
                 ),
                 // Searching skills/tools/UI: radar rings + orbiting probes.
                 BuddyStatus::Search => (
@@ -1586,6 +1902,7 @@ impl NativeOverlayRenderer {
                     None,
                     Vec::new(),
                     None,
+                    None,
                 ),
                 // Loading a skill / connecting to an app: voxels assemble into the agent.
                 BuddyStatus::Connecting => (
@@ -1593,6 +1910,7 @@ impl NativeOverlayRenderer {
                     SwarmCursorEffect::Assemble,
                     None,
                     Vec::new(),
+                    None,
                     None,
                 ),
                 BuddyStatus::Done => (
@@ -1604,6 +1922,7 @@ impl NativeOverlayRenderer {
                     }),
                     Vec::new(),
                     None,
+                    None,
                 ),
                 BuddyStatus::Failed => (
                     SwarmCursorTool::Pointer,
@@ -1614,12 +1933,14 @@ impl NativeOverlayRenderer {
                     }),
                     Vec::new(),
                     None,
+                    None,
                 ),
                 _ => (
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
                     None,
                     Vec::new(),
+                    None,
                     None,
                 ),
             },
@@ -1628,10 +1949,21 @@ impl NativeOverlayRenderer {
         let look_at = interaction_rect
             .or(element_rect)
             .map(|r| [r.x + r.width * 0.5, r.y + r.height * 0.5])
-            .or_else(|| explicit_point.map(|(px, py)| [px, py]));
+            .or_else(|| explicit_point.map(|(px, py, _)| [px, py]));
 
         let display_label = Self::humanize_session_label(session);
-        let display_verb = Self::humanize_detail_verb(session.detail.as_deref(), session.status);
+        let display_verb = if silent_rpc_only {
+            None
+        } else {
+            Self::humanize_detail_verb(session.detail.as_deref(), session.status)
+        };
+        let effect = if silent_rpc_only {
+            SwarmCursorEffect::None
+        } else {
+            effect
+        };
+        let signal = if silent_rpc_only { None } else { signal };
+        let _ = &mut handoff_from;
 
         SwarmCursorEvent {
             agent_id: session.session.clone(),
@@ -1647,7 +1979,7 @@ impl NativeOverlayRenderer {
                 .map(|r| [r.x, r.y, r.width, r.height]),
             zone_rect: None,
             rubber_band_from,
-            handoff_from: None,
+            handoff_from,
             role: Some(format!("{:?}", session.role).to_lowercase()),
             tool,
             verb: display_verb.clone(),
@@ -1705,8 +2037,111 @@ impl NativeOverlayRenderer {
         }
     }
 
+    /// Return `true` when `raw` is a noisy background read-only RPC / polling probe
+    /// (`call_batch`, `list_windows`, `get_window_state`, `get_scene_info`, `ping`, `health`,
+    /// `maya_info`, `gate_*`, `*_info`, etc.) that must NEVER flash on screen.
+    pub(crate) fn is_silent_background_rpc(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.chars().any(char::is_whitespace) {
+            return false;
+        }
+        let seg = trimmed
+            .rsplit(['.', '/', ':'])
+            .next()
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase();
+        let norm = seg.replace('-', "_");
+        if matches!(
+            norm.as_str(),
+            "call_batch"
+                | "batch_call"
+                | "list_windows"
+                | "list_sessions"
+                | "list_tools"
+                | "list_actions"
+                | "list_skills"
+                | "get_window_state"
+                | "get_window_rect"
+                | "get_window_info"
+                | "get_scene_info"
+                | "get_selection"
+                | "get_state"
+                | "get_status"
+                | "ping"
+                | "pong"
+                | "health"
+                | "healthz"
+                | "readyz"
+                | "heartbeat"
+                | "poll"
+                | "probe"
+                | "maya_info"
+                | "blender_info"
+                | "houdini_info"
+                | "max_info"
+                | "cua_info"
+                | "info"
+                | "gate"
+                | "gateway_status"
+                | "gateway_info"
+                | "query_state"
+                | "read_state"
+                | "check_health"
+                | "fetch_state"
+        ) {
+            return true;
+        }
+        let is_ident = norm.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !is_ident {
+            return false;
+        }
+        norm.starts_with("gate_")
+            || norm.starts_with("gateway_")
+            || norm.starts_with("poll_")
+            || norm.starts_with("probe_")
+            || norm.starts_with("health_")
+            || norm.ends_with("_info")
+            || norm.ends_with("_health")
+            || norm.ends_with("_ping")
+            || norm.ends_with("_probe")
+            || norm.ends_with("_poll")
+            || (norm.starts_with("get_") && (norm.ends_with("_state") || norm.ends_with("_status")))
+    }
+
+    /// Return `true` when `raw` is a pure ASCII `snake_case` technical identifier (e.g.
+    /// `foo_bar`, `call_batch`, `execute_python`) that must never be displayed verbatim.
+    pub(crate) fn is_pure_ascii_snake_case(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        !trimmed.is_empty()
+            && trimmed.is_ascii()
+            && trimmed.contains('_')
+            && !trimmed.chars().any(char::is_whitespace)
+            && trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    }
+
+    /// Map a pure ASCII `snake_case` action identifier to clean natural text (zero `_`).
+    pub(crate) fn humanize_snake_case_identifier(raw: &str) -> String {
+        let seg = raw
+            .trim()
+            .rsplit(['.', '/', ':'])
+            .next()
+            .unwrap_or(raw.trim());
+        match seg.to_ascii_lowercase().as_str() {
+            "execute_python" | "run_python" => "run python".to_owned(),
+            "execute_mel" | "run_mel" => "run script".to_owned(),
+            _ => seg
+                .split('_')
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+
     /// Return `true` when `raw` is an internal engineering identifier (e.g. `DCCMcpCli`,
-    /// `DCCMcpGateway`, `dccmcp-cli`, `dcc-mcp-gateway`) that should never be shown to users.
+    /// `DCCMcpGateway`, `dccmcp-cli`, `dcc-mcp-gateway`, `call_batch`, `gate_status`)
+    /// that should never be shown to users.
     fn is_internal_engineering_label(raw: &str) -> bool {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -1715,6 +2150,9 @@ impl NativeOverlayRenderer {
         // Any label containing non-ASCII characters (e.g. Chinese "主控", "建模") is user-authored.
         if !trimmed.is_ascii() {
             return false;
+        }
+        if Self::is_silent_background_rpc(trimmed) || Self::is_pure_ascii_snake_case(trimmed) {
+            return true;
         }
         let compact: String = trimmed
             .chars()
@@ -1773,13 +2211,19 @@ impl NativeOverlayRenderer {
     }
 
     /// Sanitize verbose technical details (`127.0.0.1:9765`, `maya.a1b2c3d4.poly_cube`) into
-    /// concise factual descriptions while preserving natural human-authored text untouched.
+    /// concise factual descriptions, strictly silencing background read-only RPC polling
+    /// (`call_batch`, `list_windows`, `get_scene_info`, `ping`, `health`, `maya_info`, `gate_*`)
+    /// while preserving natural human-authored text untouched.
     pub(crate) fn humanize_detail_verb(
         detail: Option<&str>,
         status: BuddyStatus,
     ) -> Option<String> {
         let raw = detail.map(str::trim).filter(|s| !s.is_empty());
         if let Some(text) = raw {
+            // Strictly silence noisy background read-only RPC polling probes!
+            if Self::is_silent_background_rpc(text) {
+                return None;
+            }
             // Suppress raw loopback host:port endpoints (`127.0.0.1:9765`, `localhost:9765`).
             let looks_like_socket = (text.starts_with("127.0.0.1:")
                 || text.starts_with("localhost:")
@@ -1793,8 +2237,18 @@ impl NativeOverlayRenderer {
                     && parts[1].chars().all(|c| c.is_ascii_hexdigit())
                     && !parts[2].is_empty()
                 {
-                    let readable = parts[2].replace('_', " ");
-                    if readable.chars().count() <= 34 {
+                    if Self::is_silent_background_rpc(parts[2]) {
+                        return None;
+                    }
+                    let readable = Self::humanize_snake_case_identifier(parts[2]);
+                    if !readable.is_empty() && readable.chars().count() <= 34 {
+                        return Some(readable);
+                    }
+                }
+                // Never display pure ASCII `snake_case` identifiers verbatim to users.
+                if Self::is_pure_ascii_snake_case(text) {
+                    let readable = Self::humanize_snake_case_identifier(text);
+                    if !readable.is_empty() && readable.chars().count() <= 34 {
                         return Some(readable);
                     }
                 }
@@ -1964,7 +2418,7 @@ impl OverlayRenderer for NativeOverlayRenderer {
             let mut ids = HashSet::with_capacity(events.len());
             for ev in events {
                 ids.insert(ev.agent_id.clone());
-                let _ = handle.push_event(ev);
+                let _ = handle.push_planned_event(ev);
             }
             active_by_hwnd.insert(hwnd, ids);
         }
@@ -2619,6 +3073,8 @@ mod tests {
                 }),
                 element_ref: None,
                 label: None,
+                coord_space: None,
+                anchor: None,
             }),
             orav_phase: None,
             orav_ok: None,
@@ -3048,6 +3504,162 @@ mod tests {
             NativeOverlayRenderer::humanize_detail_verb(Some("正在调整灯光"), BuddyStatus::Busy)
                 .as_deref(),
             Some("正在调整灯光")
+        );
+        // Silent background RPC polling session must not flash `call_batch` / `gate_status`
+        let mut rpc_session = make("call_batch", Some("maya"), None, BuddyRole::Lead);
+        rpc_session.detail = Some("call_batch".into());
+        rpc_session.target = Some(TargetRef {
+            hwnd: Some(9001),
+            app: Some("maya".into()),
+            ..Default::default()
+        });
+        let ev = NativeOverlayRenderer::session_to_cursor_event(&rpc_session);
+        assert_eq!(ev.name.as_deref(), Some("Maya"));
+        assert_eq!(ev.verb, None);
+        assert_eq!(ev.detail, None);
+        assert_eq!(ev.mood, Some(SwarmGoopMood::Idle));
+    }
+
+    #[test]
+    fn window_normalized_coords_resolve_against_live_window_bounds_and_map_semantic_ops() {
+        use dcc_buddy_protocol::{InteractionPhase, InteractionState};
+
+        let win_bounds = ScreenRect {
+            x: 100.0,
+            y: 50.0,
+            width: 1600.0,
+            height: 900.0,
+        };
+        let norm_target = TargetRef {
+            hwnd: Some(4040),
+            app: Some("blender".into()),
+            rect: Some(ScreenRect {
+                x: 0.25,
+                y: 0.20,
+                width: 0.30,
+                height: 0.40,
+            }),
+            coord_space: Some(CoordSpace::WindowNormalized),
+            anchor: Some("viewport".into()),
+            label: Some("HeroCube".into()),
+            ..Default::default()
+        };
+
+        // 1. Direct rect resolution into physical screen pixels
+        let (resolved, sp) =
+            resolve_target_rect(&norm_target, Some(win_bounds), 1.0).expect("resolved rect");
+        assert_eq!(sp, SwarmCursorSpace::ScreenPx);
+        assert!((resolved.x - 500.0).abs() < 1e-6);
+        assert!((resolved.y - 230.0).abs() < 1e-6);
+        assert!((resolved.width - 480.0).abs() < 1e-6);
+        assert!((resolved.height - 360.0).abs() < 1e-6);
+
+        // 2. Planner resolves GizmoTransform, MarqueeSelect, and Relay cleanly against mock bounds
+        let mk_sess = |id: &str, role: BuddyRole, parent: Option<&str>, kind: InteractionKind| {
+            SessionSnapshot {
+                session: id.into(),
+                role,
+                parent: parent.map(str::to_owned),
+                label: id.into(),
+                dcc_type: Some("blender".into()),
+                status: BuddyStatus::Busy,
+                detail: Some("Semantic op".into()),
+                progress: Some(0.5),
+                orav_phase: None,
+                orav_ok: None,
+                active_interaction: Some(InteractionState {
+                    kind,
+                    target: norm_target.clone(),
+                    phase: InteractionPhase::Update,
+                    started_at_ms: 100,
+                    updated_at_ms: 200,
+                }),
+                target: Some(norm_target.clone()),
+                spawned_at_ms: 100,
+                updated_at_ms: 200,
+            }
+        };
+
+        let snapshot = DaemonSnapshot {
+            protocol_version: 2,
+            seq: 1,
+            timestamp_ms: 200,
+            yielded: false,
+            aggregate_status: BuddyStatus::Busy,
+            active_focus: None,
+            sessions: vec![
+                mk_sess(
+                    "model-1",
+                    BuddyRole::Model,
+                    None,
+                    InteractionKind::GizmoTransform {
+                        mode: GizmoMode::Rotate,
+                        axis: Some("Y".into()),
+                        delta: Some("旋转 Y +180°".into()),
+                    },
+                ),
+                mk_sess(
+                    "select-sub",
+                    BuddyRole::Skin,
+                    Some("model-1"),
+                    InteractionKind::MarqueeSelect {
+                        shape: MarqueeShape::Lasso,
+                    },
+                ),
+                mk_sess(
+                    "relay-sub",
+                    BuddyRole::Lookdev,
+                    Some("model-1"),
+                    InteractionKind::Relay {
+                        from_app: "blender".into(),
+                        to_app: "maya".into(),
+                        asset_kind: Some("material".into()),
+                    },
+                ),
+            ],
+            recent_events: vec![],
+        };
+
+        let planned = NativeOverlayRenderer::plan_overlay_events_with_resolver(
+            &snapshot,
+            |_| true,
+            |_| Some(win_bounds),
+        );
+        let evs = planned.get(&4040).expect("events on hwnd 4040");
+        assert_eq!(evs.len(), 3);
+
+        // GizmoTransform primary
+        assert_eq!(evs[0].tool, SwarmCursorTool::Gizmo);
+        assert_eq!(evs[0].space, SwarmCursorSpace::ScreenPx);
+        assert_eq!(evs[0].highlight_rect, Some([500.0, 230.0, 480.0, 360.0]));
+        let gizmo_sig = evs[0].signal.as_ref().expect("gizmo signal");
+        assert_eq!(gizmo_sig.modifier.as_deref(), Some("rotate:Y"));
+        assert_eq!(gizmo_sig.badge.as_deref(), Some("旋转 Y +180°"));
+
+        // MarqueeSelect sub-agent
+        let marquee_ev = evs
+            .iter()
+            .find(|e| e.tool == SwarmCursorTool::Marquee)
+            .expect("marquee event");
+        assert_eq!(marquee_ev.space, SwarmCursorSpace::ScreenPx);
+        assert_eq!(
+            marquee_ev
+                .signal
+                .as_ref()
+                .and_then(|s| s.modifier.as_deref()),
+            Some("lasso")
+        );
+
+        // Relay sub-agent
+        let relay_ev = evs
+            .iter()
+            .find(|e| e.tool == SwarmCursorTool::Relay)
+            .expect("relay event");
+        assert_eq!(relay_ev.space, SwarmCursorSpace::ScreenPx);
+        assert!(relay_ev.rubber_band_from.is_some());
+        assert_eq!(
+            relay_ev.signal.as_ref().and_then(|s| s.badge.as_deref()),
+            Some("Blender → Maya · material")
         );
     }
 }

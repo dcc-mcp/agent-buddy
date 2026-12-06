@@ -72,6 +72,8 @@ pub(crate) struct ActiveSwarmCursor {
 
     // Optional overlay-local target highlight, zone claim, rubber-band & handoff arc
     pub highlight_rect: Option<[f32; 4]>,
+    /// Seconds elapsed since the active `highlight_rect` was acquired or moved (drives 0..180ms lock-in).
+    pub highlight_age_secs: f32,
     pub zone_rect: Option<[f32; 4]>,
     pub rubber_band_from: Option<[f32; 2]>,
     pub handoff_from: Option<[f32; 2]>,
@@ -107,6 +109,11 @@ pub(crate) struct ActiveSwarmCursor {
     pub celebrate_age: f32,
     /// Seconds elapsed since spawning or snapping awake from `Idle` (drives comic elastic "PON!" pop-in & wide eyes).
     pub wake_pop_age: f32,
+    /// Highest dash speed (`px/s`) observed during an ongoing high-speed flight; resets on settle
+    /// to trigger the cute `1.18 × 0.85` landing squash.
+    pub peak_dash_speed: f32,
+    /// Seconds elapsed since settling from a high-speed dash (`< 0.34` drives cute landing squash).
+    pub landing_squash_age: f32,
     pub was_tethered: bool,
     pub snap_droplet: Option<[f32; 4]>, // [x, y, radius, age_secs]
     /// Dynamic DPI-aware top-header dock slot (`Some` when perched in titlebar/menubar strip).
@@ -623,6 +630,20 @@ impl SwarmSceneState {
                 cursor.target_x = tx;
                 cursor.target_y = ty;
             }
+            let highlight_changed = match (cursor.highlight_rect, highlight_rect) {
+                (None, Some(_)) => true,
+                (Some(prev), Some(next)) => {
+                    (prev[0] - next[0]).abs()
+                        + (prev[1] - next[1]).abs()
+                        + (prev[2] - next[2]).abs()
+                        + (prev[3] - next[3]).abs()
+                        > 6.0
+                }
+                _ => false,
+            };
+            if highlight_changed || (trigger_pulse && highlight_rect.is_some()) {
+                cursor.highlight_age_secs = 0.0;
+            }
             cursor.highlight_rect = highlight_rect;
             if zone_rect.is_some() {
                 cursor.zone_rect = zone_rect;
@@ -793,6 +814,7 @@ impl SwarmSceneState {
                         0.0
                     },
                     highlight_rect,
+                    highlight_age_secs: 0.0,
                     zone_rect,
                     rubber_band_from,
                     handoff_from,
@@ -820,6 +842,8 @@ impl SwarmSceneState {
                     blink_timer: 0.0,
                     celebrate_age: 0.0,
                     wake_pop_age: 0.0,
+                    peak_dash_speed: 0.0,
+                    landing_squash_age: 10.0,
                     was_tethered: latch_anchor.is_some(),
                     snap_droplet: None,
                     dock_slot,
@@ -868,6 +892,11 @@ impl SwarmSceneState {
             cursor.anim_phase = (cursor.anim_phase + dt_secs * 3.0) % std::f32::consts::TAU;
             cursor.elapsed_secs += dt_secs;
             cursor.wake_pop_age = (cursor.wake_pop_age + dt_secs).min(10.0);
+            if cursor.highlight_rect.is_some() {
+                cursor.highlight_age_secs = (cursor.highlight_age_secs + dt_secs).min(10.0);
+            } else {
+                cursor.highlight_age_secs = 0.0;
+            }
 
             // Merge-back: glide into the parent body, shrink to a droplet, then dissolve.
             if let Some(age) = cursor.merge_age.as_mut() {
@@ -972,6 +1001,18 @@ impl SwarmSceneState {
                 (cursor.vy - spring_omega * (cursor.vy + spring_omega * dy) * dt) * exp_factor;
             cursor.x = cursor.target_x + new_dx;
             cursor.y = cursor.target_y + new_dy;
+
+            // Track high-speed dash -> settle transition for cute landing squash (`1.18 × 0.85`).
+            let cur_spd = (cursor.vx as f32).hypot(cursor.vy as f32);
+            if cur_spd > 130.0 {
+                cursor.peak_dash_speed = cursor.peak_dash_speed.max(cur_spd);
+                cursor.landing_squash_age = 10.0;
+            } else if cursor.peak_dash_speed > 130.0 && cur_spd < 85.0 {
+                cursor.landing_squash_age = 0.0;
+                cursor.peak_dash_speed = 0.0;
+            } else if cursor.landing_squash_age < 1.0 {
+                cursor.landing_squash_age = (cursor.landing_squash_age + dt_secs).min(10.0);
+            }
 
             // Smooth autonomous progress ramp OR responsive exponential progress blend
             if let Some(target_p) = cursor.target_progress {

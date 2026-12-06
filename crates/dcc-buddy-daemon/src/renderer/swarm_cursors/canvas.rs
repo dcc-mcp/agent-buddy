@@ -1304,7 +1304,7 @@ fn draw_tool_cursor(
             let diamond = [(cx, cy - d), (cx + d, cy), (cx, cy + d), (cx - d, cy)];
             canvas.fill_and_stroke_polygon(&diamond, accent, white, 1.6 * scale);
         }
-        SwarmCursorTool::RigAxis => {
+        SwarmCursorTool::RigAxis | SwarmCursorTool::Gizmo => {
             let r = 12.5 * scale;
             canvas.stroke_circle(cx, cy, r, 1.8 * scale, accent);
             canvas.draw_line(
@@ -1340,7 +1340,7 @@ fn draw_tool_cursor(
             canvas.draw_line(cx - w, cy - h, cx + w, cy - h, 2.0 * scale, accent);
             canvas.draw_line(cx - w, cy + h, cx + w, cy + h, 2.0 * scale, accent);
         }
-        SwarmCursorTool::Inspect => {
+        SwarmCursorTool::Inspect | SwarmCursorTool::Marquee => {
             let b = 11.5 * scale;
             let l = 4.8 * scale;
             for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -1363,7 +1363,10 @@ fn draw_tool_cursor(
             }
             canvas.fill_circle(cx, cy, 2.4 * scale, white);
         }
-        SwarmCursorTool::Pointer | SwarmCursorTool::Click | SwarmCursorTool::Drag => {
+        SwarmCursorTool::Pointer
+        | SwarmCursorTool::Click
+        | SwarmCursorTool::Drag
+        | SwarmCursorTool::Relay => {
             draw_arrow(canvas, cx, cy, scale);
         }
     }
@@ -1388,7 +1391,7 @@ fn draw_agent_bot_avatar(
     canvas.fill_circle(cx - eye_dx, eye_y, eye_r, white);
     canvas.fill_circle(cx + eye_dx, eye_y, eye_r, white);
     match tool {
-        SwarmCursorTool::Brush | SwarmCursorTool::RigAxis => {
+        SwarmCursorTool::Brush | SwarmCursorTool::RigAxis | SwarmCursorTool::Gizmo => {
             canvas.draw_line(cx, cy - vh * 0.44, cx, cy - r * 0.76, 1.2, white);
             canvas.fill_circle(cx, cy - r * 0.78, (r * 0.14).max(1.2), white);
         }

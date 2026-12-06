@@ -15,19 +15,26 @@
 //!   Unix domain sockets) so `YieldOverlay` strictly honors its 15 ms timeout
 //!   budget across all platforms without hanging host threads.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use dcc_buddy_protocol::{
-    resolve_endpoint, BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DaemonSnapshot,
-    InteractionKind, InteractionPhase, OravPhase, PongAck, QuerySnapshotAck, TargetRef,
-    YieldOverlayAck, YieldOverlayRequest, DEFAULT_QUERY_TIMEOUT_MS, DEFAULT_YIELD_TIMEOUT_MS,
-    DEFAULT_YIELD_TTL_MS, ENV_DISABLE, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    resolve_endpoint, BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DaemonSnapshot, GizmoMode,
+    InteractionKind, InteractionPhase, MarqueeShape, OravPhase, PongAck, QuerySnapshotAck,
+    ScreenPoint, TargetRef, YieldOverlayAck, YieldOverlayRequest, DEFAULT_QUERY_TIMEOUT_MS,
+    DEFAULT_YIELD_TIMEOUT_MS, DEFAULT_YIELD_TTL_MS, ENV_DISABLE, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const RECONNECT_COOLDOWN_MS: u64 = 2_000;
+
+/// Single-byte atomic fast-path state so both `BuddyClient::noop()` and a
+/// cooling-down disconnected client exit `emit_with`/`emit` on one relaxed load
+/// (`< 2 ns` on both x86_64 and Apple Silicon ARM64, avoiding `ldarb` barriers).
+const STATE_IDLE_DISCONNECTED: u8 = 0;
+const STATE_CONNECTED: u8 = 1;
+const STATE_RETRY_READY: u8 = 2;
 
 /// Trait abstracting the underlying IPC stream so unit tests can inject
 /// deterministic in-memory transports alongside OS pipes/sockets.
@@ -68,7 +75,6 @@ struct ConnectedInner {
 struct ReconnectState {
     endpoint: String,
     auto_ensure: bool,
-    retry_ready: AtomicBool,
     in_flight: AtomicBool,
 }
 
@@ -76,7 +82,7 @@ struct ReconnectState {
 /// self-healing background reconnection, and optional guardian auto-ensure.
 #[derive(Clone)]
 pub struct BuddyClient {
-    connected: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
     next_token: Arc<AtomicU64>,
     endpoint_str: Option<Arc<str>>,
     slot: Arc<RwLock<Option<Arc<ConnectedInner>>>>,
@@ -94,7 +100,7 @@ impl BuddyClient {
     /// Returns a permanently disconnected headless no-op client.
     pub fn noop() -> Self {
         Self {
-            connected: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(AtomicU8::new(STATE_IDLE_DISCONNECTED)),
             next_token: Arc::new(AtomicU64::new(1)),
             endpoint_str: None,
             slot: Arc::new(RwLock::new(None)),
@@ -127,7 +133,6 @@ impl BuddyClient {
         let reconnect = Arc::new(ReconnectState {
             endpoint: endpoint.clone(),
             auto_ensure,
-            retry_ready: AtomicBool::new(true),
             in_flight: AtomicBool::new(false),
         });
         match (
@@ -142,7 +147,7 @@ impl BuddyClient {
             ),
             _ => {
                 let client = Self {
-                    connected: Arc::new(AtomicBool::new(false)),
+                    state: Arc::new(AtomicU8::new(STATE_RETRY_READY)),
                     next_token: Arc::new(AtomicU64::new(1)),
                     endpoint_str: Some(Arc::from(endpoint.as_str())),
                     slot: Arc::new(RwLock::new(None)),
@@ -173,14 +178,20 @@ impl BuddyClient {
         reconnect: Option<Arc<ReconnectState>>,
     ) -> Self {
         let ep_arc: Arc<str> = Arc::from(endpoint.as_str());
-        let connected = Arc::new(AtomicBool::new(false));
-        let Some(inner) = Self::spawn_connected_inner(emit_transport, sync_transport, &connected)
+        let disconnected_state = if reconnect.is_some() {
+            STATE_RETRY_READY
+        } else {
+            STATE_IDLE_DISCONNECTED
+        };
+        let state = Arc::new(AtomicU8::new(disconnected_state));
+        let Some(inner) =
+            Self::spawn_connected_inner(emit_transport, sync_transport, &state, disconnected_state)
         else {
             return Self::noop();
         };
-        connected.store(true, Ordering::Release);
+        state.store(STATE_CONNECTED, Ordering::Release);
         Self {
-            connected,
+            state,
             next_token: Arc::new(AtomicU64::new(1)),
             endpoint_str: Some(ep_arc),
             slot: Arc::new(RwLock::new(Some(inner))),
@@ -191,16 +202,17 @@ impl BuddyClient {
     fn spawn_connected_inner(
         mut emit_transport: Box<dyn BuddyTransport>,
         sync_transport: Box<dyn BuddyTransport>,
-        connected: &Arc<AtomicBool>,
+        state: &Arc<AtomicU8>,
+        disconnected_state: u8,
     ) -> Option<Arc<ConnectedInner>> {
         let (tx, rx) = mpsc::sync_channel::<String>(OUTBOUND_QUEUE_CAPACITY);
-        let worker_connected = Arc::clone(connected);
+        let worker_state = Arc::clone(state);
         std::thread::Builder::new()
             .name("dcc-buddy-emit".into())
             .spawn(move || {
                 while let Ok(frame) = rx.recv() {
                     if emit_transport.write_frame(&frame).is_err() {
-                        worker_connected.store(false, Ordering::Release);
+                        worker_state.store(disconnected_state, Ordering::Release);
                         break;
                     }
                 }
@@ -213,9 +225,20 @@ impl BuddyClient {
         }))
     }
 
+    #[inline]
+    fn mark_disconnected(&self) {
+        let next = if self.reconnect.is_some() {
+            STATE_RETRY_READY
+        } else {
+            STATE_IDLE_DISCONNECTED
+        };
+        self.state.store(next, Ordering::Release);
+    }
+
     #[cold]
     fn maybe_schedule_reconnect(&self) {
         let Some(ref reconn) = self.reconnect else {
+            self.state.store(STATE_IDLE_DISCONNECTED, Ordering::Release);
             return;
         };
         if reconn
@@ -225,10 +248,15 @@ impl BuddyClient {
         {
             return;
         }
-        reconn.retry_ready.store(false, Ordering::Release);
+        let _ = self.state.compare_exchange(
+            STATE_RETRY_READY,
+            STATE_IDLE_DISCONNECTED,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
 
         let reconn_clone = Arc::clone(reconn);
-        let connected_clone = Arc::clone(&self.connected);
+        let state_clone = Arc::clone(&self.state);
         let slot_clone = Arc::clone(&self.slot);
         let spawned = std::thread::Builder::new()
             .name("dcc-buddy-reconn".into())
@@ -250,24 +278,37 @@ impl BuddyClient {
                     if let Some(inner) = Self::spawn_connected_inner(
                         Box::new(emit_t),
                         Box::new(sync_t),
-                        &connected_clone,
+                        &state_clone,
+                        STATE_RETRY_READY,
                     ) {
                         if let Ok(mut guard) = slot_clone.write() {
                             *guard = Some(inner);
-                            connected_clone.store(true, Ordering::Release);
+                            state_clone.store(STATE_CONNECTED, Ordering::Release);
                             reconnected = true;
                         }
                     }
                 }
                 if !reconnected {
                     std::thread::sleep(Duration::from_millis(RECONNECT_COOLDOWN_MS));
+                    reconn_clone.in_flight.store(false, Ordering::Release);
+                    let _ = state_clone.compare_exchange(
+                        STATE_IDLE_DISCONNECTED,
+                        STATE_RETRY_READY,
+                        Ordering::Release,
+                        Ordering::Relaxed,
+                    );
+                } else {
+                    reconn_clone.in_flight.store(false, Ordering::Release);
                 }
-                reconn_clone.in_flight.store(false, Ordering::Release);
-                reconn_clone.retry_ready.store(true, Ordering::Release);
             });
         if spawned.is_err() {
             reconn.in_flight.store(false, Ordering::Release);
-            reconn.retry_ready.store(true, Ordering::Release);
+            let _ = self.state.compare_exchange(
+                STATE_IDLE_DISCONNECTED,
+                STATE_RETRY_READY,
+                Ordering::Release,
+                Ordering::Relaxed,
+            );
         }
     }
 
@@ -278,7 +319,7 @@ impl BuddyClient {
     /// Fast atomic check (`< 2ns`) indicating whether a live daemon link is active.
     #[inline(always)]
     pub fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Acquire)
+        self.state.load(Ordering::Relaxed) == STATE_CONNECTED
     }
 
     /// Returns the connected endpoint path, or `None` when disconnected / no-op.
@@ -296,30 +337,28 @@ impl BuddyClient {
     /// non-blocking background reconnect check at most once per 2 s when eligible).
     #[inline(always)]
     pub fn emit_with<F: FnOnce() -> BuddyEvent>(&self, build: F) -> bool {
-        if !self.is_connected() {
-            if let Some(ref reconn) = self.reconnect {
-                if reconn.retry_ready.load(Ordering::Relaxed) {
-                    self.maybe_schedule_reconnect();
-                }
+        match self.state.load(Ordering::Relaxed) {
+            STATE_IDLE_DISCONNECTED => false,
+            STATE_CONNECTED => self.emit_connected(build()),
+            _ => {
+                self.maybe_schedule_reconnect();
+                false
             }
-            return false;
         }
-        self.emit(build())
     }
 
     /// Fire-and-forget event emission. Never blocks; drops on full queue or
     /// disconnected daemon. Returns `true` if enqueued, `false` if no-op/dropped.
     #[inline(always)]
     pub fn emit(&self, event: BuddyEvent) -> bool {
-        if !self.is_connected() {
-            if let Some(ref reconn) = self.reconnect {
-                if reconn.retry_ready.load(Ordering::Relaxed) {
-                    self.maybe_schedule_reconnect();
-                }
+        match self.state.load(Ordering::Relaxed) {
+            STATE_IDLE_DISCONNECTED => false,
+            STATE_CONNECTED => self.emit_connected(event),
+            _ => {
+                self.maybe_schedule_reconnect();
+                false
             }
-            return false;
         }
-        self.emit_connected(event)
     }
 
     #[cold]
@@ -337,7 +376,7 @@ impl BuddyClient {
             Ok(()) => true,
             Err(mpsc::TrySendError::Full(_)) => false,
             Err(mpsc::TrySendError::Disconnected(_)) => {
-                self.connected.store(false, Ordering::Release);
+                self.mark_disconnected();
                 self.maybe_schedule_reconnect();
                 false
             }
@@ -437,6 +476,156 @@ impl BuddyClient {
         })
     }
 
+    /// High-level semantic helper: select an object or UI element with an exterior
+    /// selection reticle (`InteractionKind::Click { button: "left" }`, `Begin`).
+    #[inline(always)]
+    pub fn select_object(&self, session: &str, mut target: TargetRef, label: &str) -> bool {
+        self.emit_with(|| {
+            if !label.is_empty() {
+                target.label = Some(label.to_owned());
+            }
+            BuddyEvent::Interaction {
+                session: session.to_owned(),
+                kind: InteractionKind::Click {
+                    button: "left".to_owned(),
+                },
+                target,
+                phase: InteractionPhase::Begin,
+            }
+        })
+    }
+
+    /// High-level semantic helper: emit a 3D viewport gizmo transform (`Translate` /
+    /// `Rotate` / `Scale`) with optional axis (`"X"` / `"Y"` / `"Z"`) and delta fact chip.
+    #[inline(always)]
+    pub fn transform_gizmo(
+        &self,
+        session: &str,
+        target: TargetRef,
+        mode: GizmoMode,
+        axis: Option<&str>,
+        delta: Option<&str>,
+        phase: InteractionPhase,
+    ) -> bool {
+        self.emit_with(|| BuddyEvent::Interaction {
+            session: session.to_owned(),
+            kind: InteractionKind::GizmoTransform {
+                mode,
+                axis: axis.map(str::to_owned),
+                delta: delta.map(str::to_owned),
+            },
+            target,
+            phase,
+        })
+    }
+
+    /// High-level semantic helper: connect two node-graph sockets with a Bezier wire.
+    #[inline(always)]
+    pub fn wire_nodes(
+        &self,
+        session: &str,
+        mut target: TargetRef,
+        from: ScreenPoint,
+        to: ScreenPoint,
+        phase: InteractionPhase,
+    ) -> bool {
+        self.emit_with(|| {
+            if target.anchor.is_none() {
+                target.anchor = Some("node_graph".to_owned());
+            }
+            BuddyEvent::Interaction {
+                session: session.to_owned(),
+                kind: InteractionKind::Drag { from, to },
+                target,
+                phase,
+            }
+        })
+    }
+
+    /// High-level semantic helper: scrub a timeline playhead or continuous channel slider.
+    #[inline(always)]
+    pub fn scrub_timeline(
+        &self,
+        session: &str,
+        mut target: TargetRef,
+        value: f64,
+        phase: InteractionPhase,
+    ) -> bool {
+        self.emit_with(|| {
+            if target.anchor.is_none() {
+                target.anchor = Some("timeline".to_owned());
+            }
+            BuddyEvent::Interaction {
+                session: session.to_owned(),
+                kind: InteractionKind::Scrub { value },
+                target,
+                phase,
+            }
+        })
+    }
+
+    /// High-level semantic helper: draw a dashed marquee selection box or freehand lasso.
+    #[inline(always)]
+    pub fn marquee_select(
+        &self,
+        session: &str,
+        target: TargetRef,
+        shape: MarqueeShape,
+        phase: InteractionPhase,
+    ) -> bool {
+        self.emit_with(|| BuddyEvent::Interaction {
+            session: session.to_owned(),
+            kind: InteractionKind::MarqueeSelect { shape },
+            target,
+            phase,
+        })
+    }
+
+    /// High-level semantic helper: type text or press a hotkey chord in an active input field.
+    #[inline(always)]
+    pub fn type_field(
+        &self,
+        session: &str,
+        mut target: TargetRef,
+        text_len: usize,
+        phase: InteractionPhase,
+    ) -> bool {
+        self.emit_with(|| {
+            if target.anchor.is_none() {
+                target.anchor = Some("active_field".to_owned());
+            }
+            BuddyEvent::Interaction {
+                session: session.to_owned(),
+                kind: InteractionKind::Type { text_len },
+                target,
+                phase,
+            }
+        })
+    }
+
+    /// High-level semantic helper: relay/hand off a 3D asset, mesh, or material between DCC apps.
+    #[inline(always)]
+    pub fn relay_asset(
+        &self,
+        session: &str,
+        target: TargetRef,
+        from_app: &str,
+        to_app: &str,
+        asset_kind: Option<&str>,
+        phase: InteractionPhase,
+    ) -> bool {
+        self.emit_with(|| BuddyEvent::Interaction {
+            session: session.to_owned(),
+            kind: InteractionKind::Relay {
+                from_app: from_app.to_owned(),
+                to_app: to_app.to_owned(),
+                asset_kind: asset_kind.map(str::to_owned),
+            },
+            target,
+            phase,
+        })
+    }
+
     /// Atomically asks the daemon to hide occluding overlays for `hwnd` (or all
     /// monitors when `None`) within `timeout` (default 15ms).
     ///
@@ -487,7 +676,7 @@ impl BuddyClient {
         };
 
         if transport.write_frame(&frame).is_err() {
-            self.connected.store(false, Ordering::Relaxed);
+            self.mark_disconnected();
             return YieldOverlayAck {
                 token,
                 yielded: true,
@@ -515,7 +704,7 @@ impl BuddyClient {
                 elapsed_ms: start.elapsed().as_millis() as u64,
             },
             Err(_) => {
-                self.connected.store(false, Ordering::Relaxed);
+                self.mark_disconnected();
                 YieldOverlayAck {
                     token,
                     yielded: true,
@@ -604,7 +793,7 @@ impl BuddyClient {
         let frame = cmd.to_jsonl().ok()?;
         let mut transport = inner.sync_transport.lock().ok()?;
         if transport.write_frame(&frame).is_err() {
-            self.connected.store(false, Ordering::Relaxed);
+            self.mark_disconnected();
             return None;
         }
         match Self::read_matching_ack(&mut **transport, token, "token", timeout) {
@@ -614,7 +803,7 @@ impl BuddyClient {
             }
             Ok(None) => None,
             Err(_) => {
-                self.connected.store(false, Ordering::Relaxed);
+                self.mark_disconnected();
                 None
             }
         }
@@ -635,14 +824,14 @@ impl BuddyClient {
         let frame = BuddyCommand::Ping { token }.to_jsonl().ok()?;
         let mut transport = inner.sync_transport.lock().ok()?;
         if transport.write_frame(&frame).is_err() {
-            self.connected.store(false, Ordering::Relaxed);
+            self.mark_disconnected();
             return None;
         }
         match Self::read_matching_ack(&mut **transport, token, "pong", timeout) {
             Ok(Some(val)) => serde_json::from_value::<PongAck>(val).ok(),
             Ok(None) => None,
             Err(_) => {
-                self.connected.store(false, Ordering::Relaxed);
+                self.mark_disconnected();
                 None
             }
         }
@@ -679,7 +868,7 @@ impl BuddyClient {
         if transport.write_frame(&emit_frame).is_err()
             || transport.write_frame(&ping_frame).is_err()
         {
-            self.connected.store(false, Ordering::Relaxed);
+            self.mark_disconnected();
             return false;
         }
         match Self::read_matching_ack(&mut **transport, token, "pong", timeout) {
@@ -688,7 +877,7 @@ impl BuddyClient {
                 .unwrap_or(false),
             Ok(None) => false,
             Err(_) => {
-                self.connected.store(false, Ordering::Relaxed);
+                self.mark_disconnected();
                 false
             }
         }
@@ -1130,5 +1319,207 @@ mod tests {
 
         let received = server.join().unwrap();
         assert!(received.unwrap_or_default().contains("\"status\":\"done\""));
+    }
+
+    #[test]
+    fn high_level_semantic_helpers_are_noop_when_disconnected_and_emit_exact_jsonl() {
+        use dcc_buddy_protocol::{CoordSpace, ScreenRect};
+
+        // 1. Disconnected / noop client returns false without allocating or panicking
+        let noop = BuddyClient::noop();
+        assert!(!noop.select_object("s1", TargetRef::default(), "HeroMesh"));
+        assert!(!noop.transform_gizmo(
+            "s1",
+            TargetRef::default(),
+            GizmoMode::Rotate,
+            Some("Y"),
+            Some("旋转 Y +180°"),
+            InteractionPhase::Update,
+        ));
+        assert!(!noop.wire_nodes(
+            "s1",
+            TargetRef::default(),
+            ScreenPoint { x: 0.2, y: 0.3 },
+            ScreenPoint { x: 0.7, y: 0.4 },
+            InteractionPhase::Begin,
+        ));
+        assert!(!noop.scrub_timeline("s1", TargetRef::default(), 0.5, InteractionPhase::Update));
+        assert!(!noop.marquee_select(
+            "s1",
+            TargetRef::default(),
+            MarqueeShape::Box,
+            InteractionPhase::Begin,
+        ));
+        assert!(!noop.type_field("s1", TargetRef::default(), 6, InteractionPhase::Begin));
+        assert!(!noop.relay_asset(
+            "s1",
+            TargetRef::default(),
+            "blender",
+            "maya",
+            Some("mesh"),
+            InteractionPhase::Begin,
+        ));
+
+        // 2. Connected client emits exact expected JSONL frames for all 7 helpers
+        let emit_log = Arc::new(Mutex::new(Vec::new()));
+        let sync_log = Arc::new(Mutex::new(Vec::new()));
+        let client = BuddyClient::from_transports(
+            "mock://semantic",
+            Box::new(MockTransport {
+                sent: Arc::clone(&emit_log),
+                replies: VecDeque::new(),
+            }),
+            Box::new(MockTransport {
+                sent: Arc::clone(&sync_log),
+                replies: VecDeque::new(),
+            }),
+        );
+
+        let base_target = TargetRef {
+            hwnd: Some(0x2002),
+            app: Some("blender".into()),
+            rect: Some(ScreenRect {
+                x: 0.25,
+                y: 0.20,
+                width: 0.40,
+                height: 0.50,
+            }),
+            coord_space: Some(CoordSpace::WindowNormalized),
+            ..Default::default()
+        };
+
+        assert!(client.select_object("model-1", base_target.clone(), "HeroMesh"));
+        assert!(client.transform_gizmo(
+            "model-1",
+            base_target.clone(),
+            GizmoMode::Rotate,
+            Some("Y"),
+            Some("旋转 Y +180°"),
+            InteractionPhase::Update,
+        ));
+        assert!(client.wire_nodes(
+            "lookdev-1",
+            base_target.clone(),
+            ScreenPoint { x: 0.20, y: 0.35 },
+            ScreenPoint { x: 0.65, y: 0.42 },
+            InteractionPhase::Begin,
+        ));
+        assert!(client.scrub_timeline(
+            "anim-1",
+            base_target.clone(),
+            0.75,
+            InteractionPhase::Update,
+        ));
+        assert!(client.marquee_select(
+            "model-1",
+            base_target.clone(),
+            MarqueeShape::Lasso,
+            InteractionPhase::Begin,
+        ));
+        assert!(client.type_field(
+            "code-1",
+            TargetRef {
+                label: Some("Ctrl+S".into()),
+                ..base_target.clone()
+            },
+            6,
+            InteractionPhase::Begin,
+        ));
+        assert!(client.relay_asset(
+            "lead-1",
+            base_target.clone(),
+            "blender",
+            "maya",
+            Some("material"),
+            InteractionPhase::Begin,
+        ));
+
+        // Wait for the background emit thread to drain all 7 frames
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while emit_log.lock().unwrap().len() < 7 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let frames = emit_log.lock().unwrap().clone();
+        assert_eq!(frames.len(), 7, "expected 7 emitted semantic JSONL frames");
+        let decoded: Vec<BuddyCommand> = frames
+            .iter()
+            .map(|line| BuddyCommand::from_jsonl(line).expect("parse emitted JSONL"))
+            .collect();
+
+        let expected = vec![
+            BuddyCommand::emit(BuddyEvent::Interaction {
+                session: "model-1".into(),
+                kind: InteractionKind::Click {
+                    button: "left".into(),
+                },
+                target: TargetRef {
+                    label: Some("HeroMesh".into()),
+                    ..base_target.clone()
+                },
+                phase: InteractionPhase::Begin,
+            }),
+            BuddyCommand::emit(BuddyEvent::Interaction {
+                session: "model-1".into(),
+                kind: InteractionKind::GizmoTransform {
+                    mode: GizmoMode::Rotate,
+                    axis: Some("Y".into()),
+                    delta: Some("旋转 Y +180°".into()),
+                },
+                target: base_target.clone(),
+                phase: InteractionPhase::Update,
+            }),
+            BuddyCommand::emit(BuddyEvent::Interaction {
+                session: "lookdev-1".into(),
+                kind: InteractionKind::Drag {
+                    from: ScreenPoint { x: 0.20, y: 0.35 },
+                    to: ScreenPoint { x: 0.65, y: 0.42 },
+                },
+                target: TargetRef {
+                    anchor: Some("node_graph".into()),
+                    ..base_target.clone()
+                },
+                phase: InteractionPhase::Begin,
+            }),
+            BuddyCommand::emit(BuddyEvent::Interaction {
+                session: "anim-1".into(),
+                kind: InteractionKind::Scrub { value: 0.75 },
+                target: TargetRef {
+                    anchor: Some("timeline".into()),
+                    ..base_target.clone()
+                },
+                phase: InteractionPhase::Update,
+            }),
+            BuddyCommand::emit(BuddyEvent::Interaction {
+                session: "model-1".into(),
+                kind: InteractionKind::MarqueeSelect {
+                    shape: MarqueeShape::Lasso,
+                },
+                target: base_target.clone(),
+                phase: InteractionPhase::Begin,
+            }),
+            BuddyCommand::emit(BuddyEvent::Interaction {
+                session: "code-1".into(),
+                kind: InteractionKind::Type { text_len: 6 },
+                target: TargetRef {
+                    label: Some("Ctrl+S".into()),
+                    anchor: Some("active_field".into()),
+                    ..base_target.clone()
+                },
+                phase: InteractionPhase::Begin,
+            }),
+            BuddyCommand::emit(BuddyEvent::Interaction {
+                session: "lead-1".into(),
+                kind: InteractionKind::Relay {
+                    from_app: "blender".into(),
+                    to_app: "maya".into(),
+                    asset_kind: Some("material".into()),
+                },
+                target: base_target,
+                phase: InteractionPhase::Begin,
+            }),
+        ];
+
+        assert_eq!(decoded, expected);
     }
 }

@@ -284,15 +284,72 @@ pub struct ScreenRect {
     pub height: f64,
 }
 
+/// Coordinate space for [`TargetRef::rect`] and interaction coordinates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoordSpace {
+    /// Physical desktop pixels (default for backward compatibility).
+    #[default]
+    ScreenPhysical,
+    /// DPI-scaled logical desktop coordinates.
+    ScreenLogical,
+    /// Normalized `[0.0..=1.0]` coordinates relative to the target window's live OS bounds.
+    WindowNormalized,
+}
+
+/// 3D viewport gizmo transform mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GizmoMode {
+    Translate,
+    Rotate,
+    Scale,
+}
+
+/// Region selection shape for [`InteractionKind::MarqueeSelect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarqueeShape {
+    Box,
+    Lasso,
+}
+
 /// Kind of agent-attributed input interaction.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionKind {
-    Type { text_len: usize },
-    Click { button: String },
-    LongPress { hold_ms: u64 },
-    Drag { from: ScreenPoint, to: ScreenPoint },
-    Scrub { value: f64 },
+    Type {
+        text_len: usize,
+    },
+    Click {
+        button: String,
+    },
+    LongPress {
+        hold_ms: u64,
+    },
+    Drag {
+        from: ScreenPoint,
+        to: ScreenPoint,
+    },
+    Scrub {
+        value: f64,
+    },
+    GizmoTransform {
+        mode: GizmoMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta: Option<String>,
+    },
+    MarqueeSelect {
+        shape: MarqueeShape,
+    },
+    Relay {
+        from_app: String,
+        to_app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset_kind: Option<String>,
+    },
 }
 
 /// Target window / application / UI element reference.
@@ -310,6 +367,10 @@ pub struct TargetRef {
     pub element_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coord_space: Option<CoordSpace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
 }
 
 /// One-way fire-and-forget lifecycle events emitted by DCC-MCP Gateway,
@@ -605,6 +666,8 @@ mod tests {
             }),
             element_ref: Some("perspView".into()),
             label: Some("Perspective".into()),
+            coord_space: None,
+            anchor: None,
         };
 
         let events = vec![
@@ -810,6 +873,141 @@ mod tests {
         assert!(
             !out.starts_with('~'),
             "expand_tilde must never leave literal leading '~': got {out}"
+        );
+    }
+
+    #[test]
+    fn coord_space_and_target_ref_extensions_roundtrip_and_preserve_backward_compat() {
+        assert_eq!(CoordSpace::default(), CoordSpace::ScreenPhysical);
+
+        // Legacy JSON without coord_space or anchor still deserializes cleanly
+        let legacy_json = r#"{"pid":7,"hwnd":42,"app":"blender","rect":{"x":10,"y":20,"width":300,"height":200},"label":"Viewport"}"#;
+        let legacy: TargetRef = serde_json::from_str(legacy_json).expect("legacy TargetRef");
+        assert_eq!(legacy.coord_space, None);
+        assert_eq!(legacy.anchor, None);
+        let reencoded = serde_json::to_string(&legacy).expect("serialize legacy");
+        assert!(!reencoded.contains("coord_space"));
+        assert!(!reencoded.contains("anchor"));
+
+        // New fields roundtrip with snake_case coord_space
+        for (space, expected_wire) in [
+            (CoordSpace::ScreenPhysical, "\"screen_physical\""),
+            (CoordSpace::ScreenLogical, "\"screen_logical\""),
+            (CoordSpace::WindowNormalized, "\"window_normalized\""),
+        ] {
+            let wire = serde_json::to_string(&space).expect("serialize CoordSpace");
+            assert_eq!(wire, expected_wire);
+            let dec: CoordSpace = serde_json::from_str(&wire).expect("deserialize CoordSpace");
+            assert_eq!(dec, space);
+        }
+
+        let target = TargetRef {
+            hwnd: Some(0x9999),
+            app: Some("maya".into()),
+            rect: Some(ScreenRect {
+                x: 0.2,
+                y: 0.15,
+                width: 0.5,
+                height: 0.6,
+            }),
+            coord_space: Some(CoordSpace::WindowNormalized),
+            anchor: Some("viewport".into()),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&target).expect("serialize TargetRef");
+        assert!(encoded.contains("\"coord_space\":\"window_normalized\""));
+        assert!(encoded.contains("\"anchor\":\"viewport\""));
+        let decoded: TargetRef = serde_json::from_str(&encoded).expect("deserialize TargetRef");
+        assert_eq!(decoded, target);
+    }
+
+    #[test]
+    fn semantic_interaction_kinds_roundtrip_jsonl() {
+        let target = TargetRef {
+            hwnd: Some(1234),
+            app: Some("blender".into()),
+            rect: Some(ScreenRect {
+                x: 0.25,
+                y: 0.25,
+                width: 0.3,
+                height: 0.35,
+            }),
+            coord_space: Some(CoordSpace::WindowNormalized),
+            anchor: Some("viewport".into()),
+            label: Some("HeroCube".into()),
+            ..Default::default()
+        };
+
+        let cases = vec![
+            InteractionKind::GizmoTransform {
+                mode: GizmoMode::Translate,
+                axis: Some("X".into()),
+                delta: Some("移动 X +1.5m".into()),
+            },
+            InteractionKind::GizmoTransform {
+                mode: GizmoMode::Rotate,
+                axis: Some("Y".into()),
+                delta: Some("旋转 Y +180°".into()),
+            },
+            InteractionKind::GizmoTransform {
+                mode: GizmoMode::Scale,
+                axis: None,
+                delta: None,
+            },
+            InteractionKind::MarqueeSelect {
+                shape: MarqueeShape::Box,
+            },
+            InteractionKind::MarqueeSelect {
+                shape: MarqueeShape::Lasso,
+            },
+            InteractionKind::Relay {
+                from_app: "blender".into(),
+                to_app: "maya".into(),
+                asset_kind: Some("mesh".into()),
+            },
+            InteractionKind::Relay {
+                from_app: "maya".into(),
+                to_app: "unreal".into(),
+                asset_kind: None,
+            },
+        ];
+
+        for kind in cases {
+            let cmd = BuddyCommand::emit(BuddyEvent::Interaction {
+                session: "model-1".into(),
+                kind,
+                target: target.clone(),
+                phase: InteractionPhase::Update,
+            });
+            let line = cmd.to_jsonl().expect("serialize semantic op");
+            let decoded = BuddyCommand::from_jsonl(&line).expect("deserialize semantic op");
+            assert_eq!(cmd, decoded);
+        }
+
+        // Verify exact snake_case wire tags & optional-field omission
+        let gizmo_min = serde_json::to_string(&InteractionKind::GizmoTransform {
+            mode: GizmoMode::Scale,
+            axis: None,
+            delta: None,
+        })
+        .unwrap();
+        assert_eq!(gizmo_min, r#"{"kind":"gizmo_transform","mode":"scale"}"#);
+
+        let marquee_wire = serde_json::to_string(&InteractionKind::MarqueeSelect {
+            shape: MarqueeShape::Lasso,
+        })
+        .unwrap();
+        assert_eq!(marquee_wire, r#"{"kind":"marquee_select","shape":"lasso"}"#);
+
+        let relay_min = serde_json::to_string(&InteractionKind::Relay {
+            from_app: "blender".into(),
+            to_app: "maya".into(),
+            asset_kind: None,
+        })
+        .unwrap();
+        assert_eq!(
+            relay_min,
+            r#"{"kind":"relay","from_app":"blender","to_app":"maya"}"#
         );
     }
 }

@@ -37,12 +37,12 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
     GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongW,
-    GetWindowRect, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
-    IsZoomed, KillTimer, MSG, PostMessageW, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA,
-    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
+    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, KillTimer, MSG, PostMessageW, RegisterClassW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
+    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
     WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -53,7 +53,7 @@ use super::canvas::{
     Canvas, CursorLodStyle, Rgba, compute_desired_pill_rect, draw_swarm_cursor_chrome,
     format_cursor_title,
 };
-use super::goop::draw_goop_scene;
+use super::goop::{GoopSceneContext, draw_goop_scene_with_context};
 use super::state::{SwarmSceneState, resolve_pill_repulsion};
 
 const OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
@@ -540,13 +540,86 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
     res.is_ok() && cloaked != 0
 }
 
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid
+}
+
+/// Returns `true` when `target_hwnd` is a maximized window currently unoccluded at the
+/// top of the normal Z-band (either foreground/same-PID or with no visible normal-band
+/// window of another process above it).
+///
+/// Fullscreen / maximized DX12 flip-model windows such as Unreal Engine 5 (`UnrealWindow`)
+/// can engage Windows 11 DWM Independent Flip / MPO and silently occlude non-topmost
+/// `WS_EX_LAYERED` overlays even when `GW_HWNDPREV == overlay_hwnd`. Promoting the overlay
+/// to `HWND_TOPMOST` strictly while `target_hwnd` is maximized and unoccluded keeps the
+/// companion crisp and visible over UE 5.7, while immediately demoting it back to
+/// `HWND_NOTOPMOST` the instant another window rises above `target_hwnd` or it un-maximizes.
+fn is_maximized_target_unoccluded(
+    overlay_hwnd: HWND,
+    target_hwnd: HWND,
+    is_maximized: bool,
+) -> bool {
+    if !is_maximized || target_hwnd.0.is_null() {
+        return false;
+    }
+    let target_pid = window_pid(target_hwnd);
+    let overlay_pid = window_pid(overlay_hwnd);
+    let mut cur = target_hwnd;
+    for _ in 0..512 {
+        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+            break;
+        };
+        if prev.0.is_null() {
+            break;
+        }
+        cur = prev;
+        if prev == overlay_hwnd || is_window_topmost(prev) {
+            continue;
+        }
+        if unsafe { !IsWindowVisible(prev).as_bool() || IsIconic(prev).as_bool() }
+            || is_window_cloaked(prev)
+        {
+            continue;
+        }
+        let prev_pid = window_pid(prev);
+        if prev_pid == target_pid || (overlay_pid != 0 && prev_pid == overlay_pid) {
+            continue;
+        }
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(prev, &mut r) }.is_ok()
+            && (r.right - r.left) > 16
+            && (r.bottom - r.top) > 16
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Keep `overlay_hwnd` in the exact same Z-band as `target_hwnd` and positioned
 /// immediately ABOVE `target_hwnd` (strictly BELOW any window covering `target_hwnd`!).
-fn sync_overlay_z_order(overlay_hwnd: HWND, target_hwnd: HWND, ensure_shown: bool) {
+///
+/// For maximized unoccluded targets (e.g., DX12 Unreal Engine 5.7), temporarily promotes
+/// `overlay_hwnd` into the topmost band so DWM MPO/DirectFlip cannot hide it, and drops
+/// it back to `HWND_NOTOPMOST` immediately once occluded or restored.
+fn sync_overlay_z_order(
+    overlay_hwnd: HWND,
+    target_hwnd: HWND,
+    is_maximized: bool,
+    ensure_shown: bool,
+) {
     if target_hwnd.0.is_null() {
         let need_topmost = !is_window_topmost(overlay_hwnd);
         let need_show = ensure_shown && unsafe { !IsWindowVisible(overlay_hwnd).as_bool() };
-        if need_topmost || need_show {
+        // Keep Desktop Stage above any temporarily promoted maximized-window overlay
+        let has_prev = unsafe { GetWindow(overlay_hwnd, GW_HWNDPREV) }
+            .map(|h| !h.0.is_null())
+            .unwrap_or(false);
+        if need_topmost || need_show || (ensure_shown && has_prev) {
             let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
             if need_show {
                 flags |= SWP_SHOWWINDOW;
@@ -558,10 +631,26 @@ fn sync_overlay_z_order(overlay_hwnd: HWND, target_hwnd: HWND, ensure_shown: boo
         return;
     }
 
-    let target_topmost = is_window_topmost(target_hwnd);
+    let promoted_maximized =
+        is_maximized_target_unoccluded(overlay_hwnd, target_hwnd, is_maximized);
+    let want_topmost = is_window_topmost(target_hwnd) || promoted_maximized;
     let overlay_topmost = is_window_topmost(overlay_hwnd);
 
-    if overlay_topmost == target_topmost
+    if promoted_maximized {
+        let need_show = ensure_shown && unsafe { !IsWindowVisible(overlay_hwnd).as_bool() };
+        if !overlay_topmost || need_show {
+            let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if need_show {
+                flags |= SWP_SHOWWINDOW;
+            }
+            unsafe {
+                let _ = SetWindowPos(overlay_hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            }
+        }
+        return;
+    }
+
+    if overlay_topmost == want_topmost
         && let Ok(immediate_above) = unsafe { GetWindow(target_hwnd, GW_HWNDPREV) }
         && immediate_above == overlay_hwnd
     {
@@ -581,8 +670,8 @@ fn sync_overlay_z_order(overlay_hwnd: HWND, target_hwnd: HWND, ensure_shown: boo
         return;
     }
 
-    if overlay_topmost != target_topmost {
-        let band = if target_topmost {
+    if overlay_topmost != want_topmost {
+        let band = if want_topmost {
             HWND_TOPMOST
         } else {
             HWND_NOTOPMOST
@@ -613,17 +702,13 @@ fn sync_overlay_z_order(overlay_hwnd: HWND, target_hwnd: HWND, ensure_shown: boo
         if prev == overlay_hwnd {
             continue;
         }
-        if is_window_topmost(prev) == target_topmost {
+        if is_window_topmost(prev) == want_topmost {
             insert_after = Some(prev);
             break;
         }
     }
 
-    let z_anchor = insert_after.unwrap_or(if target_topmost {
-        HWND_TOPMOST
-    } else {
-        HWND_TOP
-    });
+    let z_anchor = insert_after.unwrap_or(if want_topmost { HWND_TOPMOST } else { HWND_TOP });
     let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     if ensure_shown {
         flags |= SWP_SHOWWINDOW;
@@ -886,7 +971,7 @@ fn run_overlay_thread(
                 ULW_ALPHA,
             );
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            sync_overlay_z_order(hwnd, target_hwnd, false);
+            sync_overlay_z_order(hwnd, target_hwnd, init_geom.is_maximized, false);
             let _ = SetTimer(Some(hwnd), FRAME_TIMER_ID, FRAME_INTERVAL_MS, None);
         }
     }
@@ -999,7 +1084,7 @@ fn run_overlay_thread(
             }
             visible = true;
         }
-        sync_overlay_z_order(hwnd, target_hwnd, false);
+        sync_overlay_z_order(hwnd, target_hwnd, is_maximized, false);
 
         let dt = now.saturating_duration_since(last_tick).as_secs_f32();
         last_tick = now;
@@ -1434,13 +1519,17 @@ fn run_overlay_thread(
         if scene.cursor_style.uses_sdf_companion()
             && scene.skin.body_shape != SwarmBodyShape::ClassicPointer
         {
-            layouts = draw_goop_scene(
+            layouts = draw_goop_scene_with_context(
                 &mut canvas,
                 &cursors_vec,
                 &scene.skin,
                 &scene.sprite_cache,
                 cursor_scale,
                 font_scale,
+                GoopSceneContext {
+                    is_desktop_stage,
+                    is_maximized,
+                },
                 &mut |label| text.measure_width(FONT_COMPACT, label),
             );
         } else {
@@ -1577,7 +1666,7 @@ fn run_overlay_thread(
                 ULW_ALPHA,
             );
         }
-        sync_overlay_z_order(hwnd, target_hwnd, true);
+        sync_overlay_z_order(hwnd, target_hwnd, is_maximized, true);
         if let Some(ref export_path) = config.export_frame_path
             && last_export.elapsed() >= Duration::from_millis(30)
         {
