@@ -1288,10 +1288,11 @@ impl NativeOverlayRenderer {
         let spec = session.role.spec();
         let is_sub = session.role != BuddyRole::Lead || session.parent.is_some();
 
-        // Distinguish specific UI element / selection rectangles from full-window bounds.
+        // Distinguish specific UI element / selection rectangles from full-window bounds,
+        // while allowing high-DPI maximized viewport 3D cages and wide text editors.
         let element_rect =
             session.target.as_ref().and_then(|t| t.rect).filter(|r| {
-                r.width > 0.0 && r.height > 0.0 && (r.width < 920.0 || r.height < 680.0)
+                r.width > 0.0 && r.height > 0.0 && (r.width < 2000.0 || r.height < 1200.0)
             });
 
         if session.status == BuddyStatus::Idle {
@@ -1338,12 +1339,26 @@ impl NativeOverlayRenderer {
             .active_interaction
             .as_ref()
             .and_then(|i| i.target.rect)
-            .filter(|r| r.width > 0.0 && r.height > 0.0 && r.width < 900.0 && r.height < 700.0);
+            .filter(|r| r.width > 0.0 && r.height > 0.0);
         let explicit_point = session
             .active_interaction
             .as_ref()
             .and_then(|i| match &i.kind {
                 InteractionKind::Drag { to, .. } => Some((to.x, to.y)),
+                InteractionKind::Type { .. } => i.target.rect.map(|r| {
+                    // Spec §B: perch Voxy cleanly ABOVE the text field (never obscuring letters!)
+                    // and gaze down at the active caret inside the field.
+                    let is_screen_px = r.x > 1.0 || r.y > 1.0 || r.width > 1.0 || r.height > 1.0;
+                    if is_screen_px {
+                        let px = r.x + r.width * 0.72;
+                        let py = (r.y - 54.0).max(24.0);
+                        (px, py)
+                    } else {
+                        let px = (r.x + r.width * 0.72).clamp(0.10, 0.90);
+                        let py = (r.y - 0.08).clamp(0.06, 0.90);
+                        (px, py)
+                    }
+                }),
                 _ => i
                     .target
                     .rect

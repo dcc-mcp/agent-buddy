@@ -206,21 +206,34 @@ pub(crate) fn compute_header_dock_px(
     let dpi_scale = (f32::from(dpi.clamp(96, 384) as u16) / 96.0).clamp(1.0, 4.0);
     let w = (width.max(1)) as f32;
     let h = (height.max(1)) as f32;
-    // Clear Windows minimize/maximize/close buttons (~142 DIP) + right-corner workspace switcher
-    let right_safe_dip = if is_maximized { 216.0 } else { 172.0 };
-    let slot_stride_dip = if is_maximized { 48.0 } else { 52.0 };
-    let lead_x = (w - right_safe_dip * dpi_scale).max(w * 0.52);
-    let min_x = (48.0 * dpi_scale).min(w * 0.45);
-    let max_x = (w - 36.0 * dpi_scale).max(min_x);
+    let logical_w = w / dpi_scale;
+    // Clear Windows minimize/maximize/close buttons (~142 DIP) + right-corner workspace switcher,
+    // compressing gracefully on narrow or split-screen DCC windows (`logical_w < 860`).
+    let narrow_t = ((logical_w - 420.0) / 440.0).clamp(0.0, 1.0);
+    let right_safe_dip = if is_maximized {
+        164.0 + 52.0 * narrow_t
+    } else {
+        126.0 + 46.0 * narrow_t
+    };
+    let slot_stride_dip = if is_maximized {
+        36.0 + 12.0 * narrow_t
+    } else {
+        38.0 + 14.0 * narrow_t
+    };
+    let lead_x = (w - right_safe_dip * dpi_scale).max(w * 0.50);
+    let min_x = (38.0 * dpi_scale).min(w * 0.40);
+    let max_x = (w - 30.0 * dpi_scale).max(min_x);
     let x = (lead_x - f32::from(slot_index) * slot_stride_dip * dpi_scale).clamp(min_x, max_x);
-    let base_y_dip = if is_maximized {
-        if resting { 20.0 } else { 25.0 }
+    // Spec §D: compact ceiling-pod vertical offset when maximized or short window
+    let compact_top = is_maximized || (h / dpi_scale) < 560.0;
+    let base_y_dip = if compact_top {
+        if resting { 18.0 } else { 22.0 }
     } else if resting {
         22.0
     } else {
         28.0
     };
-    let y = (base_y_dip * dpi_scale).min((h * 0.22).max(18.0));
+    let y = (base_y_dip * dpi_scale).min((h * 0.18).max(16.0));
     let latch_y = (3.0 * dpi_scale).min(y * 0.4);
     ([f64::from(x), f64::from(y)], [x, latch_y])
 }

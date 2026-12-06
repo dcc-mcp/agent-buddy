@@ -36,13 +36,15 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
-    GetCursorPos, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, KillTimer, MSG, PostMessageW,
-    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
-    ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WM_APP, WM_CLOSE, WM_DESTROY, WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongW,
+    GetWindowRect, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, KillTimer, MSG, PostMessageW, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA,
+    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -321,7 +323,7 @@ struct TextRasterizer {
 
 impl TextRasterizer {
     fn new(font_scale: f32) -> Result<Self, String> {
-        let clamped = font_scale.clamp(0.70, 4.5);
+        let clamped = font_scale.clamp(0.58, 4.5);
         let scale_q = (clamped * 20.0).round() as u32;
         let scratch_w = (1024.0 * clamped.max(1.0)).round() as i32;
         let scratch_h = (96.0 * clamped.max(1.0)).round() as i32;
@@ -639,24 +641,49 @@ struct TargetWindowGeometry {
 
 fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
     if target.0.is_null() {
-        let hmon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-        if hmon.is_invalid() {
-            return None;
-        }
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
+        // Multi-monitor Desktop Stage: if the entire virtual desktop fits cleanly within
+        // `MAX_SURFACE_DIM`, span all monitors so Lead dispatch crosses monitors seamlessly;
+        // otherwise follow the active foreground window's monitor (fallback: primary).
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        let fg = unsafe { GetForegroundWindow() };
+        let hmon = if !fg.0.is_null() {
+            unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY) }
+        } else {
+            unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
         };
-        if unsafe { !GetMonitorInfoW(hmon, &mut mi).as_bool() } {
-            return None;
+        if !hmon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
+                let work = mi.rcWork;
+                let mon_w = (work.right - work.left).max(1);
+                let mon_h = (work.bottom - work.top).max(1);
+                // Multi-monitor setup detected and fits within surface cap -> use virtual bounds!
+                if (vw > mon_w + 32 || vh > mon_h + 32)
+                    && vw > 0
+                    && vh > 0
+                    && vw <= MAX_SURFACE_DIM
+                    && vh <= MAX_SURFACE_DIM
+                {
+                    return Some(TargetWindowGeometry {
+                        bounds: [vx, vy, vw, vh],
+                        is_maximized: false,
+                    });
+                }
+                let w = mon_w.clamp(0, MAX_SURFACE_DIM);
+                let h = mon_h.clamp(0, MAX_SURFACE_DIM);
+                return Some(TargetWindowGeometry {
+                    bounds: [work.left, work.top, w, h],
+                    is_maximized: false,
+                });
+            }
         }
-        let work = mi.rcWork;
-        let w = (work.right - work.left).clamp(0, MAX_SURFACE_DIM);
-        let h = (work.bottom - work.top).clamp(0, MAX_SURFACE_DIM);
-        return Some(TargetWindowGeometry {
-            bounds: [work.left, work.top, w, h],
-            is_maximized: false,
-        });
+        return None;
     }
     if unsafe { !IsWindow(Some(target)).as_bool() } {
         return None;
@@ -1042,7 +1069,7 @@ fn run_overlay_thread(
             scene.adaptive_resolution,
             scene.reference_height,
         );
-        let target_font_q = (scales.font_scale.clamp(0.70, 4.5) * 20.0).round() as u32;
+        let target_font_q = (scales.font_scale.clamp(0.58, 4.5) * 20.0).round() as u32;
         if target_font_q != text.scale_q
             && let Ok(rebuilt) = TextRasterizer::new(scales.font_scale)
         {
@@ -1192,10 +1219,12 @@ fn run_overlay_thread(
             let phase =
                 elapsed.as_secs_f32() / crate::renderer::TARGET_FRAME_PULSE_PERIOD.as_secs_f32();
             let wave = (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5;
+            let min_dim = width.min(height) as f32;
             let thickness = if is_maximized {
                 ((9.0 * scales.dpi_scale).round() as i32).clamp(8, 16)
             } else {
-                ((26.0 * scale).round() as i32).clamp(12, 42)
+                let raw_t = (24.0 * scale).min(min_dim * 0.022);
+                (raw_t.round() as i32).clamp(8, 36)
             };
             let acting_rgb = scene
                 .cursors
@@ -1490,16 +1519,17 @@ fn run_overlay_thread(
             } else {
                 FONT_TITLE
             };
+            let title_rgb = layout.title_color.unwrap_or(pill_text_rgb);
             text.draw_into(
                 &mut canvas,
                 title_slot,
                 &layout.title_text,
                 layout.title_rect,
                 Rgba::new(
-                    pill_text_rgb.0,
-                    pill_text_rgb.1,
-                    pill_text_rgb.2,
-                    (250.0 * layout.opacity) as u8,
+                    title_rgb.0,
+                    title_rgb.1,
+                    title_rgb.2,
+                    (252.0 * layout.opacity) as u8,
                 ),
             );
             if let (Some(detail_text), Some(detail_rect)) =

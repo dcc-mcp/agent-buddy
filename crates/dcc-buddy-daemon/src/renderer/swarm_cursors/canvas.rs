@@ -823,10 +823,11 @@ impl<'a> Canvas<'a> {
     }
 }
 
-/// Text layout emitted by `draw_swarm_cursor_chrome`.
+/// Text layout emitted by `draw_swarm_cursor_chrome` / `draw_goop_scene`.
 pub(crate) struct CursorTextLayout {
     pub title_text: String,
     pub title_rect: [i32; 4],
+    pub title_color: Option<(u8, u8, u8)>,
     pub compact_font: bool,
     pub detail_rect: Option<[i32; 4]>,
     pub detail_text: Option<String>,
@@ -1230,6 +1231,7 @@ pub(crate) fn draw_swarm_cursor_chrome(
     CursorTextLayout {
         title_text,
         title_rect,
+        title_color: None,
         compact_font: style == CursorLodStyle::HiveMini,
         detail_rect,
         detail_text,
