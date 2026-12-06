@@ -22,6 +22,21 @@
 
 ---
 
+### Comic model-book treatment & DCC viewport contract
+
+This document records the original v1 geometry. The [interactive comic model book](dcc-buddy-spec.html) extends the visual language while keeping the SubD body, side bevel, role hues and Lead crown:
+
+1. **Detached White-Circle Paws & Desk Orientation**: The visible hand is a separate white circle (`drawCirclePaw` / `drawSmearPaw`) that pulls a short 2D crescent smear only during fast transit and squashes back into a clean circle on contact — never a sleeve or multi-finger glove. Voxy sits across an operator-facing desk ([Chapter 10](dcc-buddy-spec.html#desk)): its right-hand mouse is on the viewer's left, Spacebar is nearest Voxy, key legends face Voxy, floating keycaps face the reader, and pupils acquire the target key/button before the paw lands ([Chapter 09](dcc-buddy-spec.html#motion)).
+2. **Host-Agnostic 2D DCC Viewport & Panel Primitives** ([Chapter 07](dcc-buddy-spec.html#dcc-ops)): All 3D/DCC operations project onto seven 2D screen-space overlay primitives without injecting GPU hooks into Maya, Blender, Houdini, 3ds Max or Unreal:
+   - `SelectionReticle`: Outer-corner comic brackets (`>= 1.4r` stand-off so paws never cover active vertices) + five sub-object signs (`Object [ ]`, `Vertex ●`, `Edge —`, `Face ▢`, `Bone ◆`).
+   - `MarqueeRegion`: Dual-paw `box` or `lasso` sweep with sequential hit pops and `+N` summary badge.
+   - `GizmoTransform`: Constrained `Move (W)`, `Rotate (E)` (with `15°` snap ticks) and `Scale (R)` that keep a **dashed pre-transform ghost silhouette** at the origin until scene read-back passes.
+   - `HierarchyDrop`, `GraphWire`, and `TimelineKey`: Dual-paw outliner reparenting, Bezier socket wiring with header cook sweep, and crimson/gold `◆` keyframe stamping.
+   - `CameraNav`: Neutral slate-cyan orbit ring + corner axis-gizmo spin explicitly marked **`0` scene mutations** so camera inspection is never mistaken for moving an asset.
+3. **5-Tier Priority Arbitrator & Skin v2 Fallback** ([Chapter 11](dcc-buddy-spec.html#theatre) & [Chapter 12](dcc-buddy-spec.html#architecture)):
+   - Deterministic preemption: `P0 Capture Gate (pixels_only <= 16 ms, 0 overlay px)` > `P1 Human Yield (<= 120 ms, 52% / 18% ghost)` > `P2 Active Tool & Gaze Lock (read-back required before ✓)` > `P3 ORAV / Task Score Beat (routine / work / consult / chat)` > `P4 Ambient Mood & Collar Wardrobe (y >= 0.46r, skipped below r < 14 pt)`.
+   - `dcc-buddy.skin.v2` decouples rig capabilities (`Tier A` parametric SubD Voxy, `Tier B` anchor-slotted custom PNG mascot, `Tier C` sprite-atlas pet) from the universal 2D viewport reticles, floating keycaps, island pill and `P0` capture gate.
+
 ## 2. Smooth-Minimum Split & Merge Physics (`smin`)
 
 When the Master Orchestrator detects parallelizable work (e.g. simultaneous rigging, skinning, parameter tuning, and animation), sub-agents split using polynomial smooth-minimum metaball blending:
