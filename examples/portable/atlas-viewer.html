@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voxy Atlas Viewer · Standalone CSS/HTML Example</title>
+<style>
+:root {
+  color-scheme: light;
+  --paper: #faf6ed;
+  --card: #fffdf7;
+  --ink: #392735;
+  --mute: #65565c;
+  --rule: #d4c9bc;
+  --accent: #3b82f6;
+  --stage: #242936;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.6 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--paper); color: var(--ink); }
+main { max-width: 920px; margin: 0 auto; padding: 24px 20px 48px; }
+header { border-bottom: 2px solid var(--ink); padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+h1 { margin: 0; font-size: 24px; }
+.meta { font: 600 12px Consolas, monospace; color: var(--mute); }
+.grid { display: grid; grid-template-columns: 300px 1fr; gap: 24px; align-items: start; }
+.panel { background: var(--card); border: 1px solid var(--rule); border-radius: 4px; padding: 16px; }
+.stage { width: 256px; height: 256px; margin: 0 auto 14px; background: var(--stage); border-radius: 6px; display: grid; place-items: center; position: relative; }
+.stage[data-bg="paper"] { background: var(--paper); border: 1px solid var(--rule); }
+.stage[data-bg="checker"] { background: conic-gradient(#ddd6cc 90deg, #f3efe6 90deg 180deg, #ddd6cc 180deg 270deg, #f3efe6 270deg) 0 0 / 24px 24px; }
+/* 4x5 sprite atlas (512x640, 128x128 per cell). Scale 2x cleanly without mirroring! */
+.sprite-cel {
+  width: 128px;
+  height: 128px;
+  background-image: url("../../docs/design/sprites/examples/fold-model/atlas.png");
+  background-repeat: no-repeat;
+  background-size: 512px 640px;
+  background-position: calc(var(--col, 0) * -128px) calc(var(--row, 2) * -128px);
+  transform: scale(1.5);
+  image-rendering: auto;
+}
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+button { font: 600 13px inherit; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 3px; background: var(--card); color: var(--ink); cursor: pointer; }
+button[aria-pressed="true"] { background: var(--ink); color: #fffdf7; border-color: var(--ink); }
+.sheet-preview { width: 100%; height: auto; display: block; border: 1px solid var(--rule); border-radius: 4px; background: conic-gradient(#ddd6cc 90deg, #f3efe6 90deg 180deg, #ddd6cc 180deg 270deg, #f3efe6 270deg) 0 0 / 16px 16px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 12px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--rule); }
+code { font: 12.5px Consolas, monospace; color: #5b3757; }
+@media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .motion-hint { font-weight: 700; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Voxy 4×5 透明图集独立调用示例</h1>
+    <span class="meta">NO SERVER · NO FETCH · ZERO DEPS</span>
+  </header>
+  <p>本页面直接通过相对路径加载 <code>docs/design/sprites/examples/fold-model/atlas.png</code>（<code>512×640</code>，每格 <code>128×128</code>），无需后端或 <code>fetch()</code>，双击即可在任意浏览器查看或嵌入 Electron / WebView / 桌面挂件。</p>
+
+  <div class="grid">
+    <section class="panel" aria-label="单格裁切预览">
+      <div class="stage" id="stage" data-bg="dark">
+        <div class="sprite-cel" id="cel" role="img" aria-label="折角建模师当前动作帧"></div>
+      </div>
+      <div class="controls" role="group" aria-label="选择状态行">
+        <button type="button" data-row="0" aria-pressed="false">0 · idle</button>
+        <button type="button" data-row="1" aria-pressed="false">1 · review (look)</button>
+        <button type="button" data-row="2" aria-pressed="true">2 · work</button>
+        <button type="button" data-row="3" aria-pressed="false">3 · happy</button>
+        <button type="button" data-row="4" aria-pressed="false">4 · warn</button>
+      </div>
+      <div class="controls" role="group" aria-label="选择帧列与底色">
+        <button type="button" data-col="0" aria-pressed="true">F0</button>
+        <button type="button" data-col="1" aria-pressed="false">F1</button>
+        <button type="button" data-col="2" aria-pressed="false">F2</button>
+        <button type="button" data-col="3" aria-pressed="false">F3</button>
+        <button type="button" id="playBtn" aria-pressed="false">播放</button>
+        <button type="button" data-bg-btn="dark" aria-pressed="true">炭灰</button>
+        <button type="button" data-bg-btn="paper" aria-pressed="false">纸白</button>
+        <button type="button" data-bg-btn="checker" aria-pressed="false">棋盘</button>
+      </div>
+      <p class="meta motion-hint" id="readout">row=2 (work) · col=0 · flip_with_gaze=false</p>
+    </section>
+
+    <section class="panel" aria-label="完整图集与行映射">
+      <img class="sheet-preview" src="../../docs/design/sprites/examples/fold-model/atlas.png" width="512" height="640" alt="折角建模师 4 列 5 行透明精灵图集">
+      <table>
+        <thead><tr><th>行 (y)</th><th>Atlas 状态键</th><th>对应素材状态</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>0</code></td><td><code>idle</code></td><td><code>idle</code></td><td>待机呼吸 4 帧</td></tr>
+          <tr><td><code>1</code></td><td><code>review</code></td><td><code>look</code></td><td>观察姿态（非 16 向 <code>look_a/b</code>）</td></tr>
+          <tr><td><code>2</code></td><td><code>work</code></td><td><code>work</code></td><td>蓄力 / 伸手 / 接触 / 回弹</td></tr>
+          <tr><td><code>3</code></td><td><code>happy</code></td><td><code>happy</code></td><td>喜悦动作（不自带成功勾）</td></tr>
+          <tr><td><code>4</code></td><td><code>warn</code></td><td><code>warn</code></td><td>警觉回缩（不自带警示标）</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+</main>
+<script>
+(() => {
+  'use strict';
+  const cel = document.getElementById('cel'), stage = document.getElementById('stage');
+  const readout = document.getElementById('readout'), playBtn = document.getElementById('playBtn');
+  const names = ['idle', 'review (look)', 'work', 'happy', 'warn'];
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let row = 2, col = 0, timer = null;
+
+  function render() {
+    cel.style.setProperty('--row', String(row));
+    cel.style.setProperty('--col', String(col));
+    readout.textContent = `row=${row} (${names[row]}) · col=${col} · flip_with_gaze=false`;
+    document.querySelectorAll('[data-row]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.row) === row)));
+    document.querySelectorAll('[data-col]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.col) === col)));
+    playBtn.setAttribute('aria-pressed', String(timer !== null));
+    playBtn.textContent = timer !== null ? '暂停' : '播放';
+    playBtn.disabled = reduced.matches;
+  }
+  function stop() { if (timer !== null) { clearInterval(timer); timer = null; } render(); }
+  document.querySelectorAll('[data-row]').forEach(b => b.addEventListener('click', () => { row = Number(b.dataset.row); render(); }));
+  document.querySelectorAll('[data-col]').forEach(b => b.addEventListener('click', () => { stop(); col = Number(b.dataset.col); render(); }));
+  document.querySelectorAll('[data-bg-btn]').forEach(b => b.addEventListener('click', () => {
+    stage.dataset.bg = b.dataset.bgBtn;
+    document.querySelectorAll('[data-bg-btn]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  }));
+  playBtn.addEventListener('click', () => {
+    if (timer !== null) { stop(); return; }
+    if (reduced.matches) return;
+    timer = setInterval(() => { col = (col + 1) % 4; render(); }, 180);
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

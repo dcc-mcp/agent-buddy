@@ -1,0 +1,85 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "voxy.fold.model.atlas",
+  "name": "Fold Tab / Model Atlas",
+  "palette": {
+    "primary": "#3B82F6",
+    "secondary": "#1D4ED8",
+    "accent": "#3B82F6",
+    "eye": "#392735",
+    "tab": "#62C6D2",
+    "success": "#10B981",
+    "warn": "#F59E0B",
+    "role_colors": {
+      "lead": "#16B9E6",
+      "model": "#3B82F6",
+      "rig": "#8B5CF6",
+      "skin": "#10B981",
+      "anim": "#F43F5E",
+      "param": "#F59E0B",
+      "lookdev": "#F97316",
+      "code": "#EC4899"
+    },
+    "swarm_palette": [
+      "#16B9E6",
+      "#3B82F6",
+      "#8B5CF6",
+      "#10B981",
+      "#F43F5E",
+      "#F59E0B",
+      "#F97316",
+      "#EC4899"
+    ]
+  },
+  "geometry": {
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "none",
+    "count": 0
+  },
+  "motion": {
+    "idle_animation": "still",
+    "celebrate_animation": "none",
+    "gaze_ticks": false,
+    "blink_interval_secs": 0
+  },
+  "effects": {
+    "click_burst": "none",
+    "celebrate_count": 0,
+    "done_badge": "none",
+    "aura_style": "none"
+  },
+  "body_shape": "sprite_atlas",
+  "sprite_atlas": {
+    "format": "custom_grid",
+    "image": "atlas.png",
+    "cols": 4,
+    "rows": 5,
+    "fps": 8,
+    "scale": 1,
+    "accent_ring": false,
+    "states": {
+      "idle": {
+        "row": 0,
+        "frames": 4
+      },
+      "review": {
+        "row": 1,
+        "frames": 4
+      },
+      "work": {
+        "row": 2,
+        "frames": 4
+      },
+      "happy": {
+        "row": 3,
+        "frames": 4
+      },
+      "warn": {
+        "row": 4,
+        "frames": 4
+      }
+    }
+  }
+}

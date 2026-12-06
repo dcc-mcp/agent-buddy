@@ -1,0 +1,64 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "voxy.fold.model",
+  "name": "Fold Tab / Model",
+  "palette": {
+    "primary": "#3B82F6",
+    "secondary": "#1D4ED8",
+    "accent": "#3B82F6",
+    "eye": "#392735",
+    "tab": "#62C6D2",
+    "success": "#10B981",
+    "warn": "#F59E0B",
+    "role_colors": {
+      "lead": "#16B9E6",
+      "model": "#3B82F6",
+      "rig": "#8B5CF6",
+      "skin": "#10B981",
+      "anim": "#F43F5E",
+      "param": "#F59E0B",
+      "lookdev": "#F97316",
+      "code": "#EC4899"
+    },
+    "swarm_palette": [
+      "#16B9E6",
+      "#3B82F6",
+      "#8B5CF6",
+      "#10B981",
+      "#F43F5E",
+      "#F59E0B",
+      "#F97316",
+      "#EC4899"
+    ]
+  },
+  "geometry": {
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "none",
+    "count": 0
+  },
+  "motion": {
+    "idle_animation": "still",
+    "celebrate_animation": "none",
+    "gaze_ticks": false,
+    "blink_interval_secs": 0
+  },
+  "effects": {
+    "click_burst": "none",
+    "celebrate_count": 0,
+    "done_badge": "none",
+    "aura_style": "none"
+  },
+  "body_shape": "custom_sprite",
+  "sprites": {
+    "idle": "idle.png",
+    "look": "look.png",
+    "work": "work.png",
+    "happy": "happy.png",
+    "warn": "warn.png",
+    "flip_with_gaze": false,
+    "accent_ring": false,
+    "scale": 1
+  }
+}

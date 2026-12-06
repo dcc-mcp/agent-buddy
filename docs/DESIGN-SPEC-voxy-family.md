@@ -3,6 +3,8 @@
 > Authoritative visual anatomy, SDF geometry ratios, Artist-role roster, and color-family standard for **Voxy** and all derived **DCC-Buddy** specialist companions.
 >
 > Designed so both human artists and AI agents can deterministically generate new specialist variants without breaking brand coherence.
+>
+> **Scope:** This document records the classic (`voxy.spec.v1`) geometry and role contract. For the shared **classic + fold** implementation standard—including machine-readable tokens ([`voxy-family.v1.json`](design/voxy-family.v1.json)), executable behavior projection ([`resolve-voxy.cjs`](design/resolve-voxy.cjs)), 40 golden test cases, and the 344-frame sprite/FX workbench ([`docs/design/sprites/`](design/sprites/README.md))—start with the [Voxy Family Agent Handbook](design/README.md).
 
 ---
 

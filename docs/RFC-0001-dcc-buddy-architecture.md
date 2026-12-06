@@ -1,8 +1,10 @@
 # RFC-0001: dcc-buddy Architecture
 
-- **Status**: Draft
+- **Status**: Draft (Phase 1 protocol/client/daemon scaffold & design kit implemented; Phase 2–4 native OS overlay/OBS planned)
 - **Target**: `dcc-mcp/dcc-buddy` v0.1+
 - **Consumers**: `dcc-mcp-core` (Gateway & adapters), `dcc-cua` (Computer Use host), `dcc-mcp-obs`
+
+> **Current Implementation Scope**: This checkout implements **Phase 1** (`dcc-buddy-protocol` JSONL wire types & 8-role roster, non-blocking `dcc-buddy-client` Rust SDK, zero-dependency `python/dcc_buddy` SDK, and the `dcc-buddy-daemon` CLI + in-memory stdio JSONL dispatcher) alongside the standalone Voxy design tokens, behavior resolver, and sprite/FX kit under [`docs/design/`](design/README.md). Native OS compositor overlay windows (Win32 DirectComposition, macOS CoreAnimation, Linux layer-shell), live daemon skin loading, compositor-flushed `YieldOverlay` hiding, TTL auto-restore timers, and `dcc-mcp-obs` spotlight rendering are **Phase 2–4 design targets**.
 
 ## 1. Motivation
 
@@ -34,14 +36,14 @@ Embedding overlay rendering directly inside DCC plugins or CUA hosts creates sev
 
 - Transport carries **newline-delimited JSON (JSONL)** UTF-8 frames (`\n` terminated), versioned via the `protocol_version` field (`1`).
 - **One-way events** (`BuddyEvent`) are fire-and-forget: the daemon never sends a response frame, eliminating round-trip stalls on the hot path.
-- **Request/Response commands** (`BuddyCommand`) carry a caller-generated `token` (monotonic `u64` or UUID) and receive a single matched response frame (e.g., `YieldOverlayAck`).
-- Single-instance enforcement uses an OS lock / exclusive pipe or socket bind so multiple gateways or CUA hosts share one daemon seamlessly.
+- **Request/Response commands** (`BuddyCommand`) carry a caller-generated monotonic `u64` `token` and receive a single matched response frame (e.g., `YieldOverlayAck`).
+- Single-instance enforcement (OS lock / exclusive pipe or socket bind) is targeted for Phase 2 so multiple gateways or CUA hosts share one daemon seamlessly.
 
 ---
 
-## 3. Thin Fire-and-Forget Client SDK (`< 5µs` Emit, `< 2ns` Headless No-Op)
+## 3. Thin Fire-and-Forget Client SDK (Target: `< 5µs` Emit, `< 2ns` Headless No-Op)
 
-Both `dcc-buddy-client` (Rust) and `dcc_buddy` (Python, zero external dependencies) follow strict non-blocking guarantees:
+Both `dcc-buddy-client` (Rust) and `dcc_buddy` (Python, zero external dependencies) are designed for non-blocking hot paths (latency figures below are architecture targets rather than CI-benchmarked guarantees):
 
 1. **Headless / Disconnected Fast Path (`< 2ns`)**:
    - An atomic boolean / cached connection flag gates all event emissions.
@@ -95,7 +97,7 @@ CUA Host / Capture Engine                    dcc-buddy-daemon
 
 ### 5.2 Guarantees
 
-- **Bounded Wait (15ms Budget)**: The client waits up to `timeout_ms` (default `15ms`). If the daemon is not running, `yield_overlay()` immediately returns an implicit `yielded = true` (nothing to hide).
+- **Bounded Wait (15ms Budget)**: The client waits up to `timeout_ms` (default `15ms`). If the daemon is not running, `yield_overlay()` immediately returns an implicit `yielded = true` (nothing to hide). *(Note: in the Phase 1 daemon scaffold, `YieldOverlay` records `yielded_token` in memory and replies with `YieldOverlayAck`; actual OS compositor hide/flush and `ttl_ms` auto-restore timers are Phase 2 deliverables.)*
 - **Idempotent Auto-Restore**: Every `YieldOverlayRequest` carries a `ttl_ms` fail-safe (default `500ms`) so a crashed capture client can never leave the companion permanently invisible.
 - **Window-Scoped Precision**: Specifying `hwnd` (or `None` for full-desktop capture) allows the daemon to hide only occluding layers while keeping unrelated monitors active.
 
