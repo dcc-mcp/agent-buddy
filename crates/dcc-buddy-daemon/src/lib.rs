@@ -709,7 +709,10 @@ fn run_ensure(opts: EnsureOptions) -> i32 {
                 .unwrap()
             );
         } else {
-            eprintln!("dcc-buddy ensure: failed to spawn {}: {err}", daemon_bin.display());
+            eprintln!(
+                "dcc-buddy ensure: failed to spawn {}: {err}",
+                daemon_bin.display()
+            );
         }
         return 1;
     }

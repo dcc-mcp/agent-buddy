@@ -1774,7 +1774,10 @@ impl NativeOverlayRenderer {
 
     /// Sanitize verbose technical details (`127.0.0.1:9765`, `maya.a1b2c3d4.poly_cube`) into
     /// concise factual descriptions while preserving natural human-authored text untouched.
-    pub(crate) fn humanize_detail_verb(detail: Option<&str>, status: BuddyStatus) -> Option<String> {
+    pub(crate) fn humanize_detail_verb(
+        detail: Option<&str>,
+        status: BuddyStatus,
+    ) -> Option<String> {
         let raw = detail.map(str::trim).filter(|s| !s.is_empty());
         if let Some(text) = raw {
             // Suppress raw loopback host:port endpoints (`127.0.0.1:9765`, `localhost:9765`).
@@ -3026,8 +3029,11 @@ mod tests {
             "主控"
         );
         assert_eq!(
-            NativeOverlayRenderer::humanize_detail_verb(Some("127.0.0.1:9765"), BuddyStatus::Connecting)
-                .as_deref(),
+            NativeOverlayRenderer::humanize_detail_verb(
+                Some("127.0.0.1:9765"),
+                BuddyStatus::Connecting
+            )
+            .as_deref(),
             Some("connecting")
         );
         assert_eq!(
