@@ -1,0 +1,48 @@
+{
+  "task": {
+    "rows": 8,
+    "distinct_skus": 3,
+    "quantity_sum": 31,
+    "matches_independent_tally": true
+  },
+  "telemetry": {
+    "status": "observed",
+    "transport": "stdio JSONL -> SSE",
+    "protocol_version": 1,
+    "events_processed": 4,
+    "observed": [
+      {
+        "type": "action",
+        "agent_id": "inventory-worker",
+        "source": "cli",
+        "kind": "command",
+        "label": "Aggregate inventory"
+      },
+      {
+        "type": "progress",
+        "agent_id": "inventory-worker",
+        "task_id": "inventory-check",
+        "completed": 3,
+        "status": "running",
+        "unit": "rows"
+      },
+      {
+        "type": "progress",
+        "agent_id": "inventory-worker",
+        "task_id": "inventory-check",
+        "completed": 6,
+        "status": "running",
+        "unit": "rows"
+      },
+      {
+        "type": "progress",
+        "agent_id": "inventory-worker",
+        "task_id": "inventory-check",
+        "completed": 8,
+        "total": 8,
+        "status": "succeeded",
+        "unit": "rows"
+      }
+    ]
+  }
+}

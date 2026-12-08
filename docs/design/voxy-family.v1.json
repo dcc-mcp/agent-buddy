@@ -133,7 +133,7 @@
     "rule": { "en": "24 px and 32 px are final raster icon boxes, not body radii in points. Fit all ink, not the bounding radius alone. Keep a clear eye pair and a separate cyan fold at each size; omit the tack before losing the fold. Show contact paws when they carry the action. Check on both paper and stage, then remove hue and identify specialists by their outlines. The independent wardrobe threshold is strictly r < 14 pt.", "zh": "24 和 32 px 指最终整图像素框，不是以点计的身体半径。将全部前景纳入画幅。两档均须保留眼对和独立青折；扣子读不清时先省扣，不省折带。动作需要时保留接触爪。在纸色与深色背景分别检查，再去色按剪影辨别专家。领饰的独立阈值严格为 r < 14 pt。" }
   },
   "sources": {
-    "roster": "crates/dcc-buddy-protocol/src/roster.rs", "classicAnatomy": "docs/DESIGN-SPEC-voxy-family.md", "gestureAndPriority": "docs/dcc-buddy-spec.html", "foldStudies": "docs/voxy-foldbook.html",
+    "roster": "crates/agent-buddy-protocol/src/roster.rs", "classicAnatomy": "docs/DESIGN-SPEC-voxy-family.md", "gestureAndPriority": "docs/agent-buddy-spec.html", "foldStudies": "docs/voxy-foldbook.html",
     "authority": { "en": "Rust owns role IDs, primary/bevel pairs, accessories and default radii. The Classic specification owns its normalized SDF ratios. The comic book informs detached paws, desk orientation and priorities; the Foldbook informs forms and handed marks. Fold contours, flat shell swatches and the reference tap timings here are reproducible design decisions, not sampled runtime output.", "zh": "工种 ID、主色/侧色、工具名和默认半径以 Rust 为准；经典 SDF 比例取自原设计稿。动作图鉴提供分离白爪、键鼠方向和抢占顺序，折角图鉴提供体型与折角方位。本表的折角轮廓、平涂壳色和参考敲击时值是可复现的设计定标，不是运行时采样。" }
   }
 }

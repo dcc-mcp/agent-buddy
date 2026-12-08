@@ -1,0 +1,156 @@
+{
+  "mode": "live",
+  "plain": {
+    "bytes": 200000,
+    "sha256": "d04b6a6dbc9aa3feac5833f0cbabc5102bee61c1908e13a505ff0a60130f843a"
+  },
+  "mcp": {
+    "bytes": 200000,
+    "sha256": "d04b6a6dbc9aa3feac5833f0cbabc5102bee61c1908e13a505ff0a60130f843a",
+    "timeline": [
+      {
+        "method": "server/discover",
+        "protocol": "2026-07-28",
+        "server": "secure-filesystem-server"
+      },
+      {
+        "method": "tools/list",
+        "found": 16
+      },
+      {
+        "method": "tools/call",
+        "tool": "read_text_file"
+      },
+      {
+        "method": "tools/call",
+        "tool": "write_file"
+      },
+      {
+        "method": "tools/call",
+        "tool": "get_file_info"
+      }
+    ]
+  },
+  "observed": [
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "plain-copy",
+      "completed": 0,
+      "total": 200000,
+      "status": "running",
+      "unit": "bytes"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "plain-copy",
+      "completed": 65536,
+      "total": 200000,
+      "status": "running",
+      "unit": "bytes"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "plain-copy",
+      "completed": 131072,
+      "total": 200000,
+      "status": "running",
+      "unit": "bytes"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "plain-copy",
+      "completed": 196608,
+      "total": 200000,
+      "status": "running",
+      "unit": "bytes"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "plain-copy",
+      "completed": 200000,
+      "total": 200000,
+      "status": "running",
+      "unit": "bytes"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "plain-copy",
+      "completed": 200000,
+      "total": 200000,
+      "status": "succeeded",
+      "unit": "bytes"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "mcp-copy",
+      "completed": 0,
+      "total": 3,
+      "status": "running",
+      "unit": "calls"
+    },
+    {
+      "type": "action",
+      "agent_id": "copy-worker",
+      "source": "mcp",
+      "kind": "tool_call",
+      "label": "read_text_file"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "mcp-copy",
+      "completed": 1,
+      "total": 3,
+      "status": "running",
+      "unit": "calls"
+    },
+    {
+      "type": "action",
+      "agent_id": "copy-worker",
+      "source": "mcp",
+      "kind": "tool_call",
+      "label": "write_file"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "mcp-copy",
+      "completed": 2,
+      "total": 3,
+      "status": "running",
+      "unit": "calls"
+    },
+    {
+      "type": "action",
+      "agent_id": "copy-worker",
+      "source": "mcp",
+      "kind": "tool_call",
+      "label": "get_file_info"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "mcp-copy",
+      "completed": 3,
+      "total": 3,
+      "status": "running",
+      "unit": "calls"
+    },
+    {
+      "type": "progress",
+      "agent_id": "copy-worker",
+      "task_id": "mcp-copy",
+      "completed": 3,
+      "total": 3,
+      "status": "succeeded",
+      "unit": "calls"
+    }
+  ]
+}

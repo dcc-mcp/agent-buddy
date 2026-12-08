@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dcc-buddy"
+name = "agent-buddy"
 version = "0.2.2"
-description = "Zero-dependency thin IPC client SDK for dcc-buddy"
+description = "Zero-dependency thin IPC client SDK for agent-buddy"
 readme = "../README.md"
 license = { text = "MIT" }
 requires-python = ">=3.7"
@@ -13,4 +13,4 @@ dependencies = []
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["dcc_buddy*"]
+include = ["agent_buddy*"]

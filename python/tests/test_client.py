@@ -1,4 +1,4 @@
-"""Unit tests for the zero-dependency Python dcc_buddy thin client (v2)."""
+"""Unit tests for the zero-dependency Python agent_buddy thin client (v2)."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import dcc_buddy  # noqa: E402
-from dcc_buddy import (  # noqa: E402
+import agent_buddy  # noqa: E402
+from agent_buddy import (  # noqa: E402
     BuddyClient,
     BuddyRole,
     BuddyStatus,
@@ -54,12 +54,12 @@ class _MockTransport(_BaseTransport):
 
 class TestBuddyClientV2(unittest.TestCase):
     def tearDown(self) -> None:
-        dcc_buddy.reset_client()
+        agent_buddy.reset_client()
 
     def test_protocol_version_and_default_endpoint(self) -> None:
         self.assertEqual(PROTOCOL_VERSION, 2)
         if sys.platform == "win32":
-            self.assertEqual(DEFAULT_ENDPOINT, r"\\.\pipe\dcc-buddy-v1")
+            self.assertEqual(DEFAULT_ENDPOINT, r"\\.\pipe\agent-buddy-v1")
         else:
             self.assertEqual(DEFAULT_ENDPOINT, "~/.dcc-mcp/buddy.sock")
 
@@ -105,7 +105,7 @@ class TestBuddyClientV2(unittest.TestCase):
         self.assertEqual(ack, YieldOverlayAck(token=1, yielded=True, elapsed_ms=0))
 
     def test_try_connect_falls_back_to_noop_when_missing(self) -> None:
-        client = BuddyClient.try_connect(r"\\.\pipe\dcc-buddy-missing-test-9999")
+        client = BuddyClient.try_connect(r"\\.\pipe\agent-buddy-missing-test-9999")
         self.assertFalse(client.is_connected)
         self.assertTrue(client.yield_overlay().yielded)
 
@@ -115,8 +115,8 @@ class TestBuddyClientV2(unittest.TestCase):
             os.environ[ENV_DISABLE] = "1"
             client = BuddyClient.try_connect()
             self.assertFalse(client.is_connected)
-            dcc_buddy.reset_client()
-            self.assertFalse(dcc_buddy.emit_status("lead", BuddyStatus.SEARCH))
+            agent_buddy.reset_client()
+            self.assertFalse(agent_buddy.emit_status("lead", BuddyStatus.SEARCH))
         finally:
             if prev is None:
                 os.environ.pop(ENV_DISABLE, None)
@@ -319,7 +319,7 @@ class TestBuddyClientV2(unittest.TestCase):
         from ctypes import wintypes
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        pipe_name = r"\\.\pipe\dcc-buddy-py-timeout-%d" % os.getpid()
+        pipe_name = r"\\.\pipe\agent-buddy-py-timeout-%d" % os.getpid()
 
         PIPE_ACCESS_DUPLEX = 0x00000003
         FILE_FLAG_OVERLAPPED = 0x40000000
@@ -385,14 +385,14 @@ class TestBuddyClientV2(unittest.TestCase):
 
         saved_env = {
             k: os.environ.get(k)
-            for k in ("HOME", "USERPROFILE", "XDG_RUNTIME_DIR", "DCC_BUDDY_ENDPOINT")
+            for k in ("HOME", "USERPROFILE", "XDG_RUNTIME_DIR", "AGENT_BUDDY_ENDPOINT")
         }
         try:
             for k in saved_env:
                 os.environ.pop(k, None)
-            os.environ["DCC_BUDDY_ENDPOINT"] = "~/.dcc-mcp/buddy.sock"
+            os.environ["AGENT_BUDDY_ENDPOINT"] = "~/.dcc-mcp/buddy.sock"
             with mock.patch("os.path.expanduser", side_effect=RuntimeError("no passwd entry")):
-                resolved = dcc_buddy.resolve_endpoint()
+                resolved = agent_buddy.resolve_endpoint()
                 self.assertFalse(resolved.startswith("~"))
                 client = BuddyClient.try_connect()
                 self.assertFalse(client.is_connected)

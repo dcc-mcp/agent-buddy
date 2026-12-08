@@ -1,0 +1,5 @@
+# Browser evidence
+
+[set-keyframe-source.png](set-keyframe-source.png) is a 731×160 crop of the final host-exported 1024×640 browser frame. It shows line 11 of the public [Blender keyframe script](https://github.com/dcc-mcp/dcc-mcp-blender/blob/main/src/dcc_mcp_blender/skills/blender-animation/scripts/set_keyframe.py) with `rotation_euler` in `VALID_DATA_PATHS`. The crop rectangle was left=268, top=382; it was not composited or rewritten. No account information, browser profile, prompt injection, or unrelated tabs are included.
+
+Observed actions: search GitHub for `dcc mcp blender`; inspect results; open `dcc-mcp/dcc-mcp-blender` in a second tab; return to results; revisit the repository; scroll the README tool index; read the “Keyframing: pose first, then key” section of the [animation skill](https://github.com/dcc-mcp/dcc-mcp-blender/tree/main/src/dcc_mcp_blender/skills/blender-animation); inspect the Python keyframe data paths. Earlier film panels visualize this route as a diagram, not as captures of GitHub pages. The modeling brief is original; only the animation guidance came from the reference.

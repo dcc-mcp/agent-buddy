@@ -1,11 +1,11 @@
 ---
 name: voxy-behavior-port
-description: Port Voxy visual tokens, Classic and Fold appearances, P0-P4 priority gating, gaze-before-contact timing, and 40 golden test vectors from dcc-buddy into any language or UI framework. Use when implementing a Voxy companion renderer, desktop widget, browser overlay, or game/DCC UI adapter.
+description: Port Voxy visual tokens, Classic and Fold appearances, P0-P4 priority gating, gaze-before-contact timing, and 40 golden test vectors from agent-buddy into any language or UI framework. Use when implementing a Voxy companion renderer, desktop widget, browser overlay, or game/DCC UI adapter.
 ---
 
 # Voxy Behavior & Token Porting
 
-Port the **dcc-buddy** design contract into any target runtime (Rust, Python, TypeScript, C++, Swift, Unity, Godot, or Web) using a **dcc-buddy** checkout or extracted portable kit (`KIT_ROOT`). First verify `KIT_ROOT` contains `docs/design/voxy-family.v1.json` and `docs/design/voxy-cases.v1.json`.
+Port the **agent-buddy** design contract into any target runtime (Rust, Python, TypeScript, C++, Swift, Unity, Godot, or Web) using a **agent-buddy** checkout or extracted portable kit (`KIT_ROOT`). First verify `KIT_ROOT` contains `docs/design/voxy-family.v1.json` and `docs/design/voxy-cases.v1.json`.
 
 ## Source Files (Under `KIT_ROOT/docs/design/`)
 

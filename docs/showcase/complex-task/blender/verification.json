@@ -1,0 +1,56 @@
+{
+  "host": "Blender 5.1.1",
+  "source": "Blender background CLI / bpy; no desktop capture or DCC-MCP authorship",
+  "scene": "ORRERY 01 | heliolite index",
+  "rig": "Spindle | Z turntable",
+  "channel": "rotation_euler[2]",
+  "keyframes": [
+    [
+      1,
+      0.0,
+      "LINEAR"
+    ],
+    [
+      25,
+      90.0,
+      "LINEAR"
+    ],
+    [
+      49,
+      180.0,
+      "LINEAR"
+    ],
+    [
+      73,
+      270.0,
+      "LINEAR"
+    ],
+    [
+      97,
+      360.0,
+      "LINEAR"
+    ]
+  ],
+  "evaluated_z_degrees": {
+    "1": 0.0,
+    "13": 45.0,
+    "25": 90.0,
+    "37": 135.0,
+    "49": 180.0,
+    "61": 225.0,
+    "73": 270.0,
+    "85": 315.0,
+    "96": 356.25,
+    "97": 360.0
+  },
+  "playback_frames": [
+    1,
+    96
+  ],
+  "fps": 24,
+  "crystal_faces": 48,
+  "meshes": 25,
+  "materials": 12,
+  "external_file_textures": 0,
+  "reopened_native_scene": true
+}

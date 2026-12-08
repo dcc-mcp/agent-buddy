@@ -1,0 +1,69 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:03.500
+Search GitHub for “dcc mcp blender” in a clean browser session.
+
+2
+00:00:03.500 --> 00:00:06.500
+Inspect the matching dcc-mcp-blender repository.
+
+3
+00:00:06.500 --> 00:00:09.000
+Open the repository in tab B.
+
+4
+00:00:09.000 --> 00:00:11.750
+Return to tab A to compare.
+
+5
+00:00:11.750 --> 00:00:14.250
+Return to tab B for the README.
+
+6
+00:00:14.250 --> 00:00:17.750
+Scroll from the tool index to the animation guide and its keyframing advice.
+
+7
+00:00:17.750 --> 00:00:21.750
+The reference supports rotation_euler. It did not supply a prompt for this model.
+
+8
+00:00:21.750 --> 00:00:25.250
+Our brief: model a faceted crystal, add two inclined rings, then key the spindle.
+
+9
+00:00:25.250 --> 00:00:28.000
+Build the dial, spindle and 48-face crystal.
+
+10
+00:00:28.000 --> 00:00:30.750
+Fit the meridians, rail and five bearings.
+
+11
+00:00:30.750 --> 00:00:34.250
+Key Z rotation: F001, F025, F049, F073, F097.
+
+12
+00:00:34.250 --> 00:00:38.250
+The actual turntable plays at 24 fps. The body turns; the dial stays put.
+
+13
+00:00:38.250 --> 00:00:41.750
+Reopen the saved scene; verify the keyed and intermediate angles from Blender.
+
+14
+00:00:41.750 --> 00:00:45.000
+A separate plain program copies 200,000 bytes, reporting chunk boundaries.
+
+15
+00:00:45.000 --> 00:00:48.250
+In an independent filesystem MCP run, read the fixture through read_text_file.
+
+16
+00:00:48.250 --> 00:00:51.250
+Write mcp-copy.txt: two of three calls complete.
+
+17
+00:00:51.250 --> 00:00:55.000
+Confirm the MCP destination’s size, then compare its SHA-256 locally.

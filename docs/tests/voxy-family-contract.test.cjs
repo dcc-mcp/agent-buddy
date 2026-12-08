@@ -24,7 +24,7 @@ function lum(hex){const [r,g,b]=hex.slice(1).match(/../g).map(s=>parseInt(s,16)/
 const ratio=(a,b)=>{const v=[lum(a),lum(b)].sort((x,y)=>y-x);return (v[0]+.05)/(v[1]+.05)};
 
 test('Visual roster mirrors the actual eight Rust role records including accessory & radius',()=>{
- const rust=fs.readFileSync(path.join(root,'crates/dcc-buddy-protocol/src/roster.rs'),'utf8');
+ const rust=fs.readFileSync(path.join(root,'crates/agent-buddy-protocol/src/roster.rs'),'utf8');
  assert.equal(spec.id,'voxy.design.family');assert.match(spec.version,/^1\.\d+\.\d+$/);assert.equal(spec.defaultProfile,'classic');
  assert.deepEqual(Object.keys(spec.roles).sort(),[...ids].sort());
  const blocks=[...rust.matchAll(/Self::(\w+)\s*=>\s*BuddyRoleSpec\s*\{([^}]+)\}/g)];assert.equal(blocks.length,ids.length);

@@ -70,7 +70,7 @@ function buildKitEntries(root = REPO_ROOT) {
     'LICENSE',
     'docs/PORTABILITY.md',
     'docs/DESIGN-SPEC-voxy-family.md',
-    'docs/RFC-0001-dcc-buddy-architecture.md',
+    'docs/RFC-0001-agent-buddy-architecture.md',
     'skills/README.md',
     'skills/voxy-asset-kit/SKILL.md',
     'skills/voxy-behavior-port/SKILL.md',

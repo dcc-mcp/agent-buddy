@@ -23,26 +23,26 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            daemon_asset: dcc-buddy-daemon-windows-x86_64.exe
-            cli_asset: dcc-buddy-windows-x86_64.exe
+            daemon_asset: agent-buddy-daemon-windows-x86_64.exe
+            cli_asset: agent-buddy-windows-x86_64.exe
             ext: .exe
             archive_ext: zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            daemon_asset: dcc-buddy-daemon-linux-x86_64
-            cli_asset: dcc-buddy-linux-x86_64
+            daemon_asset: agent-buddy-daemon-linux-x86_64
+            cli_asset: agent-buddy-linux-x86_64
             ext: ""
             archive_ext: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            daemon_asset: dcc-buddy-daemon-darwin-aarch64
-            cli_asset: dcc-buddy-darwin-aarch64
+            daemon_asset: agent-buddy-daemon-darwin-aarch64
+            cli_asset: agent-buddy-darwin-aarch64
             ext: ""
             archive_ext: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
-            daemon_asset: dcc-buddy-daemon-darwin-x86_64
-            cli_asset: dcc-buddy-darwin-x86_64
+            daemon_asset: agent-buddy-daemon-darwin-x86_64
+            cli_asset: agent-buddy-darwin-x86_64
             ext: ""
             archive_ext: tar.gz
 
@@ -91,14 +91,14 @@ jobs:
       - name: Create universal2 binaries via lipo
         run: |
           mkdir -p dist-universal2
-          chmod +x raw-darwin/dcc-buddy-daemon-darwin-aarch64 raw-darwin/dcc-buddy-daemon-darwin-x86_64
-          chmod +x raw-darwin/dcc-buddy-darwin-aarch64 raw-darwin/dcc-buddy-darwin-x86_64
-          lipo -create -output dist-universal2/dcc-buddy-daemon-macos-universal2 \
-            raw-darwin/dcc-buddy-daemon-darwin-aarch64 \
-            raw-darwin/dcc-buddy-daemon-darwin-x86_64
-          lipo -create -output dist-universal2/dcc-buddy-macos-universal2 \
-            raw-darwin/dcc-buddy-darwin-aarch64 \
-            raw-darwin/dcc-buddy-darwin-x86_64
+          chmod +x raw-darwin/agent-buddy-daemon-darwin-aarch64 raw-darwin/agent-buddy-daemon-darwin-x86_64
+          chmod +x raw-darwin/agent-buddy-darwin-aarch64 raw-darwin/agent-buddy-darwin-x86_64
+          lipo -create -output dist-universal2/agent-buddy-daemon-macos-universal2 \
+            raw-darwin/agent-buddy-daemon-darwin-aarch64 \
+            raw-darwin/agent-buddy-daemon-darwin-x86_64
+          lipo -create -output dist-universal2/agent-buddy-macos-universal2 \
+            raw-darwin/agent-buddy-darwin-aarch64 \
+            raw-darwin/agent-buddy-darwin-x86_64
           chmod +x dist-universal2/*
       - uses: actions/upload-artifact@v4
         with:
@@ -154,9 +154,9 @@ jobs:
             echo "::error::Failed to publish ${pkg} after 6 attempts"
             return 1
           }
-          publish_crate dcc-buddy-protocol
-          publish_crate dcc-buddy-client
-          publish_crate dcc-buddy-daemon
+          publish_crate agent-buddy-protocol
+          publish_crate agent-buddy-client
+          publish_crate agent-buddy-daemon
 
   publish:
     name: Checksums, Minisign & GitHub Release
@@ -193,7 +193,7 @@ jobs:
           if command -v minisign >/dev/null 2>&1; then
             printf '%s\n' "$MINISIGN_PRIVATE_KEY" > /tmp/minisign.key
             chmod 600 /tmp/minisign.key
-            for f in artifacts/SHA256SUMS.txt artifacts/*.zip artifacts/*.tar.gz artifacts/dcc-buddy-daemon-*; do
+            for f in artifacts/SHA256SUMS.txt artifacts/*.zip artifacts/*.tar.gz artifacts/agent-buddy-daemon-*; do
               [ -f "$f" ] || continue
               case "$f" in
                 *.sha256|*.minisig) continue ;;
