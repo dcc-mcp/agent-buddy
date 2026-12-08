@@ -20,6 +20,7 @@ const PULSE_DURATION_SECS: f32 = 0.52;
 const HANDOFF_DURATION_SECS: f32 = 1.65;
 const MERGE_DURATION_SECS: f32 = 0.55;
 const FADE_OUT_SECS: f32 = 0.45;
+const MIN_SCAN_PRESENTATION: Duration = Duration::from_millis(450);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TrailSample {
@@ -84,6 +85,7 @@ pub(crate) struct ActiveSwarmCursor {
     pub last_event_at: Instant,
     pub detail_updated_at: Instant,
     pub ttl: Duration,
+    pub lifecycle_bound: bool,
     pub opacity: f32,
     pub detail_opacity: f32,
     pub anim_phase: f32,
@@ -126,6 +128,8 @@ pub(crate) struct ActiveSwarmCursor {
     pub follow_slot: Option<u8>,
     /// Sustained activity visual (`Scan` / `Seek` / `Assemble`) or `None`.
     pub activity: SwarmCursorEffect,
+    activity_started_at: Instant,
+    activity_release_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -577,7 +581,21 @@ impl SwarmSceneState {
         if let Some(cursor) = self.cursors.get_mut(&event.agent_id) {
             cursor.merge_age = None;
             cursor.follow_slot = follow_slot;
-            cursor.activity = sustained_activity(event.effect);
+            let next_activity = sustained_activity(event.effect);
+            let finish_scan = cursor.activity == SwarmCursorEffect::Scan
+                && next_activity == SwarmCursorEffect::None
+                && event.tool == SwarmCursorTool::Pointer
+                && event.effect == SwarmCursorEffect::None;
+            if finish_scan && now < cursor.activity_started_at + MIN_SCAN_PRESENTATION {
+                cursor.activity_release_at =
+                    Some(cursor.activity_started_at + MIN_SCAN_PRESENTATION);
+            } else {
+                if cursor.activity != next_activity {
+                    cursor.activity_started_at = now;
+                }
+                cursor.activity = next_activity;
+                cursor.activity_release_at = None;
+            }
             cursor.name = name;
             if event.role.is_some() {
                 cursor.role = event.role;
@@ -699,6 +717,7 @@ impl SwarmSceneState {
             }
             cursor.last_event_at = now;
             cursor.ttl = ttl;
+            cursor.lifecycle_bound = false;
             cursor.opacity = 1.0;
             if trigger_pulse {
                 if cursor.pulses.len() >= MAX_PULSES {
@@ -824,6 +843,7 @@ impl SwarmSceneState {
                     last_event_at: now,
                     detail_updated_at: now,
                     ttl,
+                    lifecycle_bound: false,
                     opacity: 1.0,
                     detail_opacity: 1.0,
                     anim_phase: 0.0,
@@ -851,8 +871,24 @@ impl SwarmSceneState {
                     merge_age: None,
                     follow_slot,
                     activity: sustained_activity(event.effect),
+                    activity_started_at: now,
+                    activity_release_at: None,
                 },
             );
+        }
+    }
+
+    /// Session-owned companions remain attached until their owner removes them.
+    pub(crate) fn apply_planned_event(
+        &mut self,
+        event: SwarmCursorEvent,
+        bounds: [i32; 4],
+        now: Instant,
+    ) {
+        let id = event.agent_id.clone();
+        self.apply_event(event, bounds, now);
+        if let Some(cursor) = self.cursors.get_mut(&id) {
+            cursor.lifecycle_bound = true;
         }
     }
 
@@ -889,6 +925,10 @@ impl SwarmSceneState {
             .collect();
 
         for (id, cursor) in &mut self.cursors {
+            if cursor.activity_release_at.is_some_and(|until| now >= until) {
+                cursor.activity = SwarmCursorEffect::None;
+                cursor.activity_release_at = None;
+            }
             cursor.anim_phase = (cursor.anim_phase + dt_secs * 3.0) % std::f32::consts::TAU;
             cursor.elapsed_secs += dt_secs;
             cursor.wake_pop_age = (cursor.wake_pop_age + dt_secs).min(10.0);
@@ -1210,7 +1250,7 @@ impl SwarmSceneState {
 
             // Cursor TTL fade-out combined with live pointer hover-fade
             let idle = now.saturating_duration_since(cursor.last_event_at);
-            let ttl_opacity = if idle > cursor.ttl {
+            let ttl_opacity = if !cursor.lifecycle_bound && idle > cursor.ttl {
                 let past = idle.saturating_sub(cursor.ttl).as_secs_f32();
                 let op = (1.0 - past / FADE_OUT_SECS).clamp(0.0, 1.0);
                 if op <= 0.001 {
@@ -1297,6 +1337,22 @@ pub(crate) fn resolve_pill_repulsion(
 mod tests {
     use super::*;
 
+    #[test]
+    fn session_owned_companion_survives_idle_until_explicit_removal() {
+        let now = Instant::now();
+        let mut scene = SwarmSceneState::default();
+        scene.apply_planned_event(base_event("owned", 0.86, 0.06), [0, 0, 1000, 800], now);
+        scene.apply_event(base_event("transient", 0.5, 0.5), [0, 0, 1000, 800], now);
+        scene.step(0.016, now + Duration::from_secs(30));
+        assert!(scene.cursors.contains_key("owned"));
+        assert!(!scene.cursors.contains_key("transient"));
+        let mut remove = base_event("owned", 0.86, 0.06);
+        remove.remove = true;
+        scene.apply_planned_event(remove, [100, 50, 1200, 900], now + Duration::from_secs(30));
+        scene.step(1.0, now + Duration::from_secs(31));
+        assert!(!scene.cursors.contains_key("owned"));
+    }
+
     fn base_event(id: &str, x: f64, y: f64) -> SwarmCursorEvent {
         SwarmCursorEvent {
             agent_id: id.into(),
@@ -1332,6 +1388,37 @@ mod tests {
             ttl_ms: Some(3000),
             remove: false,
         }
+    }
+
+    #[test]
+    fn fast_capture_keeps_scan_visible_without_delaying_the_operation() {
+        let mut scene = SwarmSceneState::default();
+        let start = Instant::now();
+        let mut event = base_event("scan", 0.8, 0.08);
+        event.effect = SwarmCursorEffect::Scan;
+        event.tool = SwarmCursorTool::Inspect;
+        scene.apply_event(event.clone(), [0, 0, 800, 600], start);
+        event.effect = SwarmCursorEffect::None;
+        event.tool = SwarmCursorTool::Pointer;
+        event.mood = Some(SwarmGoopMood::Happy);
+        scene.apply_event(event, [0, 0, 800, 600], start + Duration::from_millis(10));
+        assert_eq!(scene.cursors["scan"].activity, SwarmCursorEffect::Scan);
+        scene.step(0.016, start + Duration::from_millis(500));
+        assert_eq!(scene.cursors["scan"].activity, SwarmCursorEffect::None);
+    }
+
+    #[test]
+    fn a_real_click_replaces_the_capture_animation_immediately() {
+        let mut scene = SwarmSceneState::default();
+        let start = Instant::now();
+        let mut event = base_event("scan", 0.8, 0.08);
+        event.effect = SwarmCursorEffect::Scan;
+        scene.apply_event(event.clone(), [0, 0, 800, 600], start);
+        event.effect = SwarmCursorEffect::Pulse;
+        event.tool = SwarmCursorTool::Click;
+        scene.apply_event(event, [0, 0, 800, 600], start + Duration::from_millis(10));
+        assert_eq!(scene.cursors["scan"].activity, SwarmCursorEffect::None);
+        assert!(!scene.cursors["scan"].pulses.is_empty());
     }
 
     #[test]

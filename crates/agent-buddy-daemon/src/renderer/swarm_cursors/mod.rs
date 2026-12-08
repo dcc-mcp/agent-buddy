@@ -105,7 +105,7 @@ impl SwarmOverlayHandle {
     pub(crate) fn push_planned_event(&self, event: SwarmCursorEvent) -> Result<(), String> {
         let normalized = normalize_planned_event(event)?;
         #[cfg(windows)]
-        self.inner.push_event(normalized);
+        self.inner.push_planned_event(normalized);
         #[cfg(not(windows))]
         let _ = normalized;
         Ok(())

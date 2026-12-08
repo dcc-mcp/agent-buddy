@@ -2766,9 +2766,8 @@ fn draw_activity_effect(
     let paper = Rgba::new(255, 248, 232, (248.0 * op) as u8);
     match c.activity {
         SwarmCursorEffect::Scan => {
-            // Spec §5 `outsideShutter`: ZERO interior tint or laser line over the viewport!
-            // Draw crisp `#13243B`-backed cyan shutter corner brackets hugging the outer margin,
-            // pulsing cleanly as the shutter closes.
+            // A narrow laser sweep and locking corners make a fast capture visible.
+            // The content stays readable: there is no filled viewport overlay.
             let w = canvas.width as f32;
             let h = canvas.height as f32;
             let beat = 0.5 + 0.5 * (t * 2.6).sin();
@@ -2776,11 +2775,17 @@ fn draw_activity_effect(
             let arm = (18.0 + beat * 8.0) * scale;
             let th = (2.6 * scale).max(2.0);
             let cyan = Rgba::new(22, 185, 230, (246.0 * op) as u8);
+            let [x, y, width, height] = c.highlight_rect.unwrap_or([
+                gap,
+                gap,
+                (w - gap * 2.0).max(1.0),
+                (h - gap * 2.0).max(1.0),
+            ]);
             let corners = [
-                (gap, gap, 1.0f32, 1.0f32),
-                (w - gap, gap, -1.0, 1.0),
-                (gap, h - gap, 1.0, -1.0),
-                (w - gap, h - gap, -1.0, -1.0),
+                (x, y, 1.0f32, 1.0f32),
+                (x + width, y, -1.0, 1.0),
+                (x, y + height, 1.0, -1.0),
+                (x + width, y + height, -1.0, -1.0),
             ];
             for (x0, y0, sx, sy) in corners {
                 canvas.draw_line(x0, y0, x0 + sx * arm, y0, th + 2.0 * scale, ink);
@@ -2788,6 +2793,23 @@ fn draw_activity_effect(
                 canvas.draw_line(x0, y0, x0 + sx * arm, y0, th, cyan);
                 canvas.draw_line(x0, y0, x0, y0 + sy * arm, th, cyan);
             }
+            let scan_y = y + height * ((t * 1.15).fract());
+            canvas.draw_line(
+                x,
+                scan_y,
+                x + width,
+                scan_y,
+                (7.0 * scale).max(3.0),
+                Rgba::new(22, 185, 230, (38.0 * op) as u8),
+            );
+            canvas.draw_line(
+                x,
+                scan_y,
+                x + width,
+                scan_y,
+                (1.5 * scale).max(1.0),
+                Rgba::new(172, 246, 255, (236.0 * op) as u8),
+            );
         }
         SwarmCursorEffect::Seek => {
             // Spec §5 `search`: balanced proportional comic magnifying glass (`#FFF8E8` + `#13243B` ink)

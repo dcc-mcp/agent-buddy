@@ -32,6 +32,13 @@ clippy:
 test-rust:
     vx cargo test --workspace
 
+# Runtime feedback checks, without launching an external application.
+test-feedback:
+    vx rustup run 1.95.0 cargo test -p agent-buddy-daemon --lib renderer::
+
+build-feedback:
+    vx rustup run 1.95.0 cargo build -p agent-buddy-daemon --bins
+
 # Run zero-dependency Python client unit tests
 test-python:
     vx python -m unittest discover -s python/tests -v
