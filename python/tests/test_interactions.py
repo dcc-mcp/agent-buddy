@@ -1,4 +1,4 @@
-"""Comprehensive unit tests for agent_body.client (RFC-0002 v2+ Python SDK)."""
+"""Comprehensive unit tests for agent_buddy.client (RFC-0002 v2+ Python SDK)."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ _PY_ROOT = str(Path(__file__).resolve().parents[1])
 if _PY_ROOT not in sys.path:
     sys.path.insert(0, _PY_ROOT)
 
-import agent_body  # noqa: E402
-from agent_body.client import (  # noqa: E402
-    BodyClient,
-    BodyRole,
-    BodyStatus,
+import agent_buddy  # noqa: E402
+from agent_buddy.client import (  # noqa: E402
+    BuddyClient,
+    BuddyRole,
+    BuddyStatus,
     CoordSpace,
     ENV_DISABLE,
     ENV_ENDPOINT,
@@ -59,10 +59,10 @@ class MockTransport(_BaseTransport):
         self.closed = True
 
 
-def _make_mock_client() -> tuple[BodyClient, MockTransport, MockTransport]:
+def _make_mock_client() -> tuple[BuddyClient, MockTransport, MockTransport]:
     emit_t = MockTransport()
     sync_t = MockTransport()
-    client = BodyClient(
+    client = BuddyClient(
         endpoint="mock://agent-buddy-v2",
         emit_transport=emit_t,
         sync_transport=sync_t,
@@ -70,7 +70,7 @@ def _make_mock_client() -> tuple[BodyClient, MockTransport, MockTransport]:
     return client, emit_t, sync_t
 
 
-def _drain_frames(client: BodyClient, emit_t: MockTransport, expected: int) -> List[Dict[str, Any]]:
+def _drain_frames(client: BuddyClient, emit_t: MockTransport, expected: int) -> List[Dict[str, Any]]:
     deadline = time.monotonic() + 2.0
     while len(emit_t.frames) < expected and time.monotonic() < deadline:
         time.sleep(0.005)
@@ -87,7 +87,7 @@ def _drain_frames(client: BodyClient, emit_t: MockTransport, expected: int) -> L
 
 class TestWireSchemaAndTargetRef(unittest.TestCase):
     def tearDown(self) -> None:
-        agent_body.reset_client()
+        agent_buddy.reset_client()
 
     def test_target_ref_coord_space_and_anchor_roundtrip(self) -> None:
         for cs in (
@@ -154,7 +154,7 @@ class TestWireSchemaAndTargetRef(unittest.TestCase):
             self.assertEqual(resolve_endpoint(), r"\\.\pipe\custom-buddy-test")
 
             os.environ.pop(ENV_ENDPOINT, None)
-            with mock.patch("agent_body.client.sys.platform", "linux"):
+            with mock.patch("agent_buddy.client.sys.platform", "linux"):
                 os.environ[ENV_ENDPOINT] = "~/.dcc-mcp/buddy.sock"
                 resolved = resolve_endpoint()
                 self.assertTrue(resolved.endswith(".sock"))
@@ -207,7 +207,7 @@ class TestSessionContextManagerAndDispatch(unittest.TestCase):
         client, emit_t, _ = _make_mock_client()
         try:
             with self.assertRaisesRegex(RuntimeError, "mesh export crashed"):
-                with client.session("s-err", role=BodyRole.LOOKDEV, label="Maya") as s:
+                with client.session("s-err", role=BuddyRole.LOOKDEV, label="Maya") as s:
                     s.busy("Exporting FBX")
                     raise RuntimeError("mesh export crashed")
 
@@ -252,11 +252,11 @@ class TestSessionContextManagerAndDispatch(unittest.TestCase):
                     },
                     WorkerSpec(
                         session="w-maya",
-                        role=BodyRole.LOOKDEV,
+                        role=BuddyRole.LOOKDEV,
                         label="Maya",
                         dcc_type="maya",
                         target=TargetRef(hwnd=2, app="maya"),
-                        status=BodyStatus.CONNECTING,
+                        status=BuddyStatus.CONNECTING,
                         detail="Syncing PBR",
                     ),
                 ],
@@ -444,7 +444,7 @@ class TestHighLevelInteractionApis(unittest.TestCase):
 
 class TestHeadlessNoopBehavior(unittest.TestCase):
     def test_noop_and_disabled_connect_are_instant_and_safe(self) -> None:
-        client = BodyClient.noop()
+        client = BuddyClient.noop()
         self.assertFalse(client.is_connected)
         self.assertEqual(client.dispatch("lead", [{"session": "w1"}], stagger_s=5.0), ["w1"])
 
@@ -467,10 +467,10 @@ class TestHeadlessNoopBehavior(unittest.TestCase):
         saved = os.environ.get(ENV_DISABLE)
         try:
             os.environ[ENV_DISABLE] = "1"
-            disabled = BodyClient.connect()
+            disabled = BuddyClient.connect()
             self.assertFalse(disabled.is_connected)
             with self.assertRaises(OSError):
-                BodyClient.connect(strict=True)
+                BuddyClient.connect(strict=True)
         finally:
             if saved is None:
                 os.environ.pop(ENV_DISABLE, None)
@@ -483,7 +483,7 @@ class TestHeadlessNoopBehavior(unittest.TestCase):
             if sys.platform == "win32"
             else "/tmp/agent-buddy-definitely-missing-sdk-test.sock"
         )
-        client = BodyClient.connect(missing)
+        client = BuddyClient.connect(missing)
         self.assertFalse(client.is_connected)
         client.close()
 

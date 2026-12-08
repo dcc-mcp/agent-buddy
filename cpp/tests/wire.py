@@ -12,7 +12,7 @@ from uuid import uuid4
 
 def endpoint_for(folder):
     if os.name == 'nt':
-        return r'\\.\pipe\agent-body-test-' + uuid4().hex
+        return r'\\.\pipe\agent-buddy-test-' + uuid4().hex
     return str(Path(folder, 'wire.sock'))
 
 
@@ -57,20 +57,17 @@ def server(endpoint):
 
 
 def check_resolution(exe, folder, endpoint):
-    base = {k: v for k, v in os.environ.items() if not k.startswith(('AGENT_BODY_', 'AGENT_BUDDY_', 'DCC_BUDDY_'))}
+    base = {k: v for k, v in os.environ.items() if not k.startswith(('AGENT_BUDDY_', 'DCC_BUDDY_'))}
 
     def resolve(expected, disabled=False, **env):
         actual = subprocess.check_output([exe, 'resolve'], env={**base, **env}, encoding='utf-8', timeout=5)
         assert actual == f'{expected}\n{int(disabled)}', repr(actual)
 
-    resolve(endpoint, AGENT_BODY_ENDPOINT=f' {endpoint} ', AGENT_BUDDY_ENDPOINT='unused',
-            AGENT_BODY_DISABLE='0', AGENT_BUDDY_DISABLE='true')
-    resolve(endpoint, True, AGENT_BODY_ENDPOINT='  ', AGENT_BUDDY_ENDPOINT=endpoint,
-            AGENT_BODY_DISABLE='  ', AGENT_BUDDY_DISABLE=' YeS ')
-    resolve(endpoint, AGENT_BUDDY_ENDPOINT=endpoint, DCC_BUDDY_ENDPOINT='unused',
-            AGENT_BUDDY_DISABLE='0', DCC_BUDDY_DISABLE='1')
-    resolve(endpoint, True, AGENT_BODY_ENDPOINT='\u3000', AGENT_BUDDY_ENDPOINT='\u2009',
-            DCC_BUDDY_ENDPOINT=endpoint, DCC_BUDDY_DISABLE=' ON ')
+    resolve(endpoint, AGENT_BUDDY_ENDPOINT=f' {endpoint} ', DCC_BUDDY_ENDPOINT='unused',
+            AGENT_BUDDY_DISABLE='0', DCC_BUDDY_DISABLE='true')
+    resolve(endpoint, True, AGENT_BUDDY_ENDPOINT='\u3000', DCC_BUDDY_ENDPOINT=endpoint,
+            AGENT_BUDDY_DISABLE='\u2009', DCC_BUDDY_DISABLE=' YeS ')
+    resolve(endpoint, True, DCC_BUDDY_ENDPOINT=endpoint, DCC_BUDDY_DISABLE=' ON ')
     if os.name == 'nt':
         resolve(r'\\.\pipe\agent-buddy-v1')
     else:
@@ -84,18 +81,18 @@ def check_resolution(exe, folder, endpoint):
         for byte in long_path.encode():
             digest = ((digest ^ byte) * 0x100000001b3) & ((1 << 64) - 1)
         short = f'/agent-buddy-{digest:016x}.sock'
-        resolve(folder + short, TMPDIR=folder, AGENT_BODY_ENDPOINT=long_path)
-        resolve('/tmp' + short, TMPDIR='/' + 't' * 90, AGENT_BODY_ENDPOINT=long_path)
+        resolve(folder + short, TMPDIR=folder, AGENT_BUDDY_ENDPOINT=long_path)
+        resolve('/tmp' + short, TMPDIR='/' + 't' * 90, AGENT_BUDDY_ENDPOINT=long_path)
 
 
 def run(exe):
     with TemporaryDirectory() as folder:
         endpoint = endpoint_for(folder)
         check_resolution(exe, folder, endpoint)
-        env = {**os.environ, 'AGENT_BODY_ENDPOINT': endpoint, 'AGENT_BUDDY_ENDPOINT': 'unused',
-               'AGENT_BODY_DISABLE': '0', 'AGENT_BUDDY_DISABLE': 'true'}
+        env = {**os.environ, 'AGENT_BUDDY_ENDPOINT': endpoint, 'DCC_BUDDY_ENDPOINT': 'unused',
+               'AGENT_BUDDY_DISABLE': '0', 'DCC_BUDDY_DISABLE': 'true'}
         with server(endpoint):
-            subprocess.run([exe, 'noop'], env={**env, 'AGENT_BODY_DISABLE': '1'}, check=True, timeout=5)
+            subprocess.run([exe, 'noop'], env={**env, 'AGENT_BUDDY_DISABLE': '1'}, check=True, timeout=5)
         if os.name != 'nt':
             Path(endpoint).unlink()
         with server(endpoint) as accept:

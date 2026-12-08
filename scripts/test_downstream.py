@@ -1,6 +1,6 @@
 """Smoke-test the source SDKs against an isolated, already-built v2 daemon.
 
-    python scripts/test_downstream.py --daemon target/debug/agent-body-daemon
+    python scripts/test_downstream.py --daemon target/debug/agent-buddy-daemon
 
 Requires Python 3.8+ and Node 18+; no pip/npm installation, GUI or external services.
 """
@@ -97,20 +97,26 @@ def witness(cmd, env, cwd, port, daemon, expected):
 
 def run(daemon, node, home):
     # A short, private directory also fits the short AF_UNIX paths on macOS.
-    endpoint = (rf"\\.\pipe\agent-body-test-{uuid.uuid4().hex}" if os.name == "nt"
+    endpoint = (rf"\\.\pipe\agent-buddy-test-{uuid.uuid4().hex}" if os.name == "nt"
                 else str(home / "ipc.sock"))
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_BUDDY_", "DCC_BUDDY_", "AGENT_BODY_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_BUDDY_", "DCC_BUDDY_"))}
+    # A conflicting legacy value also checks that canonical settings win.
     env.update(HOME=str(home), USERPROFILE=str(home), XDG_RUNTIME_DIR=str(home),
-               AGENT_BODY_ENDPOINT=endpoint, AGENT_BODY_AUTO_ENSURE="0", AGENT_BODY_DISABLE="0")
-    # Stage a downstream package layout (bare imports exercise both public exports).
-    shutil.copytree(ROOT / "js", home / "node_modules" / "agent-body",
+               AGENT_BUDDY_ENDPOINT=endpoint, AGENT_BUDDY_AUTO_ENSURE="0",
+               AGENT_BUDDY_DISABLE="0", DCC_BUDDY_DISABLE="1")
+    # Stage a downstream package layout under its declared name, not a test alias.
+    package_name = json.loads((ROOT / "js" / "package.json").read_text(encoding="utf-8"))["name"]
+    if package_name != "agent-buddy":
+        raise RuntimeError(f"unexpected npm package name: {package_name}")
+    shutil.copytree(ROOT / "js", home / "node_modules" / package_name,
                     ignore=shutil.ignore_patterns("node_modules", "test"))
     node_script = shutil.copy2(FIXTURES / "producer.mjs", home)
     with child([daemon, "daemon", "--headless", "--no-guardian", "--endpoint", endpoint,
                 "--http-addr", "127.0.0.1:0"], env=env, cwd=home, stdin=subprocess.DEVNULL) as proc:
         port = discover(home, proc, endpoint)
         health = get_json(port, "/health")
-        if health.get("pid") != proc.pid or health.get("protocol_version") != 2:
+        if (health.get("pid") != proc.pid or health.get("protocol_version") != 2
+                or health.get("service") != "agent-buddy-daemon"):
             raise RuntimeError(f"unexpected daemon health: {health}")
         witness([sys.executable, "-I", "-B", "-S", FIXTURES / "producer.py"], env, home, port, proc,
                 dict(session="python-worker", role="code", label="Python worker", status="busy", progress=0.5))
@@ -120,14 +126,14 @@ def run(daemon, node, home):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--daemon", required=True, type=Path, help="built agent-body-daemon executable")
+    parser.add_argument("--daemon", required=True, type=Path, help="built agent-buddy-daemon executable")
     args = parser.parse_args()
     if not args.daemon.is_file():
         parser.error(f"not a file: {args.daemon}")
     node = shutil.which("node")
     if not node:
         parser.error("Node 18+ must be on PATH")
-    with tempfile.TemporaryDirectory(prefix="body-", dir=None if os.name == "nt" else "/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix="buddy-", dir=None if os.name == "nt" else "/tmp") as tmp:
         run(args.daemon.resolve(), node, Path(tmp))
 
 

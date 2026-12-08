@@ -1,9 +1,9 @@
 {
-  "name": "agent-body",
+  "name": "agent-buddy",
   "version": "0.3.0",
-  "description": "Zero-dependency native IPC client and read-only browser observer for the Agent Body daemon",
+  "description": "Zero-dependency native IPC client and read-only browser observer for the Agent Buddy daemon",
   "license": "MIT",
-  "author": "Agent Body Contributors",
+  "author": "Agent Buddy Contributors",
   "type": "module",
   "main": "./index.cjs",
   "module": "./index.mjs",

@@ -10,11 +10,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import agent_body
 import agent_buddy
-from agent_body import BodyClient, BodyStatus
-from agent_body import client as implementation
-from agent_buddy.client import BuddyClient
+from agent_buddy import BuddyClient, BuddyStatus
+from agent_buddy import client as implementation
 
 
 class Transport(implementation._BaseTransport):
@@ -30,29 +28,27 @@ class Transport(implementation._BaseTransport):
 
 
 class TestMigration(unittest.TestCase):
-    def test_old_imports_share_exactly_one_public_api(self):
-        self.assertIs(BuddyClient, BodyClient)
-        self.assertIs(agent_buddy.BuddyRole, agent_body.BodyRole)
-        self.assertIs(agent_buddy.BuddyStatus, BodyStatus)
-        self.assertIs(agent_buddy.BuddySession, agent_body.BodySession)
-        self.assertIs(agent_buddy.get_client, agent_body.get_client)
-        for name in agent_body.__all__:
-            self.assertIs(getattr(agent_buddy, name), getattr(agent_body, name))
+    def test_public_api_exports(self):
+        self.assertIs(agent_buddy.BuddyClient, implementation.BuddyClient)
+        self.assertIs(agent_buddy.BuddyStatus, implementation.BuddyStatus)
+        self.assertEqual(len(agent_buddy.__all__), len(set(agent_buddy.__all__)))
+        for name in agent_buddy.__all__:
+            self.assertIsNotNone(getattr(agent_buddy, name))
 
     def test_endpoint_and_disable_precedence(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            for prefix, path in (("DCC_BUDDY_", "third"), ("AGENT_BUDDY_", "second"), ("AGENT_BODY_", "first")):
+            for prefix, path in (("DCC_BUDDY_", "legacy"), ("AGENT_BUDDY_", "canonical")):
                 os.environ[prefix + "ENDPOINT"] = " " + path + " "
-                self.assertEqual(agent_body.resolve_endpoint(), path)
-            os.environ["AGENT_BODY_ENDPOINT"] = "  "
-            self.assertEqual(agent_body.resolve_endpoint(), "second")
+                self.assertEqual(agent_buddy.resolve_endpoint(), path)
+            os.environ["AGENT_BUDDY_ENDPOINT"] = "  "
+            self.assertEqual(agent_buddy.resolve_endpoint(), "legacy")
             os.environ["DCC_BUDDY_DISABLE"] = "ON"
             self.assertTrue(implementation._is_disabled_by_env())
             os.environ["AGENT_BUDDY_DISABLE"] = "0"
             self.assertFalse(implementation._is_disabled_by_env())
-            os.environ["AGENT_BODY_DISABLE"] = "1"
+            os.environ["AGENT_BUDDY_DISABLE"] = "1"
             with mock.patch.object(implementation, "_open_pair") as connect:
-                self.assertFalse(BodyClient.try_connect("explicit").is_connected)
+                self.assertFalse(BuddyClient.try_connect("explicit").is_connected)
                 connect.assert_not_called()
 
     def test_unicode_path_shortening_agrees_with_native_clients(self):
@@ -67,16 +63,16 @@ class TestMigration(unittest.TestCase):
             self.assertFalse(implementation._should_auto_ensure_daemon())
             os.environ["DCC_BUDDY_AUTO_ENSURE"] = "yes"
             self.assertTrue(implementation._should_auto_ensure_daemon())
-            os.environ["AGENT_BODY_AUTO_ENSURE"] = "0"
+            os.environ["AGENT_BUDDY_AUTO_ENSURE"] = "0"
             self.assertFalse(implementation._should_auto_ensure_daemon())
-            os.environ["AGENT_BODY_AUTO_ENSURE"] = "1"
-            os.environ["AGENT_BODY_HEADLESS"] = "1"
+            os.environ["AGENT_BUDDY_AUTO_ENSURE"] = "1"
+            os.environ["AGENT_BUDDY_HEADLESS"] = "1"
             self.assertFalse(implementation._should_auto_ensure_daemon())
-            del os.environ["AGENT_BODY_HEADLESS"], os.environ["DISPLAY"]
+            del os.environ["AGENT_BUDDY_HEADLESS"], os.environ["DISPLAY"]
             self.assertFalse(implementation._should_auto_ensure_daemon())
 
     def test_reconnect_starts_writer_and_flush_waits_for_inflight_frame(self):
-        body = BodyClient(endpoint="mock", auto_reconnect=True)
+        buddy = BuddyClient(endpoint="mock", auto_reconnect=True)
         writer, sync = Transport(), Transport()
         entered, release = threading.Event(), threading.Event()
         write = writer.write_frame
@@ -97,18 +93,18 @@ class TestMigration(unittest.TestCase):
                 return worker
 
             with mock.patch.object(implementation, "_open_pair", return_value=(writer, sync)), mock.patch.object(threading, "Thread", side_effect=track_thread):
-                self.assertFalse(body.session_start("new"))  # Never replay missed events.
+                self.assertFalse(buddy.session_start("new"))  # Never replay missed events.
                 # Wait for the reconnect call to publish a writable connection.
                 created[0].join(timeout=2)
-            self.assertTrue(body.is_connected)
-            self.assertTrue(body.emit_status("new", BodyStatus.BUSY))
+            self.assertTrue(buddy.is_connected)
+            self.assertTrue(buddy.emit_status("new", BuddyStatus.BUSY))
             self.assertTrue(entered.wait(2))
-            self.assertFalse(body.flush(0))
+            self.assertFalse(buddy.flush(0))
             release.set()
-            self.assertTrue(body.flush())
+            self.assertTrue(buddy.flush())
             self.assertEqual(len(writer.frames), 1)
         finally:
             release.set()
-            body.close()
+            buddy.close()
         self.assertTrue(writer.closed.wait(2))
         self.assertTrue(sync.closed.is_set())

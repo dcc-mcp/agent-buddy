@@ -14,14 +14,14 @@ The [stdlib Python executor](inventory.py) writes a temporary synthetic CSV, val
 From the repository root (Python 3.9+, and Rust for a live witness):
 
 ```sh
-cargo build -p agent-body-daemon --target-dir target
+cargo build -p agent-buddy-daemon --target-dir target
 python examples/context-agent-smoke/inventory.py --evidence latest-run.json
 python examples/context-agent-smoke/inventory.py --disabled
 ```
 
-For a custom build, pass `--daemon PATH`. `AGENT_BODY_DISABLE=1` disables telemetry too. Try a nonexistent daemon path: the task should return the same stdout. Only an explicitly requested evidence file contains the optional trace; stdout, and hence the tool return in [the second host](../second-host/), stay unchanged.
+For a custom build, pass `--daemon PATH`. `AGENT_BUDDY_DISABLE=1` disables telemetry too; the legacy `DCC_BUDDY_DISABLE` is used only if the canonical setting is unset or blank. Try a nonexistent daemon path: the task should return the same stdout. Only an explicitly requested evidence file contains the optional trace; stdout, and hence the tool return in [the second host](../second-host/), stay unchanged.
 
-The witness owns a single `agent-body-daemon --stdio --headless` child, with no listener, discovery or desktop capture. It sends four sanitized v2 `emit` commands followed by a tokened `query`. It validates the reply token, `protocol_version`, exact ordered `recent_events`, and the reduced session's final status, detail and progress. A successful task exit alone does **not** prove delivery: look for `telemetry.status == "observed"` in the report. A missing or incompatible daemon yields `unavailable` or `not_verified` instead. The small fixed fixture fits in the pipe and in the daemon's bounded history. A long-running producer should use bounded, non-blocking emission rather than relying on this smoke-test harness.
+The witness owns a single `agent-buddy-daemon --stdio --headless` child, with no listener, discovery or desktop capture. It sends four sanitized v2 `emit` commands followed by a tokened `query`. It validates the reply token, `protocol_version`, exact ordered `recent_events`, and the reduced session's final status, detail and progress. A successful task exit alone does **not** prove delivery: look for `telemetry.status == "observed"` in the report. A missing or incompatible daemon yields `unavailable` or `not_verified` instead. The small fixed fixture fits in the pipe and in the daemon's bounded history. A long-running producer should use bounded, non-blocking emission rather than relying on this smoke-test harness.
 
 The [captured v2 report](observed-run.json) contains the four decoded events and business result from a live headless daemon. The explicitly disabled and missing-binary runs returned the same business result.
 

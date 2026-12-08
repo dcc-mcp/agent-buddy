@@ -1,6 +1,6 @@
-# Agent Body Voxy Design Specification (`voxy.spec.v1`)
+# Agent Buddy Voxy Design Specification (`voxy.spec.v1`)
 
-> Authoritative visual anatomy, SDF geometry ratios, Artist-role roster, and color-family standard for **Voxy** and all derived **Agent Body** specialist companions.
+> Authoritative visual anatomy, SDF geometry ratios, Artist-role roster, and color-family standard for **Voxy** and all derived **Agent Buddy** specialist companions.
 >
 > Designed so both human artists and AI agents can deterministically generate new specialist variants without breaking brand coherence.
 >
@@ -26,16 +26,16 @@
 
 ### Comic model-book treatment & DCC viewport contract
 
-This document records the original v1 geometry. The [interactive comic model book](agent-body-spec.html) extends the visual language while keeping the SubD body, side bevel, role hues and Lead crown:
+This document records the original v1 geometry. The [interactive comic model book](agent-buddy-spec.html) extends the visual language while keeping the SubD body, side bevel, role hues and Lead crown:
 
-1. **Detached White-Circle Paws & Desk Orientation**: The visible hand is a separate white circle (`drawCirclePaw` / `drawSmearPaw`) that pulls a short 2D crescent smear only during fast transit and squashes back into a clean circle on contact — never a sleeve or multi-finger glove. Voxy sits across an operator-facing desk ([Chapter 10](agent-body-spec.html#desk)): its right-hand mouse is on the viewer's left, Spacebar is nearest Voxy, key legends face Voxy, floating keycaps face the reader, and pupils acquire the target key/button before the paw lands ([Chapter 09](agent-body-spec.html#motion)).
-2. **Host-Agnostic 2D DCC Viewport & Panel Primitives** ([Chapter 07](agent-body-spec.html#dcc-ops)): All 3D/DCC operations project onto seven 2D screen-space overlay primitives without injecting GPU hooks into Maya, Blender, Houdini, 3ds Max or Unreal:
+1. **Detached White-Circle Paws & Desk Orientation**: The visible hand is a separate white circle (`drawCirclePaw` / `drawSmearPaw`) that pulls a short 2D crescent smear only during fast transit and squashes back into a clean circle on contact — never a sleeve or multi-finger glove. Voxy sits across an operator-facing desk ([Chapter 10](agent-buddy-spec.html#desk)): its right-hand mouse is on the viewer's left, Spacebar is nearest Voxy, key legends face Voxy, floating keycaps face the reader, and pupils acquire the target key/button before the paw lands ([Chapter 09](agent-buddy-spec.html#motion)).
+2. **Host-Agnostic 2D DCC Viewport & Panel Primitives** ([Chapter 07](agent-buddy-spec.html#dcc-ops)): All 3D/DCC operations project onto seven 2D screen-space overlay primitives without injecting GPU hooks into Maya, Blender, Houdini, 3ds Max or Unreal:
    - `SelectionReticle`: Outer-corner comic brackets (`>= 1.4r` stand-off so paws never cover active vertices) + five sub-object signs (`Object [ ]`, `Vertex ●`, `Edge —`, `Face ▢`, `Bone ◆`).
    - `MarqueeRegion`: Dual-paw `box` or `lasso` sweep with sequential hit pops and `+N` summary badge.
    - `GizmoTransform`: Constrained `Move (W)`, `Rotate (E)` (with `15°` snap ticks) and `Scale (R)` that keep a **dashed pre-transform ghost silhouette** at the origin until scene read-back passes.
    - `HierarchyDrop`, `GraphWire`, and `TimelineKey`: Dual-paw outliner reparenting, Bezier socket wiring with header cook sweep, and crimson/gold `◆` keyframe stamping.
    - `CameraNav`: Neutral slate-cyan orbit ring + corner axis-gizmo spin explicitly marked **`0` scene mutations** so camera inspection is never mistaken for moving an asset.
-3. **5-Tier Priority Arbitrator & Skin v2 Fallback** ([Chapter 11](agent-body-spec.html#theatre) & [Chapter 12](agent-body-spec.html#architecture)):
+3. **5-Tier Priority Arbitrator & Skin v2 Fallback** ([Chapter 11](agent-buddy-spec.html#theatre) & [Chapter 12](agent-buddy-spec.html#architecture)):
    - Deterministic preemption: `P0 Capture Gate (pixels_only <= 16 ms, 0 overlay px)` > `P1 Human Yield (<= 120 ms, 52% / 18% ghost)` > `P2 Active Tool & Gaze Lock (read-back required before ✓)` > `P3 ORAV / Task Score Beat (routine / work / consult / chat)` > `P4 Ambient Mood & Collar Wardrobe (y >= 0.46r, skipped below r < 14 pt)`.
    - The historical `agent-buddy.skin.v2` design proposal (not an accepted daemon skin schema) decouples rig capabilities (`Tier A` parametric SubD Voxy, `Tier B` anchor-slotted custom PNG mascot, `Tier C` sprite-atlas pet) from the universal 2D viewport reticles, floating keycaps, island pill and `P0` capture gate.
 
@@ -73,7 +73,7 @@ The bevels below are for the illustrated family; `runtimeBevel` in the [role tok
 
 ## 4. Generating New Specialist Variants (Agent Rule)
 
-Any future AI agent creating a new Agent Body specialist (e.g., `fx` / Houdini Pyro, `compositor` / Nuke, `audio` / Sound) MUST follow these 4 invariants:
+Any future AI agent creating a new Agent Buddy specialist (e.g., `fx` / Houdini Pyro, `compositor` / Nuke, `audio` / Sound) MUST follow these 4 invariants:
 1. **Preserve the Voxy Silhouette**: 2.5D rounded SubD cube + big `#E9F6FB` voxel eyes + `#0B1F45` pupils + specular catchlight + floating voxel hands.
 2. **Never Copy the Gold Commander Crown**: Reserve the 3-point gold crown exclusively for `lead`.
 3. **Pick One Distinct Primary/Secondary Hue** with a `-28%` luminance bevel shade so the 2.5D depth stays legible on dark UIs.

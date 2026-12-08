@@ -24,13 +24,13 @@ function lum(hex){const [r,g,b]=hex.slice(1).match(/../g).map(s=>parseInt(s,16)/
 const ratio=(a,b)=>{const v=[lum(a),lum(b)].sort((x,y)=>y-x);return (v[0]+.05)/(v[1]+.05)};
 
 test('Visual roster mirrors the actual eight Rust role records including accessory & radius',()=>{
- const rust=fs.readFileSync(path.join(root,'crates/agent-body-protocol/src/roster.rs'),'utf8');
+ const rust=fs.readFileSync(path.join(root,'crates/agent-buddy-protocol/src/roster.rs'),'utf8');
  assert.equal(spec.id,'voxy.design.family');assert.match(spec.version,/^1\.\d+\.\d+$/);assert.equal(spec.defaultProfile,'classic');
  assert.deepEqual(Object.keys(spec.roles).sort(),[...ids].sort());
- const blocks=[...rust.matchAll(/Self::(\w+)\s*=>\s*BodyRoleSpec\s*\{([^}]+)\}/g)];assert.equal(blocks.length,ids.length);
+ const blocks=[...rust.matchAll(/Self::(\w+)\s*=>\s*BuddyRoleSpec\s*\{([^}]+)\}/g)];assert.equal(blocks.length,ids.length);
  for(const [,variant,body] of blocks){const id=variant.toLowerCase(),t=spec.roles[id];
    assert.equal(t.primary,body.match(/primary_hex:\s*"([^"]+)"/)[1]);assert.equal(t.runtimeBevel,body.match(/bevel_hex:\s*"([^"]+)"/)[1]);
-   const prop=body.match(/accessory:\s*BodyAccessory::(\w+)/)[1].replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase();assert.equal(t.accessory,prop);
+   const prop=body.match(/accessory:\s*BuddyAccessory::(\w+)/)[1].replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase();assert.equal(t.accessory,prop);
    assert.equal(t.radiusPt,+body.match(/default_radius_pt:\s*(\d+)/)[1]);assert.ok(spec.geometry.fold.silhouettes[t.silhouette]);
    assert.ok(guide.includes(`\`${id}\` | \`${t.primary}\` / \`${t.bevel}\``),`handbook color drift for ${id}`);
    assert.equal(t.accessory==='commander_crown',id==='lead');

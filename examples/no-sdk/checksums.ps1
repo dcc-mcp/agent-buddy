@@ -4,7 +4,9 @@ param(
     [scriptblock]$WriteFrame
 )
 $ErrorActionPreference = 'Stop'
-if ($env:AGENT_BODY_DISABLE -in ('1', 'true', 'yes', 'on')) { $WriteFrame = $null }
+$disable = $env:AGENT_BUDDY_DISABLE
+if ([string]::IsNullOrWhiteSpace($disable)) { $disable = $env:DCC_BUDDY_DISABLE }
+if (([string]$disable).Trim() -in ('1', 'true', 'yes', 'on')) { $WriteFrame = $null }
 
 function Send-Status([string]$status) {
     if (!$script:WriteFrame) { return }

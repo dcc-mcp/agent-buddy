@@ -1,10 +1,10 @@
-# 把 Agent Body 接入现有工具
+# 把 Agent Buddy 接入现有工具
 
-Agent Body 是本机执行器的可选状态通道，不是自动化工具本身。命令行脚本、编辑器插件、MCP 工具或普通后台任务都可以上报；不需要安装 DCC、桌面应用、网关或模型服务。在无图形界面环境也能核对状态；只用角色素材时甚至不需要运行 daemon。
+Agent Buddy 是本机执行器的可选状态通道，不是自动化工具本身。命令行脚本、编辑器插件、MCP 工具或普通后台任务都可以上报；不需要安装 DCC、桌面应用、网关或模型服务。在无图形界面环境也能核对状态；只用角色素材时甚至不需要运行 daemon。
 
 ## 第一次验证：不接触桌面
 
-安装 [CLI 与 daemon](../../README.md)，运行 `agent-body daemon --headless --stdio`。在它的标准输入逐行粘贴下面的 JSON：
+安装 [CLI 与 daemon](../../README.md)，运行 `agent-buddy daemon --headless --stdio`。在它的标准输入逐行粘贴下面的 JSON：
 
 ```jsonl
 {"cmd":"emit","protocol_version":2,"event":{"type":"session_start","session":"audit","role":"code","label":"库存核对"}}
@@ -17,12 +17,12 @@ Agent Body 是本机执行器的可选状态通道，不是自动化工具本身
 ## 在自己的项目里接入
 
 1. **确定边界。** 在真正执行工作、知道已完成数量的回调处上报。不要让模型为每一帧另调一次工具。需要交给模型的仅是[简短策略](agent-context.md)，它不会自动安装 SDK 或提供屏幕操作权限。
-2. **选择通道。** 多个进程一起使用时，由操作者启动 `agent-body daemon --headless`（需要原生显示时去掉 `--headless`）。使用 `agent-body emit`、Python 的 `agent_body.BodyClient`、Node 的 `BodyClient` 或 Rust/C++ 客户端写入本机管道/Unix socket。完整 Python 例子和各语言入口见[接入手册](skill-and-transports.md)。不想引入语言 SDK，可使用[脚本范例](../../examples/no-sdk/README.md)。
+2. **选择通道。** 多个进程一起使用时，由操作者启动 `agent-buddy daemon --headless`（需要原生显示时去掉 `--headless`）。使用 `agent-buddy emit`、Python 的 `agent_buddy.BuddyClient`、Node 的 `BuddyClient` 或 Rust/C++ 客户端写入本机管道/Unix socket。完整 Python 例子和各语言入口见[接入手册](skill-and-transports.md)。不想引入语言 SDK，可使用[脚本范例](../../examples/no-sdk/README.md)。
 3. **关联一次工作。** 每个独立任务使用一个 `session`；普通后台程序可选 `code` 角色，不填 `dcc_type` 或 `target`。用 `session_start`、`status` 和 `session_end` 表达生命周期，需要时补充 `orav` 阶段。`status.progress` 是 0–1 的实际进度，不是百分数或字节数：2/5 写 `0.4`；总量未知时省略，而不是猜测。校验业务结果后才报 `done`。不要发送密钥、文件内容、私有推理或未经脱敏的用户路径。
-4. **独立读取。** `agent-body status --json` 可检查状态；默认 HTTP 为 `127.0.0.1:9770`，只读 `/health`、`/v1/snapshot`、`/v1/events`（SSE）和 `/v1/ws`。不支持 HTTP 写入或 `tcp://` 事件发布。浏览器端可以显示进度，不会因此获得执行或控制权。
-5. **验证降级。** 从头对比有 daemon、无 daemon 和 `AGENT_BODY_DISABLE=1` 三种模式，业务返回应相同。附带[库存核对](../../examples/context-agent-smoke/README.md)、[普通文件与 MCP 复制](../../examples/portable-progress/README.md)及[第二种 Agent 框架](../../examples/second-host/README.md)的示例。具体先决条件与验证边界以各示例为准。
+4. **独立读取。** `agent-buddy status --json` 可检查状态；默认 HTTP 为 `127.0.0.1:9770`，只读 `/health`、`/v1/snapshot`、`/v1/events`（SSE）和 `/v1/ws`。不支持 HTTP 写入或 `tcp://` 事件发布。浏览器端可以显示进度，不会因此获得执行或控制权。
+5. **验证降级。** 从头对比有 daemon、无 daemon 和 `AGENT_BUDDY_DISABLE=1` 三种模式，业务返回应相同。附带[库存核对](../../examples/context-agent-smoke/README.md)、[普通文件与 MCP 复制](../../examples/portable-progress/README.md)及[第二种 Agent 框架](../../examples/second-host/README.md)的示例。具体先决条件与验证边界以各示例为准。
 
-正在更新本地程序？[daemon 指南](../USING-DAEMON.md)列出保留的 IPC 名称与环境变量。Voxy 的[离线素材包](../PORTABILITY.md)和[交互式设定图](../agent-body-spec.html)是视觉参考，不是某台机器上已经完成操作的证据。
+正在更新本地程序？[daemon 指南](../USING-DAEMON.md)列出保留的 IPC 名称与环境变量。Voxy 的[离线素材包](../PORTABILITY.md)和[交互式设定图](../agent-buddy-spec.html)是视觉参考，不是某台机器上已经完成操作的证据。
 
 ## 是否增加模型 token？
 

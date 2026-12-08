@@ -67,7 +67,7 @@ def check_mode(enabled, report_path, daemon):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--daemon", type=Path, help="built agent-body-daemon executable")
+    parser.add_argument("--daemon", type=Path, help="built agent-buddy-daemon executable")
     args = parser.parse_args()
     models.ALLOW_MODEL_REQUESTS = False  # TestModel is local; forbid accidental live providers.
     with TemporaryDirectory() as tmp:

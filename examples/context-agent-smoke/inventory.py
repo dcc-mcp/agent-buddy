@@ -102,11 +102,11 @@ def main():
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--daemon", type=Path, default=root / "target" / "debug" /
-                        ("agent-body-daemon.exe" if os.name == "nt" else "agent-body-daemon"))
+                        ("agent-buddy-daemon.exe" if os.name == "nt" else "agent-buddy-daemon"))
     parser.add_argument("--disabled", action="store_true", help="run only the business task")
     parser.add_argument("--evidence", type=Path, help="also save a sanitized witness report here")
     args = parser.parse_args()
-    setting = (os.getenv("AGENT_BODY_DISABLE", "").strip() or os.getenv("AGENT_BUDDY_DISABLE", "").strip()
+    setting = (os.getenv("AGENT_BUDDY_DISABLE", "").strip()
                or os.getenv("DCC_BUDDY_DISABLE", "").strip())
     disabled = args.disabled or setting.lower() in {"1", "true", "yes", "on"}
     telemetry = {"status": "disabled" if disabled else "unavailable"}

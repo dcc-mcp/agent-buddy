@@ -1,4 +1,4 @@
-"""Unit tests for agent_body.obs_privacy (Zero-Plugin OBS Whitelist Privacy Blur)."""
+"""Unit tests for agent_buddy.obs_privacy (Zero-Plugin OBS Whitelist Privacy Blur)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ _PY_ROOT = str(Path(__file__).resolve().parents[1])
 if _PY_ROOT not in sys.path:
     sys.path.insert(0, _PY_ROOT)
 
-from agent_body.obs_privacy import (  # noqa: E402
+from agent_buddy.obs_privacy import (  # noqa: E402
     DEFAULT_BACKDROP_SOURCE_NAME,
     DEFAULT_CRISP_SOURCE_NAME,
     DEFAULT_DIM_FILTER_SETTINGS,

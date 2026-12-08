@@ -54,19 +54,19 @@ jobs:
       - name: Test downstream SDKs against the real daemon
         shell: bash
         run: |
-          vx cargo build --locked -p agent-body-daemon --bin agent-body-daemon
+          vx cargo build --locked -p agent-buddy-daemon --bin agent-buddy-daemon
           ext=''; if [[ "$RUNNER_OS" == Windows ]]; then ext='.exe'; fi
-          daemon="${CARGO_TARGET_DIR:-target}/debug/agent-body-daemon${ext}"
+          daemon="${CARGO_TARGET_DIR:-target}/debug/agent-buddy-daemon${ext}"
           vx python scripts/test_downstream.py --daemon "$daemon"
-          export AGENT_BODY_TEST_DAEMON="$(cd "$(dirname "$daemon")" && pwd)/agent-body-daemon${ext}"
-          if [[ "$RUNNER_OS" == Windows ]]; then export AGENT_BODY_TEST_DAEMON="$(cygpath -w "$AGENT_BODY_TEST_DAEMON")"; fi
+          export AGENT_BUDDY_TEST_DAEMON="$(cd "$(dirname "$daemon")" && pwd)/agent-buddy-daemon${ext}"
+          if [[ "$RUNNER_OS" == Windows ]]; then export AGENT_BUDDY_TEST_DAEMON="$(cygpath -w "$AGENT_BUDDY_TEST_DAEMON")"; fi
           node --test examples/no-sdk/checksums.test.mjs examples/skills/report-agent-work/reporter.test.mjs
       - name: Build and test the C++17 SDK against the same daemon
         shell: bash
         run: |
           ext=''; if [[ "$RUNNER_OS" == Windows ]]; then ext='.exe'; fi
           daemon_dir=$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd)
-          cmake -S cpp -B build/cpp -DBUILD_TESTING=ON -DAGENT_BODY_TEST_DAEMON="$daemon_dir/agent-body-daemon${ext}"
+          cmake -S cpp -B build/cpp -DBUILD_TESTING=ON -DAGENT_BUDDY_TEST_DAEMON="$daemon_dir/agent-buddy-daemon${ext}"
           cmake --build build/cpp --config Release
           ctest --test-dir build/cpp -C Release --output-on-failure
       - name: Build from the publishable crate archives

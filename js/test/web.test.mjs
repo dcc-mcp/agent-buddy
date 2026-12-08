@@ -2,15 +2,14 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import http from 'node:http';
 import test from 'node:test';
-import WebBodyClient, { WebBodyClient as Named, WebBuddyClient } from 'agent-body/web';
+import WebBuddyClient, { WebBuddyClient as Named } from 'agent-buddy/web';
 
 test('web observer performs only the daemon GET requests', async t => {
-  assert.equal(WebBodyClient, Named);
   assert.equal(WebBuddyClient, Named);
   assert.equal(new Named().baseUrl, 'http://127.0.0.1:9770');
   const seen = [];
   const snapshot = { protocol_version: 2, seq: 0, timestamp_ms: 1, yielded: false, aggregate_status: 'idle', sessions: [], recent_events: [] };
-  const health = { ok: true, service: 'agent-body-daemon', version: '0.3.0', protocol_version: 2, pid: 1, http_addr: null };
+  const health = { ok: true, service: 'agent-buddy-daemon', version: '0.3.0', protocol_version: 2, pid: 1, http_addr: null };
   const server = http.createServer((req, res) => {
     seen.push([req.method, req.url]);
     res.setHeader('Content-Type', 'application/json');

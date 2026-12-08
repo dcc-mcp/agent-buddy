@@ -5,11 +5,11 @@ This [check](check.py) runs the [inventory CLI](../context-agent-smoke/inventory
 From the repository root, with Rust, uv and Python 3.12 available:
 
 ```sh
-cargo build -p agent-body-daemon --target-dir target
+cargo build -p agent-buddy-daemon --target-dir target
 uv run --python 3.12 examples/second-host/check.py
 ```
 
-The runner pins `pydantic-ai-slim` in inline script metadata. After dependencies are cached, use `uv run --offline --python 3.12 examples/second-host/check.py`. No API key or live provider is needed. For a custom target directory pass `--daemon PATH`; unset `AGENT_BODY_DISABLE` for the enabled arm. Missing delivery deliberately fails the **check**, not the inventory task.
+The runner pins `pydantic-ai-slim` in inline script metadata. After dependencies are cached, use `uv run --offline --python 3.12 examples/second-host/check.py`. No API key or live provider is needed. For a custom target directory pass `--daemon PATH`; unset `AGENT_BUDDY_DISABLE` for the enabled arm. Missing delivery deliberately fails the **check**, not the inventory task.
 
 ## What it checks
 

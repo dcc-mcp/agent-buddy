@@ -1,12 +1,4 @@
-#ifdef USE_COMPATIBILITY_HEADER
 #include <agent_buddy/client.hpp>
-namespace sdk = agent_buddy;
-using Client = agent_buddy::BuddyClient;
-#else
-#include <agent_body/client.hpp>
-namespace sdk = agent_body;
-using Client = agent_body::BodyClient;
-#endif
 #include <iostream>
 
 struct Commas : std::numpunct<char> {
@@ -17,7 +9,7 @@ struct Commas : std::numpunct<char> {
 #define CHECK(expr) do { if (!(expr)) { std::cerr << #expr << '\n'; return 1; } } while (false)
 
 int main(int argc, char** argv) {
-  using namespace sdk;
+  using namespace agent_buddy;
   static_assert(kProtocolVersion == 2);
   CHECK(argc == 2);
   if (std::string(argv[1]) == "resolve") {
@@ -25,31 +17,31 @@ int main(int argc, char** argv) {
     return 0;
   }
   std::locale::global(std::locale(std::locale::classic(), new Commas));
-  auto client = Client::try_connect();
+  auto client = BuddyClient::try_connect();
   if (std::string(argv[1]) == "noop") {
-    CHECK(!client.is_connected() && !client.session_start("test", BodyRole::Lead, "No-op"));
+    CHECK(!client.is_connected() && !client.session_start("test", BuddyRole::Lead, "No-op"));
     return 0;
   }
-  CHECK(!Client::noop().session_end("test"));
-  auto body = std::move(client);
-  CHECK(!client.is_connected() && body.is_connected());
-  CHECK(!body.emit_orav(u8"\u3000", OravPhase::Reflect));
-  CHECK(!body.emit_status("session", static_cast<BodyStatus>(-1)));
-  CHECK(!body.session_start("session", BodyRole::Lead, "\xff"));
-  CHECK(!body.emit_status("session", BodyStatus::Search, {}, 1.1));
-  CHECK(!body.emit_status("session", BodyStatus::Search, {}, std::numeric_limits<double>::quiet_NaN()));
-  CHECK(!body.emit_status("session", BodyStatus::Busy, std::string(kMaxFrameBytes, 'a')));
-  CHECK(!body.emit_raw_event("{\n}"));
-  CHECK(body.session_start("test", BodyRole::Code, u8"Count \"lines\"\n\u4e66", "lead", "cli"));
-  CHECK(body.emit_status("test", BodyStatus::Busy, "working", 0.5));
-  CHECK(body.emit_status("test", BodyStatus::Idle));
-  CHECK(body.emit_orav("test", OravPhase::Act));
-  CHECK(body.emit_orav("test", OravPhase::Verify, false, "failed"));
-  CHECK(body.emit_raw_event(R"({"type":"spotlight","active":false})"));
-  CHECK(body.session_end("test"));
-  CHECK(body.restore_overlay(42));
+  CHECK(!BuddyClient::noop().session_end("test"));
+  auto buddy = std::move(client);
+  CHECK(!client.is_connected() && buddy.is_connected());
+  CHECK(!buddy.emit_orav(u8"\u3000", OravPhase::Reflect));
+  CHECK(!buddy.emit_status("session", static_cast<BuddyStatus>(-1)));
+  CHECK(!buddy.session_start("session", BuddyRole::Lead, "\xff"));
+  CHECK(!buddy.emit_status("session", BuddyStatus::Search, {}, 1.1));
+  CHECK(!buddy.emit_status("session", BuddyStatus::Search, {}, std::numeric_limits<double>::quiet_NaN()));
+  CHECK(!buddy.emit_status("session", BuddyStatus::Busy, std::string(kMaxFrameBytes, 'a')));
+  CHECK(!buddy.emit_raw_event("{\n}"));
+  CHECK(buddy.session_start("test", BuddyRole::Code, u8"Count \"lines\"\n\u4e66", "lead", "cli"));
+  CHECK(buddy.emit_status("test", BuddyStatus::Busy, "working", 0.5));
+  CHECK(buddy.emit_status("test", BuddyStatus::Idle));
+  CHECK(buddy.emit_orav("test", OravPhase::Act));
+  CHECK(buddy.emit_orav("test", OravPhase::Verify, false, "failed"));
+  CHECK(buddy.emit_raw_event(R"({"type":"spotlight","active":false})"));
+  CHECK(buddy.session_end("test"));
+  CHECK(buddy.restore_overlay(42));
   std::string signal;
   CHECK(std::getline(std::cin, signal) && signal == "closed");
-  for (int i = 0; i < 100 && body.is_connected(); ++i) body.session_end("test");
-  CHECK(!body.is_connected() && !body.session_end("test"));
+  for (int i = 0; i < 100 && buddy.is_connected(); ++i) buddy.session_end("test");
+  CHECK(!buddy.is_connected() && !buddy.session_end("test"));
 }

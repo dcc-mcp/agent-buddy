@@ -9,20 +9,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "agent-body-client"
+name = "agent-buddy-client"
 version = "0.3.0"
 dependencies = [
- "agent-body-protocol",
+ "agent-buddy-protocol",
  "ipckit",
  "serde_json",
 ]
 
 [[package]]
-name = "agent-body-daemon"
+name = "agent-buddy-daemon"
 version = "0.3.0"
 dependencies = [
- "agent-body-client",
- "agent-body-protocol",
+ "agent-buddy-client",
+ "agent-buddy-protocol",
  "axum",
  "base64 0.22.1",
  "cc",
@@ -39,7 +39,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-body-protocol"
+name = "agent-buddy-protocol"
 version = "0.3.0"
 dependencies = [
  "serde",

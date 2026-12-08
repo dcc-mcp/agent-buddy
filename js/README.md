@@ -1,36 +1,36 @@
-# Agent Body · JavaScript SDK
+# Agent Buddy · JavaScript SDK
 
-Use `agent-body` to report what a local agent is doing to an Agent Body daemon (JSONL protocol v2). The Node client and the browser observer have no runtime dependencies. From a consuming project, install the SDK from a local checkout (`npm install /path/to/agent-buddy/js`) or a downloaded release tarball (`npm install ./agent-body-0.3.0.tgz`). Both install under the name `agent-body`.
+Use `agent-buddy` to report what a local agent is doing to an Agent Buddy daemon (JSONL protocol v2). The Node client and the browser observer have no runtime dependencies. From a consuming project, install the SDK from a local checkout (`npm install /path/to/agent-buddy/js`) or a downloaded release tarball (`npm install ./agent-buddy-0.3.0.tgz`). Both install under the name `agent-buddy`.
 
 ## Node.js: report a session
 
 ```js
-import { BodyClient, BodyRole, BodyStatus, OravPhase } from 'agent-body';
-// CommonJS: const { BodyClient, BodyRole, BodyStatus, OravPhase } = require('agent-body');
+import { BuddyClient, BuddyRole, BuddyStatus, OravPhase } from 'agent-buddy';
+// CommonJS: const { BuddyClient, BuddyRole, BuddyStatus, OravPhase } = require('agent-buddy');
 
-const body = await BodyClient.tryConnect();
+const buddy = await BuddyClient.tryConnect();
 const session = 'review-1';
 try {
-  body.sessionStart(session, BodyRole.CODE, 'Review helper');
-  body.emitStatus(session, BodyStatus.BUSY, { detail: 'Checking imports', progress: 0.5 });
-  body.emitOrav(session, OravPhase.ACT);
-  console.log((await body.query(session))?.aggregate_status);
-  body.sessionEnd(session);
+  buddy.sessionStart(session, BuddyRole.CODE, 'Review helper');
+  buddy.emitStatus(session, BuddyStatus.BUSY, { detail: 'Checking imports', progress: 0.5 });
+  buddy.emitOrav(session, OravPhase.ACT);
+  console.log((await buddy.query(session))?.aggregate_status);
+  buddy.sessionEnd(session);
 } finally {
-  body.close();
+  buddy.close();
 }
 ```
 
-`tryConnect(endpoint?)` uses only native IPC: `\\.\pipe\agent-buddy-v1` on Windows and `~/.dcc-mcp/buddy.sock` on Unix. The old names in these **wire endpoints** are intentional. Endpoint priority is explicit argument → `AGENT_BODY_ENDPOINT` → `AGENT_BUDDY_ENDPOINT` → `DCC_BUDDY_ENDPOINT` → platform default. `AGENT_BODY_DISABLE` (legacy fallbacks `AGENT_BUDDY_DISABLE`, then `DCC_BUDDY_DISABLE`) accepts `1`, `true`, `yes`, or `on`; a nonempty canonical setting wins, including `0`. Empty settings fall through. A missing or disabled daemon yields a no-op client; connecting does not start the daemon.
+`tryConnect(endpoint?)` uses only native IPC: `\\.\pipe\agent-buddy-v1` on Windows and `~/.dcc-mcp/buddy.sock` on Unix. Endpoint priority is explicit argument → `AGENT_BUDDY_ENDPOINT` → `DCC_BUDDY_ENDPOINT` → platform default. `AGENT_BUDDY_DISABLE` (legacy fallback `DCC_BUDDY_DISABLE`) accepts `1`, `true`, `yes`, or `on`; a nonempty canonical setting wins, including `0`. Empty settings fall through. A missing or disabled daemon yields a no-op client; connecting does not start the daemon.
 
-`sessionStart(session)` defaults to the lead role and uses the session ID as its label. The boolean returned by `sessionStart`, `emitStatus`, `emitOrav`, `sessionEnd`, `emit` and `restoreOverlay` means **queued locally**, not acknowledged or rendered. The raw `emit(event)` accepts protocol-v2 events (e.g. `{ type: 'focus', session, target: { app: 'editor' } }`). Use `ping()` for a bounded v2 liveness check, `query(session?)` to read reduced state, and `yieldOverlay({ hwnd, timeoutMs, ttlMs })` / `restoreOverlay(token)` for capture handoff. A connected yield timeout returns `yielded: false`; on a no-op client it returns `true` because there is no connected overlay to hide. `BuddyClient` is an alias for `BodyClient`, not an implementation of protocol v1.
+`sessionStart(session)` defaults to the lead role and uses the session ID as its label. The boolean returned by `sessionStart`, `emitStatus`, `emitOrav`, `sessionEnd`, `emit` and `restoreOverlay` means **queued locally**, not acknowledged or rendered. The raw `emit(event)` accepts protocol-v2 events (e.g. `{ type: 'focus', session, target: { app: 'editor' } }`). Use `ping()` for a bounded v2 liveness check, `query(session?)` to read reduced state, and `yieldOverlay({ hwnd, timeoutMs, ttlMs })` / `restoreOverlay(token)` for capture handoff. A connected yield timeout returns `yielded: false`; on a no-op client it returns `true` because there is no connected overlay to hide.
 
 ## Browser: observe, never publish
 
 ```js
-import { WebBodyClient } from 'agent-body/web';
+import { WebBuddyClient } from 'agent-buddy/web';
 
-const viewer = new WebBodyClient(); // http://127.0.0.1:9770
+const viewer = new WebBuddyClient(); // http://127.0.0.1:9770
 const health = await viewer.health();      // GET /health
 const snapshot = await viewer.snapshot();  // GET /v1/snapshot
 const stopEvents = viewer.subscribe(({ seq, event }) => console.log(seq, event.type));

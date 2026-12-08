@@ -17,9 +17,15 @@ function capture(env = {}) {
 
 test('missing sink, disabled host or invalid session does nothing', async () => {
   assert.equal(await connectReporter()(busy), false);
-  const disabled = capture({ AGENT_BODY_DISABLE: '1' });
-  assert.equal(await disabled.report(busy), false);
-  assert.equal(disabled.lines.length, 0);
+  for (const env of [
+    { AGENT_BUDDY_DISABLE: ' 1 ' }, { DCC_BUDDY_DISABLE: 'yes' },
+    { AGENT_BUDDY_DISABLE: ' \t', DCC_BUDDY_DISABLE: ' oN ' },
+  ]) {
+    const disabled = capture(env);
+    assert.equal(await disabled.report(busy), false);
+    assert.equal(disabled.lines.length, 0);
+  }
+  assert.equal(await capture({ AGENT_BUDDY_DISABLE: ' 0 ', DCC_BUDDY_DISABLE: '1' }).report(busy), true);
   let calls = 0;
   const badSession = connectReporter({ writeLine: () => calls++, session: 'private/path' });
   assert.equal(await badSession(busy), false);
@@ -58,7 +64,7 @@ for (const [reason, write] of [
   });
 }
 
-const daemon = process.env.AGENT_BODY_TEST_DAEMON;
+const daemon = process.env.AGENT_BUDDY_TEST_DAEMON;
 test('private daemon reduces status and verify frames', { skip: !daemon }, async () => {
   assert.ok(isAbsolute(daemon), 'supply an absolute executable path');
   const { lines, report } = capture();

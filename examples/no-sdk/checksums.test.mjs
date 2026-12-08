@@ -5,10 +5,10 @@ import { isAbsolute } from 'node:path';
 import test from 'node:test';
 
 const cwd = new URL('.', import.meta.url);
-const env = { ...process.env, AGENT_BODY_DISABLE: '' };
+const env = { ...process.env, AGENT_BUDDY_DISABLE: '', DCC_BUDDY_DISABLE: '' };
 const result = 'checked=4 valid=3 invalid=1';
-const daemon = process.env.AGENT_BODY_TEST_DAEMON;
-const sh = process.env.AGENT_BODY_TEST_SH || 'sh';
+const daemon = process.env.AGENT_BUDDY_TEST_DAEMON;
+const sh = process.env.AGENT_BUDDY_TEST_SH || 'sh';
 const pwsh = 'pwsh';
 function run(program, args, options = {}) {
   return spawnSync(program, args, { cwd, env, encoding: 'utf8', timeout: 10000, windowsHide: true, ...options });
@@ -26,17 +26,18 @@ const shells = [
 for (const shell of shells) {
   const unavailable = run(shell.program, shell.sample, { input: '' }).error?.code === 'ENOENT';
   test(`${shell.name}: unchanged result, private v2 checkpoints, missing/disabled/failing sink`, { skip: unavailable }, () => {
-    const check = (cmd, disable = false) => {
-      const task = run(shell.program, [...shell.args, cmd], { env: { ...env, AGENT_BODY_DISABLE: disable ? '1' : '' } });
+    const check = (cmd, overrides = {}) => {
+      const task = run(shell.program, [...shell.args, cmd], { env: { ...env, ...overrides } });
       assert.ifError(task.error);
       assert.equal(task.status, 0, task.stderr);
       assert.equal(task.stdout.trim(), result);
       return task.stderr.trim();
     };
     assert.equal(check(shell.task), '');
-    assert.equal(check(shell.enabled, true), '');
+    assert.equal(check(shell.enabled, { AGENT_BUDDY_DISABLE: '  YES ' }), '');
+    assert.equal(check(shell.enabled, { AGENT_BUDDY_DISABLE: ' \t', DCC_BUDDY_DISABLE: ' oN ' }), '');
     assert.equal(check(shell.broken), '');
-    const lines = check(shell.enabled);
+    const lines = check(shell.enabled, { AGENT_BUDDY_DISABLE: ' 0 ', DCC_BUDDY_DISABLE: '1' });
     const frames = lines.split(/\r?\n/).map(l => JSON.parse(l));
     const event = { type: 'status', session: 'ean13' };
     assert.deepEqual(frames, [

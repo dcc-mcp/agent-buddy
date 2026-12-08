@@ -5,7 +5,8 @@ const phases = new Set(['observe', 'reflect', 'act', 'verify']);
 // The trusted host owns the non-blocking writeLine callback and the session ID.
 // Reuse one reporter per attempt; await reports serially. No reply is expected for emit.
 export function connectReporter({ writeLine, session, env = process.env } = {}) {
-  if (/^(1|true|yes|on)$/i.test(env.AGENT_BODY_DISABLE ?? '') ||
+  const disable = env.AGENT_BUDDY_DISABLE?.trim() || env.DCC_BUDDY_DISABLE?.trim();
+  if (/^(1|true|yes|on)$/i.test(disable ?? '') ||
       typeof writeLine !== 'function' || typeof session !== 'string' ||
       !/^[a-zA-Z0-9_-]{1,64}$/.test(session)) return async () => false;
 

@@ -8,7 +8,7 @@ import { tracked, verifyCopy } from './copy.mjs';
 const serverBin = join(dirname(fileURLToPath(import.meta.resolve('@modelcontextprotocol/server-filesystem/package.json'))), 'dist', 'index.js');
 const tools = ['read_text_file', 'write_file', 'get_file_info'];
 
-// The stock server knows nothing about Agent Body. Instrument the *caller's* existing
+// The stock server knows nothing about Agent Buddy. Instrument the *caller's* existing
 // tool loop. Compare only bounded counts and approved tool names, not arguments.
 export async function mcpCopy(emit, root) {
   const source = join(root, 'source.txt');

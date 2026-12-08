@@ -1,4 +1,4 @@
-"""Archived v1 Qt overlay experiment, not a viewer for the current Agent Body daemon."""
+"""Archived v1 Qt overlay experiment, not a viewer for the current Agent Buddy daemon."""
 from __future__ import annotations
 
 import argparse

@@ -44,15 +44,16 @@ jobs:
         run: |
           python scripts/check_release.py --tag "$TAG"
           mkdir -p dist
-          python -m pip wheel --no-deps --wheel-dir dist ./python
+          python -m pip install build
+          python -m build --outdir "$PWD/dist" ./python
           (cd js && npm pack --pack-destination ../dist)
           python -m venv "$RUNNER_TEMP/consumer"
           "$RUNNER_TEMP/consumer/bin/pip" install --no-deps dist/*.whl
           mkdir -p "$RUNNER_TEMP/node-consumer"
           npm install --prefix "$RUNNER_TEMP/node-consumer" --ignore-scripts "$PWD"/dist/*.tgz
           cd "$RUNNER_TEMP/node-consumer"
-          "$RUNNER_TEMP/consumer/bin/python" -I -c 'from agent_body import BodyClient, BodyStatus'
-          node --input-type=module -e "import {BodyClient} from 'agent-body'; import 'agent-body/web'; if (!BodyClient.tryConnect) process.exit(1)"
+          "$RUNNER_TEMP/consumer/bin/python" -I -c 'from agent_buddy import BuddyClient, BuddyStatus'
+          node --input-type=module -e "import {BuddyClient} from 'agent-buddy'; import 'agent-buddy/web'; if (!BuddyClient.tryConnect) process.exit(1)"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-portable-sdks
@@ -68,26 +69,26 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            daemon_asset: agent-body-daemon-windows-x86_64.exe
-            cli_asset: agent-body-windows-x86_64.exe
+            daemon_asset: agent-buddy-daemon-windows-x86_64.exe
+            cli_asset: agent-buddy-windows-x86_64.exe
             ext: .exe
             archive_ext: zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            daemon_asset: agent-body-daemon-linux-x86_64
-            cli_asset: agent-body-linux-x86_64
+            daemon_asset: agent-buddy-daemon-linux-x86_64
+            cli_asset: agent-buddy-linux-x86_64
             ext: ""
             archive_ext: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            daemon_asset: agent-body-daemon-darwin-aarch64
-            cli_asset: agent-body-darwin-aarch64
+            daemon_asset: agent-buddy-daemon-darwin-aarch64
+            cli_asset: agent-buddy-darwin-aarch64
             ext: ""
             archive_ext: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
-            daemon_asset: agent-body-daemon-darwin-x86_64
-            cli_asset: agent-body-darwin-x86_64
+            daemon_asset: agent-buddy-daemon-darwin-x86_64
+            cli_asset: agent-buddy-darwin-x86_64
             ext: ""
             archive_ext: tar.gz
 
@@ -136,14 +137,14 @@ jobs:
       - name: Create universal2 binaries via lipo
         run: |
           mkdir -p dist-universal2
-          chmod +x raw-darwin/agent-body-daemon-darwin-aarch64 raw-darwin/agent-body-daemon-darwin-x86_64
-          chmod +x raw-darwin/agent-body-darwin-aarch64 raw-darwin/agent-body-darwin-x86_64
-          lipo -create -output dist-universal2/agent-body-daemon-macos-universal2 \
-            raw-darwin/agent-body-daemon-darwin-aarch64 \
-            raw-darwin/agent-body-daemon-darwin-x86_64
-          lipo -create -output dist-universal2/agent-body-macos-universal2 \
-            raw-darwin/agent-body-darwin-aarch64 \
-            raw-darwin/agent-body-darwin-x86_64
+          chmod +x raw-darwin/agent-buddy-daemon-darwin-aarch64 raw-darwin/agent-buddy-daemon-darwin-x86_64
+          chmod +x raw-darwin/agent-buddy-darwin-aarch64 raw-darwin/agent-buddy-darwin-x86_64
+          lipo -create -output dist-universal2/agent-buddy-daemon-macos-universal2 \
+            raw-darwin/agent-buddy-daemon-darwin-aarch64 \
+            raw-darwin/agent-buddy-daemon-darwin-x86_64
+          lipo -create -output dist-universal2/agent-buddy-macos-universal2 \
+            raw-darwin/agent-buddy-darwin-aarch64 \
+            raw-darwin/agent-buddy-darwin-x86_64
           chmod +x dist-universal2/*
       - uses: actions/upload-artifact@v4
         with:
@@ -200,9 +201,33 @@ jobs:
             echo "::error::Failed to publish ${pkg} after 6 attempts"
             return 1
           }
-          publish_crate agent-body-protocol
-          publish_crate agent-body-client
-          publish_crate agent-body-daemon
+          publish_crate agent-buddy-protocol
+          publish_crate agent-buddy-client
+          publish_crate agent-buddy-daemon
+
+  pypi:
+    name: Publish Python SDK via PyPI Trusted Publishing
+    # Enable ONLY after the owning organization verifies the package and registers this publisher.
+    if: github.repository == 'dcc-mcp/agent-buddy' && vars.PYPI_TRUSTED_PUBLISHING == 'true' && github.ref_type == 'tag' && (!inputs.tag || inputs.tag == github.ref_name)
+    needs: [portable-sdks, publish]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-portable-sdks
+          path: sdk-artifacts
+      - name: Select only the tested Python distributions for this tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir python-dist
+          cp "sdk-artifacts/agent_buddy-${TAG#v}-py3-none-any.whl" "sdk-artifacts/agent_buddy-${TAG#v}.tar.gz" python-dist/
+      - uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e # v1.13.0
+        with:
+          packages-dir: python-dist/
 
   publish:
     name: Checksums, Minisign & GitHub Release
@@ -239,7 +264,7 @@ jobs:
           if command -v minisign >/dev/null 2>&1; then
             printf '%s\n' "$MINISIGN_PRIVATE_KEY" > /tmp/minisign.key
             chmod 600 /tmp/minisign.key
-            for f in artifacts/SHA256SUMS.txt artifacts/*.zip artifacts/*.tar.gz artifacts/agent-body-daemon-*; do
+            for f in artifacts/SHA256SUMS.txt artifacts/*.zip artifacts/*.tar.gz artifacts/agent-buddy-daemon-*; do
               [ -f "$f" ] || continue
               case "$f" in
                 *.sha256|*.minisig) continue ;;
@@ -253,14 +278,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          name: Agent Body ${{ inputs.tag || github.ref_name }}
+          name: Agent Buddy ${{ inputs.tag || github.ref_name }}
           files: artifacts/*
           fail_on_unmatched_files: true
           draft: false
           body: |
-            Agent Body speaks protocol v2. Download the archive for your OS, verify its SHA-256, then run `agent-body daemon --headless` and `agent-body status --json` from a second terminal.
+            Agent Buddy speaks protocol v2. Download the archive for your OS, verify its SHA-256, then run `agent-buddy daemon --headless` and `agent-buddy status --json` from a second terminal.
 
-            The Python wheel and npm tarball below install directly with `pip` and `npm`. Rust packages are `agent-body-client`, `agent-body-protocol`, and `agent-body-daemon`; C++ headers are in the source tag.
+            The Python wheel and npm tarball below install directly with `pip` and `npm`. Rust packages are `agent-buddy-client`, `agent-buddy-protocol`, and `agent-buddy-daemon`; C++ headers are in the source tag.
 
             See the [installation and migration guide](https://github.com/${{ github.repository }}/blob/${{ inputs.tag || github.ref_name }}/README.md) for old Windows pipe names and the distinction between native IPC writes and read-only HTTP.
           generate_release_notes: true

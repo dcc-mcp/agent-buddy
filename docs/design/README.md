@@ -8,10 +8,10 @@
 
 | 你要决定什么 | 应读取什么 | 不要怎么做 |
 | --- | --- | --- |
-| 谁是主控？八个工种的身份色、暗面色和默认半径是多少？ | [Rust 角色表](../../crates/agent-body-protocol/src/roster.rs) 是角色权威；[令牌表](voxy-family.v1.json) 的 `roles` 是经过测试的渲染用镜像。 | 不按宿主品牌选色；不把 `poly`、`rigi` 等画稿昵称当协议 ID。 |
+| 谁是主控？八个工种的身份色、暗面色和默认半径是多少？ | [Rust 角色表](../../crates/agent-buddy-protocol/src/roster.rs) 是角色权威；[令牌表](voxy-family.v1.json) 的 `roles` 是经过测试的渲染用镜像。 | 不按宿主品牌选色；不把 `poly`、`rigi` 等画稿昵称当协议 ID。 |
 | 一个角色具体怎么画？ | [机器令牌](voxy-family.v1.json) 的 `geometry`、`palette` 与 [两套造型标准板](voxy-family-plates.svg)。 | 不从 WebP 取色，不把整张设定稿裁成桌宠 sprite。 |
 | 同时在敲键、下雪、截图时画哪一个？ | [纯函数 `resolveVoxy`](resolve-voxy.cjs) 和 [跨语言验收向量](voxy-cases.v1.json)。 | 不让两套皮肤各自写一套业务状态机。 |
-| 动作要像什么？ | [经典角色表演](../agent-body-spec.html#motion)、[折角团六幅原画](../voxy-foldbook.html)。 | 图定表演、材质与气质，不覆盖数值和行为优先级。 |
+| 动作要像什么？ | [经典角色表演](../agent-buddy-spec.html#motion)、[折角团六幅原画](../voxy-foldbook.html)。 | 图定表演、材质与气质，不覆盖数值和行为优先级。 |
 
 **最短路径：**从仓库根目录运行 `node docs/design/resolve-voxy.cjs`，看一次输入如何变成一帧渲染指令。移植到其他语言，先跑通同一份 JSON 验收向量，再画角色。无需启动宿主、连网或安装 npm 包。
 
@@ -114,7 +114,7 @@ if (!ok.tick || hidden.draw || hidden.layers.length) throw Error('行为契约�
 
 ## 4 · 将宿主事件接到设计契约
 
-[真实线协议](../../crates/agent-body-protocol/src/lib.rs) 只有它声明的事件和命令。下面两行是**协议例子**，不是传给 `resolveVoxy` 的对象：
+[真实线协议](../../crates/agent-buddy-protocol/src/lib.rs) 只有它声明的事件和命令。下面两行是**协议例子**，不是传给 `resolveVoxy` 的对象：
 
 ```jsonl
 {"cmd":"emit","protocol_version":2,"event":{"type":"orav","session":"worker-1","phase":"observe"}}
@@ -124,7 +124,7 @@ if (!ok.tick || hidden.draw || hidden.layers.length) throw Error('行为契约�
 1. **适配。** `session` 区分执行者，`orav.phase` 描述 observe / reflect / act / verify 阶段。阶段本身不是操作通过回读的证据；没有可靠目标坐标时不要画点击点，也不要推测它在修改网格。
 2. **补上下文。** 路由、工种、外观、关联操作 ID、时间戳、对象/帧的预期结果由已知适配器上下文提供。只有当前实例、同一操作及目标已核验时才传成功回读。没有目标时给中性待机/咨询，不凭空画点击；缺照片、形态不支持时退回同角色经典画法，不把未知角色升为主控。
 3. **渲染。** 调用纯函数，先处理清空与让位，再画外观和允许的语义层。前一帧可见、本帧不可见时要清场；只做 `return` 而不清除旧帧，不符合 P0。参考函数不调用鼠标、DCC、IPC 或操作系统。
-4. **采集。** P0 的视觉目标是 `≤16 ms`、0 个叠层像素；线协议默认等待预算是 `15 ms`，两者不是同一个常量。真实实现还须收到同一 `token` 的有效 ACK，确认合成器已隐藏，再允许纯净截图；超时不能把图当作已验证证据。`restore_overlay` 必须匹配令牌。[daemon](../../crates/agent-body-daemon/src/main.rs) 支持独立无界面模式；ACK 不证明其他展示器已隐藏，也不能代替宿主回读。
+4. **采集。** P0 的视觉目标是 `≤16 ms`、0 个叠层像素；线协议默认等待预算是 `15 ms`，两者不是同一个常量。真实实现还须收到同一 `token` 的有效 ACK，确认合成器已隐藏，再允许纯净截图；超时不能把图当作已验证证据。`restore_overlay` 必须匹配令牌。[daemon](../../crates/agent-buddy-daemon/src/main.rs) 支持独立无界面模式；ACK 不证明其他展示器已隐藏，也不能代替宿主回读。
 
 ## 5 · 移植、扩展与验收
 

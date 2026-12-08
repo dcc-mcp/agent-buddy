@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Quota-safe Renovate configuration for agent-body",
+  "description": "Quota-safe Renovate configuration for agent-buddy",
   "extends": [
     "github>dcc-mcp/.github"
   ],

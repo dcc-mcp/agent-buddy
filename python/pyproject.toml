@@ -3,9 +3,9 @@ requires = ["setuptools>=61; python_version < '3.8'", "setuptools>=68; python_ve
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-body"
+name = "agent-buddy"
 version = "0.3.0"
-description = "Dependency-free local IPC client for Agent Body"
+description = "Dependency-free local IPC client for Agent Buddy"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.7"
@@ -16,8 +16,7 @@ Repository = "https://github.com/dcc-mcp/agent-buddy"
 Issues = "https://github.com/dcc-mcp/agent-buddy/issues"
 
 [tool.setuptools]
-packages = ["agent_body", "agent_buddy"]
+packages = ["agent_buddy"]
 
 [tool.setuptools.package-data]
-agent_body = ["py.typed"]
 agent_buddy = ["py.typed"]

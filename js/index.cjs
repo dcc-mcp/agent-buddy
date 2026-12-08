@@ -8,22 +8,22 @@ const MAX_FRAME_BYTES = 262144;
 const DEFAULT_QUERY_TIMEOUT_MS = 200;
 const DEFAULT_YIELD_TIMEOUT_MS = 15;
 const DEFAULT_YIELD_TTL_MS = 500;
-const ENV_ENDPOINT = "AGENT_BODY_ENDPOINT";
-const ENV_DISABLE = "AGENT_BODY_DISABLE";
+const ENV_ENDPOINT = "AGENT_BUDDY_ENDPOINT";
+const ENV_DISABLE = "AGENT_BUDDY_DISABLE";
 const DEFAULT_ENDPOINT = process.platform === "win32"
   ? "\\\\.\\pipe\\agent-buddy-v1" : "~/.dcc-mcp/buddy.sock";
 
 function tags(...values) {
   return Object.freeze(Object.fromEntries(values.map(v => [v.toUpperCase(), v])));
 }
-const BodyRole = tags("lead", "model", "rig", "skin", "anim", "param", "lookdev", "code");
-const BodyStatus = tags("idle", "capture", "search", "busy", "connecting", "done", "failed");
+const BuddyRole = tags("lead", "model", "rig", "skin", "anim", "param", "lookdev", "code");
+const BuddyStatus = tags("idle", "capture", "search", "busy", "connecting", "done", "failed");
 const OravPhase = tags("observe", "reflect", "act", "verify");
 const eventTypes = new Set(["session_start", "session_end", "status", "interaction", "orav", "focus", "spotlight"]);
 
 function setting(name) {
-  const suffix = name.slice("AGENT_BODY_".length);
-  return process.env[name]?.trim() || process.env[`AGENT_BUDDY_${suffix}`]?.trim() || process.env[`DCC_BUDDY_${suffix}`]?.trim();
+  const suffix = name.slice("AGENT_BUDDY_".length);
+  return process.env[name]?.trim() || process.env[`DCC_BUDDY_${suffix}`]?.trim();
 }
 
 // Keep the *bytes* identical to Rust expand_tilde(); path.normalize()/join()
@@ -55,7 +55,7 @@ function connect(endpoint) {
     socket.once("close", () => clearTimeout(timer));
     socket.once("connect", () => {
       clearTimeout(timer);
-      const client = new BodyClient(endpoint, socket);
+      const client = new BuddyClient(endpoint, socket);
       socket.removeListener("error", reject);
       socket.unref(); // Optional telemetry must not keep a CLI process alive.
       resolve(client);
@@ -66,7 +66,7 @@ function connect(endpoint) {
 const isTag = (table, value) => typeof value === "string" && table[value.toUpperCase()] === value;
 const uint = value => Number.isSafeInteger(value) && value >= 0;
 
-class BodyClient {
+class BuddyClient {
   constructor(endpoint = null, socket = null) {
     this._endpoint = endpoint;
     this._socket = socket;
@@ -81,15 +81,15 @@ class BodyClient {
     }
   }
 
-  static noop() { return new BodyClient(); }
+  static noop() { return new BuddyClient(); }
 
   static async tryConnect(endpoint) {
-    if (/^(1|true|yes|on)$/i.test(setting(ENV_DISABLE) || "")) return BodyClient.noop();
+    if (/^(1|true|yes|on)$/i.test(setting(ENV_DISABLE) || "")) return BuddyClient.noop();
     const raw = endpoint?.trim() || setting(ENV_ENDPOINT) || DEFAULT_ENDPOINT;
-    if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return BodyClient.noop();
+    if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw)) return BuddyClient.noop();
     const target = resolveEndpoint(raw);
-    if (process.platform === "win32" && !/^\\\\\.\\pipe\\.+/i.test(target)) return BodyClient.noop();
-    try { return await connect(target); } catch { return BodyClient.noop(); }
+    if (process.platform === "win32" && !/^\\\\\.\\pipe\\.+/i.test(target)) return BuddyClient.noop();
+    try { return await connect(target); } catch { return BuddyClient.noop(); }
   }
 
   get endpoint() { return this._endpoint; }
@@ -153,15 +153,15 @@ class BodyClient {
     return this._write({ cmd: "emit", protocol_version: PROTOCOL_VERSION, event });
   }
 
-  sessionStart(session, role = BodyRole.LEAD, label = session, { parent, dccType, target } = {}) {
-    if (typeof session !== "string" || !isTag(BodyRole, role) || typeof label !== "string") return false;
+  sessionStart(session, role = BuddyRole.LEAD, label = session, { parent, dccType, target } = {}) {
+    if (typeof session !== "string" || !isTag(BuddyRole, role) || typeof label !== "string") return false;
     return this.emit({ type: "session_start", session, role, label, parent, dcc_type: dccType, target });
   }
 
   sessionEnd(session) { return typeof session === "string" && this.emit({ type: "session_end", session }); }
 
   emitStatus(session, status, { detail, progress, target } = {}) {
-    if (typeof session !== "string" || !isTag(BodyStatus, status) || (progress !== undefined && !Number.isFinite(progress))) return false;
+    if (typeof session !== "string" || !isTag(BuddyStatus, status) || (progress !== undefined && !Number.isFinite(progress))) return false;
     return this.emit({ type: "status", session, status, detail, progress, target });
   }
 
@@ -196,7 +196,7 @@ class BodyClient {
 }
 
 module.exports = {
-  BodyClient, BuddyClient: BodyClient, BodyRole, BodyStatus, OravPhase, DEFAULT_ENDPOINT,
+  BuddyClient, BuddyRole, BuddyStatus, OravPhase, DEFAULT_ENDPOINT,
   DEFAULT_QUERY_TIMEOUT_MS, DEFAULT_YIELD_TIMEOUT_MS, DEFAULT_YIELD_TTL_MS, ENV_DISABLE,
   ENV_ENDPOINT, PROTOCOL_VERSION, resolveEndpoint,
 };

@@ -1,11 +1,11 @@
 ---
 name: voxy-asset-kit
-description: Discover, filter, emit, and extend Voxy transparent sprite and FX assets or export dcc-cua.skin.v1 PNG and 4x5 atlas packs from an Agent Body checkout or extracted kit. Use when an agent needs Voxy sprites, overlay FX, skin JSONs, or new declarative FX recipes without scraping HTML.
+description: Discover, filter, emit, and extend Voxy transparent sprite and FX assets or export dcc-cua.skin.v1 PNG and 4x5 atlas packs from an Agent Buddy checkout or extracted kit. Use when an agent needs Voxy sprites, overlay FX, skin JSONs, or new declarative FX recipes without scraping HTML.
 ---
 
 # Voxy Asset Kit
 
-Use the machine-readable asset catalog in a **agent-body** checkout or extracted portable kit (`KIT_ROOT`). Never resolve assets relative to where this skill was copied; always confirm `KIT_ROOT` contains `docs/design/sprites/index.v1.json` first.
+Use the machine-readable asset catalog in a **agent-buddy** checkout or extracted portable kit (`KIT_ROOT`). Never resolve assets relative to where this skill was copied; always confirm `KIT_ROOT` contains `docs/design/sprites/index.v1.json` first.
 
 ## Quick Start (Run From `KIT_ROOT`)
 

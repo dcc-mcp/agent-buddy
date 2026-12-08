@@ -3,7 +3,12 @@
 set -eu
 report=0
 if [ "${1:-}" = --report-fd3 ]; then report=1; shift; fi
-case ${AGENT_BODY_DISABLE:-} in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) report=0;; esac
+trim() {
+    value=${1#"${1%%[![:space:]]*}"}; printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+disable=$(trim "${AGENT_BUDDY_DISABLE:-}")
+[ -n "$disable" ] || disable=$(trim "${DCC_BUDDY_DISABLE:-}")
+case $disable in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) report=0;; esac
 input=${1:-"$(dirname "$0")/sample.ean13"}
 
 send_status() {

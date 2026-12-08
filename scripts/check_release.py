@@ -24,17 +24,17 @@ def check(tag=None):
     if tag is not None and tag != f'v{version}':
         errors.append(f'tag {tag!r} does not match v{version}')
     for directory, package in [('python', py), ('js', js)]:
-        if (package['name'], package['version']) != ('agent-body', version):
-            errors.append(f'{directory}: expected agent-body {version}')
-    if not re.search(r'project\(agent_body\s+VERSION\s+' + re.escape(version) + r'\s', cpp):
-        errors.append(f'cpp: expected agent_body {version}')
-    for name in ['agent-body-protocol', 'agent-body-client', 'agent-body-daemon']:
+        if (package['name'], package['version']) != ('agent-buddy', version):
+            errors.append(f'{directory}: expected agent-buddy {version}')
+    if not re.search(r'project\(agent_buddy\s+VERSION\s+' + re.escape(version) + r'\s', cpp):
+        errors.append(f'cpp: expected agent_buddy {version}')
+    for name in ['agent-buddy-protocol', 'agent-buddy-client', 'agent-buddy-daemon']:
         member = f'crates/{name}'
         crate = toml(f'{member}/Cargo.toml')
         if (member not in workspace['members'] or crate['package']['name'] != name
                 or crate['package']['version'] != {'workspace': True}):
             errors.append(f'{name}: does not use workspace name/version')
-        if name != 'agent-body-daemon' and workspace['dependencies'][name]['version'] != version:
+        if name != 'agent-buddy-daemon' and workspace['dependencies'][name]['version'] != version:
             errors.append(f'{name}: workspace dependency version is stale')
     if errors:
         raise ValueError('; '.join(errors))
@@ -45,6 +45,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag', help='expected Git tag, e.g. v0.3.0')
     try:
-        print(f'Agent Body {check(parser.parse_args().tag)}: release identities agree')
+        print(f'Agent Buddy {check(parser.parse_args().tag)}: release identities agree')
     except ValueError as error:
         parser.exit(1, f'{error}\n')

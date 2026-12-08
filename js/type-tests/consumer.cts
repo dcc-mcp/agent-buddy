@@ -1,7 +1,7 @@
-import body = require('agent-body');
-const c: body.BuddyClient = body.BodyClient.noop();
-const status: body.BodyStatus = body.BodyStatus.BUSY;
+import buddy = require('agent-buddy');
+const c: buddy.BuddyClient = buddy.BuddyClient.noop();
+const status: buddy.BuddyStatus = buddy.BuddyStatus.BUSY;
 c.emitStatus('s', status);
-const result: Promise<body.DaemonSnapshot | null> = c.query();
+const result: Promise<buddy.DaemonSnapshot | null> = c.query();
 // @ts-expect-error: v1 helper removed.
 c.emitPhase('act');

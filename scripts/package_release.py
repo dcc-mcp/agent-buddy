@@ -1,4 +1,4 @@
-"""Package release archive and verified install manifest for agent-body."""
+"""Package release archive and verified install manifest for agent-buddy."""
 
 from __future__ import annotations
 
@@ -34,8 +34,8 @@ def main() -> None:
         shutil.rmtree(stage)
     stage.mkdir(parents=True, exist_ok=True)
 
-    daemon_bin = f"agent-body-daemon{ext}"
-    cli_bin = f"agent-body{ext}"
+    daemon_bin = f"agent-buddy-daemon{ext}"
+    cli_bin = f"agent-buddy{ext}"
     shutil.copy2(bin_dir / daemon_bin, stage / daemon_bin)
     shutil.copy2(bin_dir / cli_bin, stage / cli_bin)
     shutil.copy2(bin_dir / daemon_bin, dist / os.environ["DAEMON_ASSET"])
@@ -44,7 +44,7 @@ def main() -> None:
         shutil.copy2(doc, stage / doc)
     shutil.copytree("assets", stage / "assets", dirs_exist_ok=True)
 
-    archive_name = f"agent-body-{version}-{target}.{archive_ext}"
+    archive_name = f"agent-buddy-{version}-{target}.{archive_ext}"
     archive_path = dist / archive_name
     if archive_ext == "zip":
         with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -68,7 +68,7 @@ def main() -> None:
     url = f"https://github.com/{repo}/releases/download/{tag}/{archive_name}"
     manifest = {
         "schema_version": 1,
-        "name": "agent-body",
+        "name": "agent-buddy",
         "version": version,
         "target": target,
         "asset": {
@@ -81,7 +81,7 @@ def main() -> None:
             "files": install_files,
         },
     }
-    manifest_path = dist / f"agent-body-install-manifest-{target}.json"
+    manifest_path = dist / f"agent-buddy-install-manifest-{target}.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.rmtree(stage)
 

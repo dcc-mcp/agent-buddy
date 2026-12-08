@@ -31,7 +31,7 @@ class ReleaseContract(unittest.TestCase):
                 root = Path(tmp)
                 binaries = root / 'build-output' / target / 'release'
                 binaries.mkdir(parents=True)
-                for name in ('agent-body', 'agent-body-daemon'):
+                for name in ('agent-buddy', 'agent-buddy-daemon'):
                     (binaries / (name + ext)).write_bytes(name.encode())
                 (root / 'assets/skins').mkdir(parents=True)
                 (root / 'assets/skins/example.json').write_text('{}')
@@ -39,13 +39,13 @@ class ReleaseContract(unittest.TestCase):
                     (root / name).write_text(name)
                 env = dict(os.environ, INPUT_TAG=tag, CARGO_TARGET_DIR=str(root / 'build-output'),
                            TARGET=target, BIN_EXT=ext, ARCHIVE_EXT=archive, REPO='dcc-mcp/agent-buddy',
-                           CLI_ASSET='agent-body-test' + ext, DAEMON_ASSET='agent-body-daemon-test' + ext)
+                           CLI_ASSET='agent-buddy-test' + ext, DAEMON_ASSET='agent-buddy-daemon-test' + ext)
                 subprocess.run([sys.executable, str(PACKAGER)], cwd=root, env=env, check=True)
                 dist = root / 'dist'
-                manifest = json.loads((dist / f'agent-body-install-manifest-{target}.json').read_bytes())
+                manifest = json.loads((dist / f'agent-buddy-install-manifest-{target}.json').read_bytes())
                 self.assertEqual((manifest['name'], manifest['version'], manifest['target']),
-                                 ('agent-body', version, target))
-                filename = f'agent-body-{version}-{target}.{archive}'
+                                 ('agent-buddy', version, target))
+                filename = f'agent-buddy-{version}-{target}.{archive}'
                 asset = manifest['asset']
                 self.assertEqual(asset['name'], filename)
                 self.assertEqual(asset['url'], f'https://github.com/dcc-mcp/agent-buddy/releases/download/{tag}/{filename}')
@@ -58,7 +58,7 @@ class ReleaseContract(unittest.TestCase):
                     with tarfile.open(dist / filename) as packed:
                         names = [m.name for m in packed if m.isfile()]
                         hashes = {n: hashlib.sha256(packed.extractfile(n).read()).hexdigest() for n in names}
-                self.assertCountEqual(names, ['agent-body' + ext, 'agent-body-daemon' + ext,
+                self.assertCountEqual(names, ['agent-buddy' + ext, 'agent-buddy-daemon' + ext,
                                               'README.md', 'LICENSE', 'assets/skins/example.json'])
                 self.assertEqual(hashes, {f['path']: f['sha256'] for f in manifest['install']['files']})
 

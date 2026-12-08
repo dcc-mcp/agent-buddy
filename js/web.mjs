@@ -1,5 +1,5 @@
 /** Read-only HTTP/SSE observer. No Node imports; usable directly as browser ESM. */
-export class WebBodyClient {
+export class WebBuddyClient {
   constructor(baseUrl = "http://127.0.0.1:9770") {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
@@ -30,4 +30,4 @@ export class WebBodyClient {
   subscribeSnapshots(onSnapshot, onError) { return this._listen("snapshot", onSnapshot, onError); }
 }
 
-export { WebBodyClient as WebBuddyClient, WebBodyClient as default };
+export default WebBuddyClient;

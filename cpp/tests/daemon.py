@@ -49,7 +49,7 @@ def run(daemon, exe):
     with TemporaryDirectory() as folder:
         endpoint = endpoint_for(folder)
         env = {**os.environ, 'HOME': folder, 'USERPROFILE': folder,
-               'AGENT_BODY_ENDPOINT': endpoint, 'AGENT_BODY_DISABLE': '0'}
+               'AGENT_BUDDY_ENDPOINT': endpoint, 'AGENT_BUDDY_DISABLE': '0'}
         p = subprocess.Popen([daemon, 'daemon', '--headless', '--no-guardian', '--http-addr', '127.0.0.1:0'], env=env)
         try:
             assert query(endpoint, p, 0) == []
@@ -61,7 +61,7 @@ def run(daemon, exe):
                 ([good, Path(folder, 'missing')], (1, '', 'Could not read input 2\n'), 'failed', 0.5),
             ]:
                 for mode in ('0', '1'):
-                    cli = subprocess.run([exe, *args], env={**env, 'AGENT_BODY_DISABLE': mode},
+                    cli = subprocess.run([exe, *args], env={**env, 'AGENT_BUDDY_DISABLE': mode},
                                          capture_output=True, text=True, timeout=5)
                     assert (cli.returncode, cli.stdout, cli.stderr) == expected, cli
                 events = query(endpoint, p, total_events + 6)[total_events:]

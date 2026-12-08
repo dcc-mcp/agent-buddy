@@ -1,0 +1,22 @@
+[package]
+name = "agent-buddy-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+description = "Non-blocking Agent Buddy client for reporting agent activity over native local IPC"
+
+[dependencies]
+agent-buddy-protocol = { workspace = true }
+ipckit = { workspace = true }
+serde_json = { workspace = true }
+
+[[bench]]
+name = "noop_emit"
+harness = false

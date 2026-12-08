@@ -9,7 +9,7 @@ import { runDemo } from './demo.mjs';
 const digest = 'd04b6a6dbc9aa3feac5833f0cbabc5102bee61c1908e13a505ff0a60130f843a';
 const names = ['read_text_file', 'write_file', 'get_file_info'];
 const scratch = process.env.PORTABLE_PROGRESS_SCRATCH || tmpdir();
-const exe = process.env.AGENT_BODY_TEST_DAEMON;
+const exe = process.env.AGENT_BUDDY_TEST_DAEMON;
 
 function checkResults({ plain, mcp }) {
   assert.deepEqual(plain, { bytes: 200_000, sha256: digest });
@@ -28,11 +28,11 @@ test('standalone copy and stock MCP server return identical verified files witho
 });
 
 test('real v2 stdio query returns byte ticks, tool names and terminal results', {
-  skip: !exe && 'set AGENT_BODY_TEST_DAEMON to the built executable',
+  skip: !exe && 'set AGENT_BUDDY_TEST_DAEMON to the built executable',
 }, async () => {
   const result = await runDemo({ daemon: resolve(exe), scratch });
   checkResults(result);
-  assert.equal(result.mode, 'live', 'check the executable and AGENT_BODY_DISABLE');
+  assert.equal(result.mode, 'live', 'check the executable and AGENT_BUDDY_DISABLE');
   assert.equal(result.protocol_version, 2);
   const expected = [];
   const start = session => expected.push({ type: 'session_start', session, label: session, role: 'code' });

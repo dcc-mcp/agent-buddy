@@ -1,6 +1,6 @@
 export const PROTOCOL_VERSION: 2;
-export const ENV_ENDPOINT: "AGENT_BODY_ENDPOINT";
-export const ENV_DISABLE: "AGENT_BODY_DISABLE";
+export const ENV_ENDPOINT: "AGENT_BUDDY_ENDPOINT";
+export const ENV_DISABLE: "AGENT_BUDDY_DISABLE";
 export const DEFAULT_QUERY_TIMEOUT_MS: 200;
 export const DEFAULT_YIELD_TIMEOUT_MS: 15;
 export const DEFAULT_YIELD_TTL_MS: 500;
@@ -8,11 +8,11 @@ export const DEFAULT_ENDPOINT: string;
 export function resolveEndpoint(endpoint?: string): string;
 
 type Tags<T extends string> = { readonly [V in T as Uppercase<V>]: V };
-export type BodyRole = "lead" | "model" | "rig" | "skin" | "anim" | "param" | "lookdev" | "code";
-export type BodyStatus = "idle" | "capture" | "search" | "busy" | "connecting" | "done" | "failed";
+export type BuddyRole = "lead" | "model" | "rig" | "skin" | "anim" | "param" | "lookdev" | "code";
+export type BuddyStatus = "idle" | "capture" | "search" | "busy" | "connecting" | "done" | "failed";
 export type OravPhase = "observe" | "reflect" | "act" | "verify";
-export const BodyRole: Tags<BodyRole>;
-export const BodyStatus: Tags<BodyStatus>;
+export const BuddyRole: Tags<BuddyRole>;
+export const BuddyStatus: Tags<BuddyStatus>;
 export const OravPhase: Tags<OravPhase>;
 
 export interface ScreenPoint { x: number; y: number; }
@@ -35,46 +35,45 @@ export type InteractionKind =
 export interface SessionOptions { parent?: string; dccType?: string; target?: TargetRef; }
 export interface StatusOptions { detail?: string; progress?: number; target?: TargetRef; }
 export interface OravOptions { ok?: boolean; detail?: string; target?: TargetRef; }
-export type BodyEvent =
-  | { type: "session_start"; session: string; role?: BodyRole; label: string; parent?: string; dcc_type?: string; target?: TargetRef }
+export type BuddyEvent =
+  | { type: "session_start"; session: string; role?: BuddyRole; label: string; parent?: string; dcc_type?: string; target?: TargetRef }
   | { type: "session_end"; session: string }
-  | ({ type: "status"; session: string; status: BodyStatus } & StatusOptions)
+  | ({ type: "status"; session: string; status: BuddyStatus } & StatusOptions)
   | ({ type: "orav"; session: string; phase: OravPhase } & OravOptions)
   | { type: "interaction"; session: string; kind: InteractionKind; phase: InteractionPhase; target: TargetRef }
   | { type: "focus"; session: string; target: TargetRef }
   | { type: "spotlight"; active: boolean; focus_hwnd?: number; blur_hwnds?: number[] };
 
-export interface TimestampedBodyEvent { seq: number; timestamp_ms: number; event: BodyEvent; }
+export interface TimestampedBuddyEvent { seq: number; timestamp_ms: number; event: BuddyEvent; }
 export interface InteractionState {
   kind: InteractionKind; target: TargetRef; phase: InteractionPhase; started_at_ms: number; updated_at_ms: number;
 }
 export interface SessionSnapshot {
-  session: string; role: BodyRole; parent?: string; label: string; dcc_type?: string;
-  status: BodyStatus; detail?: string; progress?: number; orav_phase?: OravPhase; orav_ok?: boolean;
+  session: string; role: BuddyRole; parent?: string; label: string; dcc_type?: string;
+  status: BuddyStatus; detail?: string; progress?: number; orav_phase?: OravPhase; orav_ok?: boolean;
   active_interaction?: InteractionState; target?: TargetRef; spawned_at_ms: number; updated_at_ms: number;
 }
 export interface DaemonSnapshot {
   protocol_version: number; seq: number; timestamp_ms: number; yielded: boolean;
-  aggregate_status: BodyStatus; active_focus?: TargetRef; sessions: SessionSnapshot[]; recent_events: TimestampedBodyEvent[];
+  aggregate_status: BuddyStatus; active_focus?: TargetRef; sessions: SessionSnapshot[]; recent_events: TimestampedBuddyEvent[];
 }
 export interface YieldOverlayOptions { hwnd?: number; timeoutMs?: number; ttlMs?: number; }
 export interface YieldOverlayAck { token: number; yielded: boolean; elapsedMs: number; }
 
-export class BodyClient {
+export class BuddyClient {
   constructor();
-  static noop(): BodyClient;
-  static tryConnect(endpoint?: string): Promise<BodyClient>;
+  static noop(): BuddyClient;
+  static tryConnect(endpoint?: string): Promise<BuddyClient>;
   readonly endpoint: string | null;
   readonly isConnected: boolean;
   close(): void;
-  emit(event: BodyEvent): boolean;
-  sessionStart(session: string, role?: BodyRole, label?: string, options?: SessionOptions): boolean;
+  emit(event: BuddyEvent): boolean;
+  sessionStart(session: string, role?: BuddyRole, label?: string, options?: SessionOptions): boolean;
   sessionEnd(session: string): boolean;
-  emitStatus(session: string, status: BodyStatus, options?: StatusOptions): boolean;
+  emitStatus(session: string, status: BuddyStatus, options?: StatusOptions): boolean;
   emitOrav(session: string, phase: OravPhase, options?: OravOptions): boolean;
   ping(timeoutMs?: number): Promise<boolean>;
   query(session?: string, timeoutMs?: number): Promise<DaemonSnapshot | null>;
   yieldOverlay(options?: YieldOverlayOptions): Promise<YieldOverlayAck>;
   restoreOverlay(token: number): boolean;
 }
-export { BodyClient as BuddyClient };

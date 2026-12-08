@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { BodyClient, BuddyClient, BodyRole, BodyStatus, OravPhase, DEFAULT_ENDPOINT, resolveEndpoint } from 'agent-body';
+import { BuddyClient, BuddyRole, BuddyStatus, OravPhase, DEFAULT_ENDPOINT, resolveEndpoint } from 'agent-buddy';
 
 function env(t, values) {
   for (const [key, value] of Object.entries(values)) {
@@ -14,7 +14,7 @@ function env(t, values) {
     t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
   }
 }
-const endpoint = () => process.platform === 'win32' ? `\\\\.\\pipe\\agent-body-${randomUUID()}` : path.join(os.tmpdir(), `ab-${randomUUID()}.sock`);
+const endpoint = () => process.platform === 'win32' ? `\\\\.\\pipe\\agent-buddy-${randomUUID()}` : path.join(os.tmpdir(), `ab-${randomUUID()}.sock`);
 async function serve(t, onFrame) {
   const address = endpoint();
   const sockets = new Set();
@@ -43,13 +43,11 @@ async function serve(t, onFrame) {
 
 test('wire endpoint, explicit overrides and rootless tilde expansion', t => {
   assert.equal(DEFAULT_ENDPOINT, process.platform === 'win32' ? '\\\\.\\pipe\\agent-buddy-v1' : '~/.dcc-mcp/buddy.sock');
-  env(t, { AGENT_BODY_ENDPOINT: ' canonical ', AGENT_BUDDY_ENDPOINT: 'legacy', DCC_BUDDY_ENDPOINT: 'dcc', HOME: ' /home/one// ', USERPROFILE: '/users/two', XDG_RUNTIME_DIR: '/run/user/123' });
+  env(t, { AGENT_BUDDY_ENDPOINT: ' canonical ', DCC_BUDDY_ENDPOINT: 'legacy', HOME: ' /home/one// ', USERPROFILE: '/users/two', XDG_RUNTIME_DIR: '/run/user/123' });
   assert.equal(resolveEndpoint('explicit'), 'explicit');
   assert.equal(resolveEndpoint(), 'canonical');
-  process.env.AGENT_BODY_ENDPOINT = '   ';
+  process.env.AGENT_BUDDY_ENDPOINT = '   ';
   assert.equal(resolveEndpoint(), 'legacy');
-  process.env.AGENT_BUDDY_ENDPOINT = ' ';
-  assert.equal(resolveEndpoint(), 'dcc');
   const sock = '~/.dcc-mcp/buddy.sock';
   assert.equal(resolveEndpoint(sock), '/home/one/.dcc-mcp/buddy.sock');
   delete process.env.HOME;
@@ -71,33 +69,26 @@ test('long Unix socket hashes exact UTF-8 paths, without normalization', { skip:
 });
 
 test('missing, disabled and nonnative endpoints remain headless-safe', async t => {
-  env(t, { AGENT_BODY_DISABLE: '0', AGENT_BUDDY_DISABLE: '1', DCC_BUDDY_DISABLE: 'yes' });
-  assert.equal(BuddyClient, BodyClient);
-  const client = await BodyClient.tryConnect(endpoint());
+  env(t, { AGENT_BUDDY_DISABLE: '0', DCC_BUDDY_DISABLE: 'yes' });
+  const client = await BuddyClient.tryConnect(endpoint());
   assert.equal(client.isConnected, false);
-  assert.equal(client.sessionStart('test', BodyRole.LEAD, 'Lead'), false);
-  assert.equal(client.emitStatus('test', BodyStatus.IDLE), false);
+  assert.equal(client.sessionStart('test', BuddyRole.LEAD, 'Lead'), false);
+  assert.equal(client.emitStatus('test', BuddyStatus.IDLE), false);
   assert.equal(client.emitOrav('test', OravPhase.OBSERVE), false);
   assert.equal(client.sessionEnd('test'), false);
   assert.equal(await client.ping(), false);
   assert.equal(await client.query(), null);
   assert.equal((await client.yieldOverlay()).yielded, true);
   assert.equal(client.restoreOverlay(1), false);
-  assert.equal((await BodyClient.tryConnect('tcp://127.0.0.1:9')).isConnected, false);
+  assert.equal((await BuddyClient.tryConnect('tcp://127.0.0.1:9')).isConnected, false);
   client.close();
   const live = await serve(t, () => {});
-  process.env.AGENT_BODY_DISABLE = ' ';
-  assert.equal((await BodyClient.tryConnect(live)).isConnected, false);
-  delete process.env.AGENT_BUDDY_DISABLE;
-  assert.equal((await BodyClient.tryConnect(live)).isConnected, false);
+  process.env.AGENT_BUDDY_DISABLE = ' ';
+  assert.equal((await BuddyClient.tryConnect(live)).isConnected, false);
+  process.env.AGENT_BUDDY_DISABLE = 'On';
+  assert.equal((await BuddyClient.tryConnect(live)).isConnected, false);
   process.env.AGENT_BUDDY_DISABLE = '0';
-  const fromAgentBuddy = await BodyClient.tryConnect(live);
-  assert.ok(fromAgentBuddy.isConnected);
-  fromAgentBuddy.close();
-  process.env.AGENT_BODY_DISABLE = 'On';
-  assert.equal((await BodyClient.tryConnect(live)).isConnected, false);
-  process.env.AGENT_BODY_DISABLE = '0';
-  const enabled = await BodyClient.tryConnect(live);
+  const enabled = await BuddyClient.tryConnect(live);
   assert.equal(enabled.isConnected, true);
   enabled.close();
 });
@@ -111,20 +102,20 @@ test('v2 lifecycle, raw event, query and capture handoff over native IPC', async
     if (f.cmd === 'query') socket.write(JSON.stringify({ token: f.token, snapshot }) + '\n');
     if (f.cmd === 'yield_overlay') socket.write(JSON.stringify({ token: f.token, yielded: true, elapsed_ms: 3 }) + '\n');
   });
-  env(t, { AGENT_BODY_DISABLE: '0', AGENT_BODY_ENDPOINT: '', AGENT_BUDDY_ENDPOINT: address });
-  const client = await BodyClient.tryConnect();
+  env(t, { AGENT_BUDDY_DISABLE: '0', AGENT_BUDDY_ENDPOINT: '', DCC_BUDDY_ENDPOINT: address });
+  const client = await BuddyClient.tryConnect();
   t.after(() => client.close());
   assert.equal(client.endpoint, address);
   assert.ok(client.sessionStart('root'));
   assert.equal(client.sessionStart('bad', 'bogus'), false);
   assert.equal(client.emitStatus('bad', 'working'), false);
   assert.equal(client.emitOrav('bad', 'standby'), false);
-  assert.ok(client.sessionStart('code-1', BodyRole.CODE, 'Café', { parent: 'root', dccType: 'editor' }));
-  assert.ok(client.emitStatus('code-1', BodyStatus.BUSY, { detail: 'Checking imports', progress: 0.5 }));
+  assert.ok(client.sessionStart('code-1', BuddyRole.CODE, 'Café', { parent: 'root', dccType: 'editor' }));
+  assert.ok(client.emitStatus('code-1', BuddyStatus.BUSY, { detail: 'Checking imports', progress: 0.5 }));
   assert.ok(client.emitOrav('code-1', OravPhase.ACT, { ok: false }));
   assert.ok(client.emit({ type: 'focus', session: 'code-1', target: { hwnd: 42 } }));
   assert.equal(client.emit({ type: 'progress' }), false);
-  assert.equal(client.emitStatus('code-1', BodyStatus.BUSY, { detail: 'é'.repeat(131072) }), false);
+  assert.equal(client.emitStatus('code-1', BuddyStatus.BUSY, { detail: 'é'.repeat(131072) }), false);
   assert.deepEqual(await client.query('code-1', 1000), snapshot);
   const ack = await client.yieldOverlay({ hwnd: 42, timeoutMs: 1000, ttlMs: 600 });
   assert.deepEqual(ack, { token: 2, yielded: true, elapsedMs: 3 });
@@ -147,7 +138,7 @@ test('v2 lifecycle, raw event, query and capture handoff over native IPC', async
 });
 
 test('match concurrent and late replies by token across JSONL chunk boundaries', async t => {
-  env(t, { AGENT_BODY_DISABLE: '0' });
+  env(t, { AGENT_BUDDY_DISABLE: '0' });
   const address = await serve(t, (f, socket) => {
     if (f.cmd !== 'ping') return;
     // Token 1 has already timed out. Answer concurrent requests in reverse order.
@@ -156,7 +147,7 @@ test('match concurrent and late replies by token across JSONL chunk boundaries',
     const boundary = data.indexOf(Buffer.from('é')) + 1;
     socket.write(data.subarray(0, boundary), () => socket.write(data.subarray(boundary)));
   });
-  const client = await BodyClient.tryConnect(address);
+  const client = await BuddyClient.tryConnect(address);
   t.after(() => client.close());
   assert.equal(await client.query('timeout', 20), null);
   assert.deepEqual(await Promise.all([client.query('ready', 1000), client.ping(1000)]), [{ label: 'Café' }, true]);
