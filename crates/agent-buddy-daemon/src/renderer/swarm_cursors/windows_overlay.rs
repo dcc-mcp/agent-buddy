@@ -94,6 +94,39 @@ fn preserve_terminal_ops_and_replace_with(ops: &mut Vec<PendingOp>, replacement:
     *ops = terminal;
 }
 
+/// Compact an over-full render queue without losing terminal lifecycle ops.
+///
+/// The worker can fall behind by thousands of events under heavy load. A plain
+/// `drain(..N)` would drop queued removals and whole-window clears: the planner
+/// has already dropped those agents from its tracked IDs, so later snapshots
+/// never resend them, and planned cursors now bypass TTL expiry. Losing one
+/// would leave an ended companion visible until a window clear/destruction.
+///
+/// Drop the oldest *ordinary* ops until the queue fits, keeping every terminal
+/// op, handshake, and the most recent `keep` ordinary updates. Relative order is
+/// preserved so a retention cannot replay an update after its removal.
+fn compact_queue_preserving_terminal_ops(ops: &mut Vec<PendingOp>, keep: usize) {
+    if ops.len() <= 4096 {
+        return;
+    }
+    let ordinary_total = ops
+        .iter()
+        .filter(|op| !op.is_terminal() && !matches!(op, PendingOp::Yield(_) | PendingOp::Restore))
+        .count();
+    let mut ordinary_drop = ordinary_total.saturating_sub(keep);
+    ops.retain(|op| {
+        if op.is_terminal() || matches!(op, PendingOp::Yield(_) | PendingOp::Restore) {
+            return true;
+        }
+        if ordinary_drop > 0 {
+            ordinary_drop -= 1;
+            false
+        } else {
+            true
+        }
+    });
+}
+
 impl PendingOp {
     fn is_terminal(&self) -> bool {
         match self {
@@ -150,9 +183,10 @@ impl WindowsSwarmOverlay {
 
     fn enqueue_event(&self, event: SwarmCursorEvent, lifecycle_bound: bool) {
         if let Ok(mut guard) = self.queue.ops.lock() {
-            if guard.len() > 4096 {
-                guard.drain(..2048);
-            }
+            // Preserve queued removals/clears across compaction; only coalesce
+            // ordinary updates. Removing a terminal op here would strand an
+            // ended companion on screen because the planner cannot replay it.
+            compact_queue_preserving_terminal_ops(&mut guard, 2048);
             guard.push(PendingOp::Event(Box::new(event), lifecycle_bound));
         }
         unsafe {
@@ -1801,5 +1835,63 @@ mod tests {
         assert_eq!(ops.len(), 2);
         assert!(matches!(ops[0], PendingOp::Clear));
         assert!(matches!(ops[1], PendingOp::Yield(_)));
+    }
+
+    #[test]
+    fn compaction_preserves_terminal_ops_when_queue_exceeds_limit() {
+        // Reviewer case: the worker falls >4096 ops behind. A plain drain(..2048)
+        // would discard a queued removal early in the queue; because the planner
+        // has already dropped that agent from its tracked IDs and planned cursors
+        // bypass TTL, the ended companion would stay visible. Compaction must
+        // keep all terminal ops and only coalesce ordinary updates.
+        let mut ops: Vec<PendingOp> = Vec::new();
+        ops.push(PendingOp::Clear); // whole-window clear at the front
+        ops.push(event(true)); // queued removal at the front
+        for _ in 0..4100 {
+            ops.push(event(false)); // ordinary updates
+        }
+        ops.push(event(true)); // late removal
+        ops.push(PendingOp::Clear); // late clear
+        let before = ops.len();
+
+        compact_queue_preserving_terminal_ops(&mut ops, 2048);
+
+        assert!(before > 4096);
+        assert!(ops.len() <= 2052, "ordinary updates must be coalesced");
+        // Every terminal op survives, in original relative order.
+        let terminal_count = ops.iter().filter(|op| op.is_terminal()).count();
+        assert_eq!(terminal_count, 4, "no clear/removal may be dropped");
+        assert!(matches!(ops.first().unwrap(), PendingOp::Clear));
+        assert!(matches!(ops.last().unwrap(), PendingOp::Clear));
+    }
+
+    #[test]
+    fn compaction_keeps_newest_ordinary_update_when_terminal_ops_present() {
+        // Coalescing keeps the most recent ordinary update so the final visual
+        // state wins; terminal ops must not be pushed out by that retention.
+        let mut ops: Vec<PendingOp> = Vec::new();
+        ops.push(event(true)); // terminal removal first
+        for i in 0..4100 {
+            let mut ev: SwarmCursorEvent = serde_json::from_str(r#"{"agent_id":"x"}"#).unwrap();
+            ev.verb = Some(format!("update-{i}"));
+            ops.push(PendingOp::Event(Box::new(ev), false));
+        }
+        let (ack_tx, _) = mpsc::sync_channel(1);
+        ops.push(PendingOp::Yield(ack_tx)); // handshake must survive
+
+        compact_queue_preserving_terminal_ops(&mut ops, 16);
+
+        assert!(ops.iter().any(|op| op.is_terminal()));
+        assert!(ops.iter().any(|op| matches!(op, PendingOp::Yield(_))));
+        let last_update = ops
+            .iter()
+            .filter_map(|op| match op {
+                PendingOp::Event(ev, _) => ev.verb.as_deref(),
+                _ => None,
+            })
+            .filter(|v| v.starts_with("update-"))
+            .max()
+            .expect("newest ordinary update retained");
+        assert_eq!(last_update, "update-4099");
     }
 }

@@ -9,7 +9,7 @@ use agent_buddy_protocol::{
     TargetRef, TimestampedBuddyEvent, YieldOverlayRequest,
 };
 
-use crate::renderer::SESSION_ARRIVAL_NOTICE_MS;
+use crate::renderer::{CHILD_REVEAL_DELAY_MS, SESSION_ARRIVAL_NOTICE_MS};
 
 /// Default fail-safe timeout (ms) for active statuses (`Busy`/`Capture`/`Search`/`Connecting`)
 /// that never receive a terminal `Done`/`Failed`/`SessionEnd` event.
@@ -128,13 +128,14 @@ pub struct BuddyReducer {
     active_focus: Option<TargetRef>,
     active_yields: HashMap<u64, YieldLease>,
     recent_events: VecDeque<TimestampedBuddyEvent>,
-    /// Earliest pending session-start arrival-notice deadline, used to force a
-    /// replan at expiry even when no other session state changes.
-    arrival_notice_deadline_ms: Option<u64>,
+    /// Earliest pending planner replan deadline: either a session-start arrival
+    /// notice expiring or a dispatched child passing its reveal delay. Both are
+    /// observable to the renderer even when no session field changes.
+    replan_deadline_ms: Option<u64>,
     /// Sticky until the deadline crossing has been republished to the renderer.
     /// A read-only `snapshot()` may observe the crossing first via `tick()`; this
     /// flag guarantees the republish path still emits exactly one fresh snapshot.
-    arrival_notice_republish_pending: bool,
+    replan_republish_pending: bool,
 }
 
 impl Default for BuddyReducer {
@@ -154,8 +155,8 @@ impl BuddyReducer {
             active_focus: None,
             active_yields: HashMap::new(),
             recent_events: VecDeque::with_capacity(config.recent_events_capacity),
-            arrival_notice_deadline_ms: None,
-            arrival_notice_republish_pending: false,
+            replan_deadline_ms: None,
+            replan_republish_pending: false,
         }
     }
 
@@ -181,32 +182,53 @@ impl BuddyReducer {
         BuddyRole::Lead
     }
 
-    /// Recompute the earliest still-live session-start arrival-notice deadline.
-    /// Called whenever the recent-event ring buffer changes; `tick` consumes the
-    /// deadline to force exactly one replan at the notice expiry boundary.
-    fn refresh_arrival_notice_deadline(&mut self, now_ms: u64) {
-        let next = self
+    /// Recompute the earliest still-live planner replan deadline. Two deadlines
+    /// must force a fresh snapshot even when no session field changes:
+    ///   1. A session-start arrival notice expiring (`Connected` must be dropped).
+    ///   2. A freshly dispatched child passing its reveal delay. With a desktop
+    ///      director active the planner hides the child for `CHILD_REVEAL_DELAY_MS`;
+    ///      without a snapshot at that boundary the child never shows `Connected`
+    ///      before the notice expires at `SESSION_ARRIVAL_NOTICE_MS`.
+    ///
+    /// Called whenever the relevant state changes; `tick` consumes the deadline
+    /// to force exactly one replan at the earliest boundary.
+    fn refresh_replan_deadline(&mut self, now_ms: u64) {
+        let arrival_expiry = self
             .recent_events
             .iter()
             .filter(|entry| matches!(entry.event, BuddyEvent::SessionStart { .. }))
-            .map(|entry| entry.timestamp_ms.saturating_add(SESSION_ARRIVAL_NOTICE_MS))
+            .map(|entry| entry.timestamp_ms.saturating_add(SESSION_ARRIVAL_NOTICE_MS));
+        // A child is revealed after the reveal delay from its spawn. Only a child
+        // under a parent can be delayed (the planner checks `parent.is_some()`);
+        // matching that keeps the deadline free of no-op wakes for root sessions.
+        let child_reveal = self.sessions.values().filter_map(|rec| {
+            if rec.snapshot.parent.is_some() {
+                Some(
+                    rec.snapshot
+                        .spawned_at_ms
+                        .saturating_add(CHILD_REVEAL_DELAY_MS),
+                )
+            } else {
+                None
+            }
+        });
+        self.replan_deadline_ms = arrival_expiry
+            .chain(child_reveal)
             .filter(|&deadline| deadline > now_ms)
             .min();
-        self.arrival_notice_deadline_ms = next;
     }
 
-    /// Whether a session-start arrival notice crossed its expiry deadline.
-    /// Returns `true` at most once per deadline; the sticky pending flag survives
-    /// read-only `snapshot()` ticks until the caller republishes with `take`.
-    pub fn arrival_notice_expired(&self) -> bool {
-        self.arrival_notice_republish_pending
+    /// Whether a planner replan deadline crossed. Returns `true` at most once
+    /// per deadline; the sticky pending flag survives read-only `snapshot()` ticks
+    /// until the caller republishes with `take`.
+    pub fn replan_due(&self) -> bool {
+        self.replan_republish_pending
     }
 
-    /// Clear the sticky arrival-notice republish flag after the caller has
-    /// emitted a fresh snapshot to the renderer.
-    pub fn take_arrival_notice_expired(&mut self) -> bool {
-        let pending = self.arrival_notice_republish_pending;
-        self.arrival_notice_republish_pending = false;
+    /// Clear the sticky replan flag after the caller has emitted a fresh snapshot.
+    pub fn take_replan_due(&mut self) -> bool {
+        let pending = self.replan_republish_pending;
+        self.replan_republish_pending = false;
         pending
     }
 
@@ -216,15 +238,16 @@ impl BuddyReducer {
     pub fn tick(&mut self, now_ms: u64) -> bool {
         let mut changed = false;
 
-        // 0. An arrival notice expiring is observable to the renderer even when the
-        // session itself stays idle: force a replan at the deadline so the transient
-        // "Connected" presentation cannot linger past SESSION_ARRIVAL_NOTICE_MS.
+        // 0. Arrival-notice expiry and child-reveal are observable to the renderer
+        // even when no session field changes: force a replan at the earliest such
+        // deadline so a delayed child shows "Connected" on reveal and the transient
+        // presentation is dropped on notice expiry.
         if self
-            .arrival_notice_deadline_ms
+            .replan_deadline_ms
             .is_some_and(|deadline| now_ms >= deadline)
         {
-            self.arrival_notice_republish_pending = true;
-            self.refresh_arrival_notice_deadline(now_ms);
+            self.replan_republish_pending = true;
+            self.refresh_replan_deadline(now_ms);
             changed = true;
         }
 
@@ -248,6 +271,10 @@ impl BuddyReducer {
                 self.last_spawn_at_ms = Some(release_at);
                 changed = true;
             }
+        }
+        if changed {
+            // A released child starts its reveal-delay window at `spawned_at_ms`.
+            self.refresh_replan_deadline(now_ms);
         }
 
         // 2. Reap sessions whose verified-alive OS host process terminated abruptly (SIGKILL / TerminateProcess).
@@ -328,10 +355,6 @@ impl BuddyReducer {
             }
             self.recent_events.push_back(stamped.clone());
         }
-        if matches!(event, BuddyEvent::SessionStart { .. }) {
-            self.refresh_arrival_notice_deadline(now_ms);
-        }
-
         match event {
             BuddyEvent::SessionStart {
                 session,
@@ -478,6 +501,10 @@ impl BuddyReducer {
             }
             BuddyEvent::Spotlight { .. } => {}
         }
+
+        // Recent events, session set, and parent/spawn fields all affect the next
+        // replan deadline (arrival notice expiry and delayed-child reveal).
+        self.refresh_replan_deadline(now_ms);
 
         stamped
     }
@@ -645,22 +672,91 @@ mod tests {
             },
             1_000,
         );
-        assert!(!r.arrival_notice_expired());
+        assert!(!r.replan_due());
 
         let deadline = 1_000 + SESSION_ARRIVAL_NOTICE_MS;
         assert!(!r.tick(deadline - 1));
-        assert!(!r.arrival_notice_expired());
+        assert!(!r.replan_due());
 
         // Crossing the deadline marks one republish pending even though the
         // idle session's observable fields do not change.
         assert!(r.tick(deadline));
-        assert!(r.arrival_notice_expired());
+        assert!(r.replan_due());
         // A read-only snapshot tick does not clear the sticky flag.
         let _ = r.snapshot(deadline + 100, None);
-        assert!(r.arrival_notice_expired());
-        assert!(r.take_arrival_notice_expired());
-        assert!(!r.arrival_notice_expired());
-        assert!(!r.take_arrival_notice_expired());
+        assert!(r.replan_due());
+        assert!(r.take_replan_due());
+        assert!(!r.replan_due());
+        assert!(!r.take_replan_due());
+    }
+
+    #[test]
+    fn child_reveal_deadline_forces_republish_before_notice_expires() {
+        // Reviewer case: a desktop director is active and an idle child is
+        // dispatched onto a window. The planner hides the child for
+        // CHILD_REVEAL_DELAY_MS; with no further events the previous code only
+        // scheduled the 3500 ms notice expiry, so the child never rendered its
+        // "Connected" notice. A replan must be forced at the reveal boundary.
+        // Zero stagger keeps the child's spawn time == `start` for an exact
+        // reveal-deadline assertion.
+        let config = ReducerConfig {
+            spawn_stagger_ms: 0,
+            ..ReducerConfig::default()
+        };
+        let mut r = BuddyReducer::new(config);
+        let start = 1_000;
+        // Active, targetless desktop director.
+        r.apply_event(
+            BuddyEvent::SessionStart {
+                session: "director".into(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: "Director".into(),
+                dcc_type: None,
+                target: None,
+            },
+            start,
+        );
+        r.apply_event(
+            BuddyEvent::Status {
+                session: "director".into(),
+                status: BuddyStatus::Search,
+                detail: None,
+                progress: None,
+                target: None,
+            },
+            start,
+        );
+        // Idle child on a window, parented to the director.
+        r.apply_event(
+            BuddyEvent::SessionStart {
+                session: "child".into(),
+                role: BuddyRole::Rig,
+                parent: Some("director".into()),
+                label: "Child".into(),
+                dcc_type: None,
+                target: Some(TargetRef {
+                    hwnd: Some(1001),
+                    ..Default::default()
+                }),
+            },
+            start,
+        );
+        let _ = r.take_replan_due(); // consume republish from the events above
+
+        let reveal_at = start + CHILD_REVEAL_DELAY_MS;
+        assert!(reveal_at < start + SESSION_ARRIVAL_NOTICE_MS);
+        assert!(
+            !r.tick(reveal_at - 1),
+            "no replan before the reveal boundary"
+        );
+        assert!(!r.replan_due());
+        // Crossing the reveal deadline forces a republish while the arrival
+        // notice is still live, so the planner can show the child "Connected".
+        assert!(r.tick(reveal_at));
+        assert!(r.replan_due());
+        assert!(r.take_replan_due());
+        assert!(!r.replan_due());
     }
 
     #[test]

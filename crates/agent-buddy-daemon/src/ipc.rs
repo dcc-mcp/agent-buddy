@@ -93,12 +93,12 @@ impl DaemonCore {
             let before_yield = guard.is_yielded();
             let changed = guard.tick(now);
             let after_yield = guard.is_yielded();
-            // A session-start arrival notice expiring must republish a fresh
-            // snapshot even when no session field changed, so the renderer can
-            // drop the transient "Connected" presentation on time. The sticky
-            // flag survives a read-only snapshot() that observed the crossing.
-            let arrival_expired = guard.take_arrival_notice_expired();
-            let snap = if changed || arrival_expired {
+            // An arrival notice expiring or a delayed child being revealed must
+            // republish a fresh snapshot even when no session field changed, so
+            // the renderer can drop/add the transient presentation on time. The
+            // sticky flag survives a read-only snapshot() observing the crossing.
+            let replan_due = guard.take_replan_due();
+            let snap = if changed || replan_due {
                 Some(guard.snapshot(now, None))
             } else {
                 None
