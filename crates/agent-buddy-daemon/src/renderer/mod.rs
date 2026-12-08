@@ -376,7 +376,7 @@ impl BannerTarget {
 
     fn identity(&self) -> String {
         format!(
-            "DCC Buddy · {} · {}",
+            "Agent Buddy · {} · {}",
             display_name(&self.agent_name, "Agent"),
             display_name(&self.application_name, "application")
         )
@@ -2166,6 +2166,8 @@ impl NativeOverlayRenderer {
                 | "dccmcpgateway"
                 | "dccmcpserver"
                 | "dccmcphost"
+                | "agentbuddy"
+                | "agentbuddydaemon"
                 | "dccbuddy"
                 | "dccbuddydaemon"
                 | "dcccua"
@@ -2556,7 +2558,7 @@ mod tests {
 
     #[test]
     fn overlay_window_title_is_rebranded_to_agent_buddy() {
-        assert_eq!(swarm_cursors::OVERLAY_WINDOW_TITLE, "DCC Buddy Overlay");
+        assert_eq!(swarm_cursors::OVERLAY_WINDOW_TITLE, "Agent Buddy Overlay");
     }
 
     #[test]

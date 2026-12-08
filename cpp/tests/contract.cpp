@@ -1,47 +1,47 @@
 #include <agent_buddy/client.hpp>
 #include <iostream>
 
-// Deliberately hostile numeric formatting: grouping / decimal commas must
-// never affect JSON. Python independently parses and checks each actual frame.
 struct Commas : std::numpunct<char> {
   char do_decimal_point() const override { return ','; }
   char do_thousands_sep() const override { return '.'; }
   std::string do_grouping() const override { return "\3"; }
 };
-
 #define CHECK(expr) do { if (!(expr)) { std::cerr << #expr << '\n'; return 1; } } while (false)
 
 int main(int argc, char** argv) {
   using namespace agent_buddy;
+  static_assert(kProtocolVersion == 2);
   CHECK(argc == 2);
+  if (std::string(argv[1]) == "resolve") {
+    std::cout << detail::resolve_endpoint() << '\n' << detail::is_disabled_by_env();
+    return 0;
+  }
   std::locale::global(std::locale(std::locale::classic(), new Commas));
-  auto client = BuddyClient::try_connect(argv[1]);
+  auto client = BuddyClient::try_connect();
+  if (std::string(argv[1]) == "noop") {
+    CHECK(!client.is_connected() && !client.session_start("test", BuddyRole::Lead, "No-op"));
+    return 0;
+  }
+  CHECK(!BuddyClient::noop().session_end("test"));
   auto buddy = std::move(client);
   CHECK(!client.is_connected() && buddy.is_connected());
-  auto click = [&](NormalizedPoint p) {
-    return buddy.emit_action("pointer", ActionSource::Cua, ActionKind::Click, "Click \"OK\"\n", p);
-  };
-  CHECK(!click({-0.1, 0.5}));
-  CHECK(!click({0.1, 1080}));
-  CHECK(!click({std::numeric_limits<double>::quiet_NaN(), 0.5}));
-  CHECK(!click({0.5, std::numeric_limits<double>::infinity()}));
-  CHECK(!buddy.emit_action("\t ", ActionSource::Cli, ActionKind::Command));
-  CHECK(!buddy.emit_action(u8"\u3000", ActionSource::Cli, ActionKind::Command));
-  CHECK(!buddy.emit_action("a", ActionSource::Cli, ActionKind::Command, std::string(257, 'a')));
-  CHECK(!buddy.emit_action("a", ActionSource::Cli, ActionKind::Command, "\xFF"));
-  CHECK(!buddy.emit_progress("worker", "scan", 2, 1));
-  CHECK(!buddy.emit_progress("worker", "scan", 1, 2, ProgressStatus::Succeeded));
-  CHECK(!buddy.emit_progress("worker", "", 1));
-  CHECK(!buddy.emit_progress("worker", "scan", 1, 2, ProgressStatus::Running, std::string(65, 'f')));
-  CHECK(click({0.01234567890123456, 1.0}));
-  CHECK(buddy.emit_action("worker", ActionSource::Mcp, ActionKind::ToolCall));
-  CHECK(buddy.emit_progress("worker", "scan", (std::numeric_limits<uint64_t>::max)()));
-  CHECK(buddy.emit_progress("worker", "scan", 0, 0, ProgressStatus::Succeeded, "files"));
-  CHECK(buddy.emit_progress("worker", "scan", 1, 2, ProgressStatus::Failed));
-  // The harness resets this exact connection after reading the frames.
+  CHECK(!buddy.emit_orav(u8"\u3000", OravPhase::Reflect));
+  CHECK(!buddy.emit_status("session", static_cast<BuddyStatus>(-1)));
+  CHECK(!buddy.session_start("session", BuddyRole::Lead, "\xff"));
+  CHECK(!buddy.emit_status("session", BuddyStatus::Search, {}, 1.1));
+  CHECK(!buddy.emit_status("session", BuddyStatus::Search, {}, std::numeric_limits<double>::quiet_NaN()));
+  CHECK(!buddy.emit_status("session", BuddyStatus::Busy, std::string(kMaxFrameBytes, 'a')));
+  CHECK(!buddy.emit_raw_event("{\n}"));
+  CHECK(buddy.session_start("test", BuddyRole::Code, u8"Count \"lines\"\n\u4e66", "lead", "cli"));
+  CHECK(buddy.emit_status("test", BuddyStatus::Busy, "working", 0.5));
+  CHECK(buddy.emit_status("test", BuddyStatus::Idle));
+  CHECK(buddy.emit_orav("test", OravPhase::Act));
+  CHECK(buddy.emit_orav("test", OravPhase::Verify, false, "failed"));
+  CHECK(buddy.emit_raw_event(R"({"type":"spotlight","active":false})"));
+  CHECK(buddy.session_end("test"));
+  CHECK(buddy.restore_overlay(42));
   std::string signal;
   CHECK(std::getline(std::cin, signal) && signal == "closed");
-  for (int i = 0; i < 100 && buddy.is_connected(); ++i) buddy.emit_progress("worker", "scan", i);
-  CHECK(!buddy.is_connected());
-  CHECK(!buddy.emit_action("worker", ActionSource::Cli, ActionKind::Verify));
+  for (int i = 0; i < 100 && buddy.is_connected(); ++i) buddy.session_end("test");
+  CHECK(!buddy.is_connected() && !buddy.session_end("test"));
 }

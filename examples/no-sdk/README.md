@@ -1,53 +1,63 @@
-# Report progress from a shell script
+# Check barcodes with optional Agent Buddy reporting
 
-These two standalone scripts check EAN-13 barcodes, one per line. Neither installs a runtime, starts Buddy, nor changes the task result if there is no observer. PowerShell 7+ uses its built-in .NET HTTP client. The POSIX script uses `sh` and standard utilities; only the optional telemetry needs `curl` (no `jq`).
+The [POSIX sh](checksums.sh) and [PowerShell 7+](checksums.ps1) scripts check EAN-13 check digits. No SDK, daemon, network client or desktop application is required. Neither script searches for or starts a service.
 
-From the repo root, pick **one**. With `AGENT_BUDDY_HTTP_URL` unset neither makes a network request:
-
-```powershell
-pwsh -NoProfile -File examples/no-sdk/checksums.ps1
-```
+From the repository root:
 
 ```sh
 sh examples/no-sdk/checksums.sh
 ```
 
-Both print `checked=4 valid=3 invalid=1`: the last line of [the fixture](sample.ean13) intentionally has a bad check digit. A completed audit is successful even if a barcode is invalid. To check another file, pass its path as the first argument (ASCII digits, one record per line, LF). An unreadable input is a task error, not a reason to repeat the task.
-
-### Opt in to progress
-
-Use the **HTTP** base URL provided by the owner of a trusted local Buddy daemon. If testing from source, you can deliberately run your own in a separate terminal and leave its stdin open:
-
-```sh
-cargo run -p agent-buddy-daemon -- --stdio --http 127.0.0.1:0
+```powershell
+pwsh -NoProfile -File examples/no-sdk/checksums.ps1
 ```
 
-Copy the printed `http://127.0.0.1:<port>` from its `HTTP/SSE bridge listening on …` message. Replace `PORT` below; there is **no default port**. In another terminal:
+Both print `checked=4 valid=3 invalid=1` and exit successfully: all four rows of [the fixture](sample.ean13) were audited, including the deliberately invalid final barcode. To check another file, pass its path (one record per line, ASCII digits, LF). An unreadable input remains a task error even when reporting fails.
+
+## Capture two measured checkpoints
+
+The caller can supply a separate output for v2 JSONL frames. After two checks the script emits `status: busy` with `detail: "2 records checked"`. The total is unknown then, so there is no `progress`. After finishing all checks it emits `status: done`, `progress: 1` and the actual count. No input paths, barcodes or raw commands appear in either frame.
+
+**sh** — opt in with `--report-fd3`; FD 3 belongs to the caller. Use a private scratch file to keep reporting out of stdout and avoid waiting on a consumer:
+
+```sh
+frames=$(mktemp) || exit 1
+trap 'rm -f "$frames"' EXIT
+sh examples/no-sdk/checksums.sh --report-fd3 3>"$frames"
+cat "$frames"
+AGENT_BUDDY_DISABLE=1 sh examples/no-sdk/checksums.sh --report-fd3 3>>"$frames"
+# Still two frames; both runs printed the same checksum result.
+```
+
+**PowerShell** — `-WriteFrame` accepts a trusted host callback. It gets a compact line *without* a newline. Use a local, non-blocking sink; returning output from the callback does not replace task stdout.
 
 ```powershell
-$env:AGENT_BUDDY_HTTP_URL = 'http://127.0.0.1:PORT'
-pwsh -NoProfile -File examples/no-sdk/checksums.ps1
-$env:AGENT_BUDDY_DISABLE = '1'    # same task, no probe or events
-pwsh -NoProfile -File examples/no-sdk/checksums.ps1
-Remove-Item Env:AGENT_BUDDY_DISABLE, Env:AGENT_BUDDY_HTTP_URL
+$frames = [Collections.Generic.List[string]]::new()
+$sink = { param($line) $frames.Add($line) }
+& ./examples/no-sdk/checksums.ps1 -WriteFrame $sink
+$frames
+$env:AGENT_BUDDY_DISABLE = '1'
+& ./examples/no-sdk/checksums.ps1 -WriteFrame $sink
+Remove-Item Env:AGENT_BUDDY_DISABLE
+# $frames.Count is still 2.
 ```
+
+A closed FD or a throwing callback disables subsequent sends. With no writer or `AGENT_BUDDY_DISABLE=1`, the task runs normally. The first nonblank value of `AGENT_BUDDY_DISABLE`, then `DCC_BUDDY_DISABLE`, wins after trimming: `1`, `true`, `yes` or `on` disables reporting (case-insensitive). An explicit `0` overrides an older `1`; a writer is still required. The `ean13` session is a fixture ID; choose distinct opaque IDs in concurrent jobs.
+
+## Verify with a private daemon (optional)
+
+If you already have an `agent-buddy-daemon` executable, explicitly feed it the captured lines followed by a query. This starts only a private headless stdio process; it exits at EOF. Its HTTP interface is not a write transport. If no executable is available, skip this section: the checksum task is already complete.
 
 ```sh
-export AGENT_BUDDY_HTTP_URL='http://127.0.0.1:PORT'
-sh examples/no-sdk/checksums.sh
-AGENT_BUDDY_DISABLE=1 sh examples/no-sdk/checksums.sh
-unset AGENT_BUDDY_HTTP_URL
+{ cat "$frames"; printf '%s\n' '{"cmd":"query","protocol_version":2,"token":7,"session":"ean13"}'; } |
+  agent-buddy-daemon --stdio --headless
 ```
 
-Only `http://127.0.0.1:PORT` and `http://[::1]:PORT` are accepted (port 1–65535, optional trailing slash). `AGENT_BUDDY_HTTP_URL` is an example convention, not the native SDK's `AGENT_BUDDY_ENDPOINT`. `AGENT_BUDDY_DISABLE=1` wins even with a valid URL. No discovery, redirects, install, daemon startup or task retries.
+```powershell
+$query = '{"cmd":"query","protocol_version":2,"token":7,"session":"ean13"}'
+@($frames.ToArray(); $query) | agent-buddy-daemon --stdio --headless
+```
 
-### What to watch
+Only the query produces a reply. Check `token: 7`, `snapshot.protocol_version: 2`, `snapshot.recent_events` containing the two status events and a `done` session with progress `1`. This proves the reducer received the frames, not that a GUI drew them. Do not send frames on an MCP server's stdout (that belongs to JSON-RPC).
 
-1. To witness an enabled run, first open `curl -N http://127.0.0.1:PORT/v1/events` (`curl.exe` on Windows) in a third terminal. Wait for `: connected`.
-2. Run either script. A one-second `GET /v1/health` checks `ok: true`, `service: "agent-buddy"`, `protocol_version: 1` and `progress` in `event_types`. The [sh example](checksums.sh) recognizes the daemon's compact health and ack format, **not arbitrary JSON formatting**; the [PowerShell example](checksums.ps1) parses JSON. An absent or unrecognized bridge is a no-op.
-3. On the fixture, SSE should show `2 running` (total not yet known), then `4/4 succeeded`. `GET /v1/snapshot` should show `events_processed` increased by 2 on an otherwise idle test daemon. Each `POST /v1/emit` sends a raw `progress` event with script-specific `agent_id`, `task_id: "ean13"` and `unit: "records"`; no path or barcode leaves the task. Sends have a one-second deadline and stop after a failed acknowledgement. An ACK proves daemon acceptance, not drawing on screen.
-4. Run again with `AGENT_BUDDY_DISABLE=1`: same stdout and exit code, no SSE and no counter increase. Stop your private daemon and subscriber with Ctrl+C.
-
-**Witnessed on Windows (PowerShell 7 and Git for Windows `sh`/`curl`):** on a fresh private daemon the snapshot count went 0 → 2 (PowerShell), stayed 2 with reporting disabled/unset, then went 2 → 4 (`sh`) and stayed 4 with reporting disabled/unset. SSE reported the two checkpoints above for each emitter. Both scripts also returned the same audit result after daemon shutdown and against an older v1 daemon lacking the capability fields (zero events). This checks the HTTP path, not a visual overlay.
-
-Keep the probe and emit helpers separate from the checksum loop when adapting them. Replace the fixed example IDs if independent jobs may overlap. Emit measured checkpoints, not work requests, file contents, or per-record traces.
+Run `node --test examples/no-sdk/checksums.test.mjs` to compare task results with missing, enabled, disabled and broken writers. The harness tests shells available on `PATH`; set `AGENT_BUDDY_TEST_SH` to use a specific POSIX sh and `AGENT_BUDDY_TEST_DAEMON` to the absolute path of a built binary to also verify the private stdio replies.

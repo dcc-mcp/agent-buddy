@@ -296,7 +296,7 @@ section{margin:clamp(36px,4.4vw,72px) 0 0;border:0;padding-top:0;scroll-margin-t
 <div class="page">
 
 <header class="book-cover" id="cover">
-  <div class="folio"><strong>DCC BUDDY <span>/</span> STUDIO</strong><span>角色设定集 <b>03</b></span></div>
+  <div class="folio"><strong>AGENT BUDDY <span>/</span> STUDIO</strong><span>角色设定集 <b>03</b></span></div>
   <div class="cover-spread">
     <div class="cover-copy"><div class="edition">CHARACTER MODEL BOOK</div><h1><em>Voxy</em><span>动作原画集</span></h1>
     <p>平时是两颗白圆。落键一瞬，手压扁、键帽下沉，字从指下弹起来。</p>
@@ -574,7 +574,7 @@ section{margin:clamp(36px,4.4vw,72px) 0 0;border:0;padding-top:0;scroll-margin-t
     </tbody>
   </table></div>
 
-  <h3 class="sheet-h"><small>C</small> 三层皮肤生态降级兼容矩阵 (dcc-buddy.skin.v2)</h3>
+  <h3 class="sheet-h"><small>C</small> 三层皮肤生态降级兼容矩阵（旧设计草案 dcc-buddy.skin.v2，非运行时 schema）</h3>
   <div class="table-scroll" tabindex="0" aria-label="三层皮肤兼容矩阵"><table class="tokens">
     <thead><tr><th>皮肤层级</th><th>代表形态</th><th>角色本体与手部驱动</th><th>视口选框 / 键鼠飘字 / 安全门控</th></tr></thead>
     <tbody>
@@ -584,7 +584,7 @@ section{margin:clamp(36px,4.4vw,72px) 0 0;border:0;padding-top:0;scroll-margin-t
     </tbody>
   </table></div>
 </section>
-<footer><span>DCC BUDDY STUDIO · VOXY MODEL BOOK / 03<br>交互设定稿 · 宿主画面为原有 Blender、Houdini、Unreal 截图，角色与视口原语均为 2D 叠加层。</span><a href="#cover">返回封面 ↑</a></footer>
+<footer><span>AGENT BUDDY STUDIO · VOXY MODEL BOOK / 03<br>交互设定稿 · 宿主画面为原有 Blender、Houdini、Unreal 截图，角色与视口原语均为 2D 叠加层。</span><a href="#cover">返回封面 ↑</a></footer>
 </div>
 
 
@@ -1005,7 +1005,7 @@ const STATES=[
   // tag faces
   document.querySelectorAll('.tagface').forEach(c=>faceVoxy(c,'code',{r:6,base:2}));
   const af=document.getElementById('agentField'),typed=af.querySelector('.typed'),ghost=af.querySelector('.ghost'),paw=af.querySelector('.paw'),tt=af.querySelector('.tt'),stx=document.getElementById('afState'),ver=document.getElementById('afVerify');
-  const PLAN='dcc-buddy daemon --role code';let age=0,resumeAt=0,holdKind='',prev=-1;
+  const PLAN='agent-buddy status --json';let age=0,resumeAt=0,holdKind='',prev=-1;
   const take=(kind,ms)=>{holdKind=kind;resumeAt=performance.now()+ms;af.classList.add('yield');tt.textContent=kind==='listen'?'Listening':"Paused · you're driving";stx.textContent=kind==='listen'?'listening to you':'yielded to you'};
   af.addEventListener('pointerenter',()=>take('yield',2200));af.addEventListener('pointermove',()=>{if(holdKind)resumeAt=performance.now()+2200});af.addEventListener('pointerdown',()=>take('yield',2200));
   const hf=document.getElementById('humanField');hf.addEventListener('input',()=>take('listen',1600));

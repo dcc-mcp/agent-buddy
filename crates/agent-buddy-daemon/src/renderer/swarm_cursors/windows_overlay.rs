@@ -1259,7 +1259,7 @@ fn run_overlay_thread(
 
         // Pre-measure HUD pill
         let hud_label = if show_hud {
-            let prefix = scene.hud_title.as_deref().unwrap_or("DCC BUDDY");
+            let prefix = scene.hud_title.as_deref().unwrap_or("AGENT BUDDY");
             let lod_tag = match eff_lod {
                 SwarmCursorLod::Hive => "HIVE",
                 SwarmCursorLod::Compact => "COMPACT",

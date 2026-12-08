@@ -1,4 +1,4 @@
-"""Export PNG/ICO assets from the DCC Buddy SVG logo family.
+"""Export PNG/ICO assets from the Agent Buddy SVG logo family.
 
 Usage (from brand/):
     uv run --no-project python generate_logo.py .
@@ -23,18 +23,18 @@ def render(name, w, h=None):
 def main():
     icons = {}
     for s in (16, 24, 32, 48, 64, 128, 256, 512, 1024):
-        src = "dcc-buddy-favicon.svg" if s <= 32 else "dcc-buddy-app-icon.svg"
+        src = "agent-buddy-favicon.svg" if s <= 32 else "agent-buddy-app-icon.svg"
         icons[s] = render(src, s)
-        icons[s].save(D / "png" / f"dcc-buddy-{s}.png")
-    render("dcc-buddy-app-icon-bright.svg", 512).save(D / "png" / "dcc-buddy-bright-512.png")
-    render("dcc-buddy-mark.svg", 512).save(D / "png" / "dcc-buddy-mark-512.png")
+        icons[s].save(D / "png" / f"agent-buddy-{s}.png")
+    render("agent-buddy-app-icon-bright.svg", 512).save(D / "png" / "agent-buddy-bright-512.png")
+    render("agent-buddy-mark.svg", 512).save(D / "png" / "agent-buddy-mark-512.png")
     for s in (16, 32, 64):
-        render("dcc-buddy-tray-template.svg", s).save(D / "png" / f"dcc-buddy-tray-template-{s}.png")
-        render("dcc-buddy-tray-light.svg", s).save(D / "png" / f"dcc-buddy-tray-light-{s}.png")
-    render("dcc-buddy-lockup-light.svg", 1360, 400).save(D / "png" / "dcc-buddy-lockup-light.png")
-    render("dcc-buddy-lockup-dark.svg", 1360, 400).save(D / "png" / "dcc-buddy-lockup-dark.png")
+        render("agent-buddy-tray-template.svg", s).save(D / "png" / f"agent-buddy-tray-template-{s}.png")
+        render("agent-buddy-tray-light.svg", s).save(D / "png" / f"agent-buddy-tray-light-{s}.png")
+    render("agent-buddy-lockup-light.svg", 1360, 400).save(D / "png" / "agent-buddy-lockup-light.png")
+    render("agent-buddy-lockup-dark.svg", 1360, 400).save(D / "png" / "agent-buddy-lockup-dark.png")
     ico_sizes = (16, 24, 32, 48, 64, 128, 256)
-    icons[256].save(D / "ico" / "dcc-buddy.ico", sizes=[(s, s) for s in ico_sizes],
+    icons[256].save(D / "ico" / "agent-buddy.ico", sizes=[(s, s) for s in ico_sizes],
                     append_images=[icons[s] for s in ico_sizes[:-1]])
     icons[32].save(D / "ico" / "favicon.ico", sizes=[(16, 16), (32, 32)], append_images=[icons[16]])
     print("exported to", D / "png", "and", D / "ico")

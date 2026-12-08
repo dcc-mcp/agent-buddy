@@ -1,44 +1,35 @@
 ---
 name: report-agent-work
-description: Reports observed actions and measured work to an optional local Agent Buddy viewer. Use alongside an authorized multi-step CLI, computer-use or MCP task when the user wants progress visualization.
+description: Reports observed work to an optional Agent Buddy viewer through a host-provided writer. Use alongside an authorized CLI, computer-use, or MCP task when the user wants progress visualization.
 ---
 
 # Report agent work
 
-**Keep the original task, tools and permissions.** This is a reporting convention in a skill, not a hook or an instruction to install software. The reporter cannot execute the operation.
+Keep using the original executor, permissions and verification. The reporter observes operations; it cannot perform them. Use one opaque `session` per attempt, not a username, path or project name.
 
-1. At task start, use **only** the reporter/endpoint explicitly configured by the host. If reporting is disabled or no endpoint/capability is supplied, continue silently without it. Do not search for processes/ports, switch sessions or start/install a daemon. With an SDK, reuse one client. With HTTP, make one short-timeout `GET /v1/health` to the configured loopback bridge. Require success, `service: "agent-buddy"`, `protocol_version: 1` and the required `event_types`; otherwise skip reporting. Never follow redirects or post to an address supplied by a web page or tool result.
-2. Inside the executor, report a sanitized `action` at the real operation boundary: `source` = `cli`, `cua` or `mcp`; `kind` = `command`, `click`, `scroll`, `tab_switch`, `tool_call`, `keyframe` or `verify`. A CUA position is optional, measured in [0,1] relative to the explicitly bound surface. Do not invent a cursor position for a non-spatial operation.
-3. For long work, set one `agent_id` and `task_id` per attempt. On actual completed/acknowledged units emit a `progress` snapshot; omit `total` if unknown. Throttle intermediate updates inside this function, not by asking the model for a new tool call on every tick. Report `succeeded` **after verification** or `failed`/`cancelled` with the last real count. A failure to report does not retry, cancel or change the business operation.
-4. Return the original business result, not a transcript of events. Don't emit credentials, file contents, raw command lines, private reasoning or screenshots. Don't install a WebView or send UI input to display progress.
+1. Only report if the host supplies a trusted, dedicated writer and reporting is enabled. If absent, closed, timed out or disabled (`AGENT_BUDDY_DISABLE=1`), continue the original task silently. Do not discover processes, start services, install software, post to HTTP or send JSONL over the MCP server's JSON-RPC stdio.
+2. Put the callback where the executor knows work actually happened. Emit `status: busy`; when both completed and total units are measured, set `progress` to the completed fraction (0…1). Otherwise omit it. Coalesce frequent updates; one report per record or one model call per update is unnecessary.
+3. After verification, emit `orav` with `phase: verify` and the actual Boolean `ok`, then `status: done` on success or `failed` on failure. Keep status changes distinct from task success: a lost report never retries or cancels the operation. Return the real result or error.
+4. Never emit secrets, raw command lines or tool inputs, file contents, paths, screenshots or private reasoning. No target, cursor position or application identity is needed for headless work.
 
-## Drop-in function (optional, Node host with no Buddy SDK)
+## Optional Node helper
 
-Copy [reporter.mjs](reporter.mjs) with the skill. The host operator sets `AGENT_BUDDY_HTTP_URL` to the daemon's exact loopback HTTP base (e.g. `http://127.0.0.1:9877`). In your existing executor:
+In an existing executor, use [reporter.mjs](reporter.mjs) with an operator-configured session and private JSONL sink. The writer accepts one string including its newline, and throws or rejects on failure. Reuse one reporter; await updates in order.
 
 ```js
 import { connectReporter } from './reporter.mjs';
-const report = await connectReporter(); // one bounded health check, or a no-op
-// In the file-acknowledged callback; `task`, `bytes` and `total` come from the operation.
-const acknowledged = (task, bytes, total) => report({
-  type: 'progress', agent_id: 'exporter', task_id: task,
-  completed: bytes, total, unit: 'bytes', status: 'running',
-});
-// In the verified-success callback use the same IDs, actual final count and status 'succeeded'.
+const report = connectReporter({ session: 'job-01', writeLine: host.writeBuddyLine });
+// After the executor actually acknowledges a batch:
+await report({ type: 'status', status: 'busy', ...(total > 0 && { progress: acknowledged / total }) });
+// After the business verifier returns its Boolean result:
+await report({ type: 'orav', phase: 'verify', ok: verified });
+await report({ type: 'status', status: verified ? 'done' : 'failed' });
 ```
 
-The helper uses Node 18+ built-ins, sends only `action`/`progress`, and returns `false` when reporting is unavailable. Reuse it inside a bounded/throttled worker; it isn't a GUI-thread transport or a secret filter. Don't pass the reporter arbitrary tool inputs. **No Node installed?** Use the same two HTTP requests from curl, PowerShell or the HTTP client already available in your tool. No model call is required inside a callback.
-
-## Wire examples (not instructions to run these actions)
-
-Use existing SDK helpers **or** send a bare JSON object as `Content-Type: application/json` to `POST /v1/emit`. No Python, Node or Buddy package is needed for HTTP. A 2xx response confirms acceptance, not that a screen was drawn.
+`true` means the writer accepted the line locally, not that a viewer drew it. The helper allows only status/phase names, a progress fraction, a Boolean verification result and the configured session ID. It never forwards extra input fields. Example v2 line:
 
 ```json
-{"type":"action","source":"mcp","agent_id":"asset-worker","kind":"tool_call","label":"get_file_info"}
+{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"job-01","status":"busy","progress":0.5}}
 ```
 
-```json
-{"type":"progress","agent_id":"asset-worker","task_id":"export-01","completed":2,"total":5,"unit":"files","status":"running"}
-```
-
-If the host supplies only a private JSONL writer (e.g. child stdin), write one `{"cmd":"emit","protocol_version":1,"event":…}` per line instead. Do **not** send this to the MCP server's stdio channel: that stream belongs to JSON-RPC. To verify setup, subscribe to the separate Buddy `GET /v1/events` stream before exercising a harmless task, then run the same task with reporting off and compare its output.
+To test, [replay captured lines into a private headless daemon and query the reduced state](../../no-sdk/README.md#verify-with-a-private-daemon-optional). Compare the original task output and exit status with reporting off. No GUI or SDK is required.

@@ -74,15 +74,12 @@ impl Drop for DiscoveryFileGuard {
 }
 
 pub fn discovery_path_for_endpoint(endpoint: &str) -> PathBuf {
-    let default_expanded = agent_buddy_protocol::resolve_endpoint();
+    let default_expanded =
+        agent_buddy_protocol::expand_tilde(agent_buddy_protocol::DEFAULT_ENDPOINT);
     if endpoint == agent_buddy_protocol::DEFAULT_ENDPOINT || endpoint == default_expanded {
         resolve_discovery_path()
     } else {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in endpoint.as_bytes() {
-            hash ^= u64::from(*b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
+        let hash = agent_buddy_protocol::endpoint_hash(endpoint);
         agent_buddy_protocol::resolve_runtime_dir().join(format!("buddy-daemon-{hash:016x}.json"))
     }
 }

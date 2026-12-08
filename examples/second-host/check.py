@@ -56,7 +56,7 @@ def check_mode(enabled, report_path, daemon):
     assert report["task"] == returns[0].content
     telemetry = report["telemetry"]
     if enabled:
-        # The executor verifies each decoded SSE event and the daemon's own snapshot count.
+        # The executor verifies the v2 query token, ordered event history and reduced session.
         assert telemetry["status"] == "observed", f"daemon witness: {telemetry['status']}"
     else:
         assert telemetry == {"status": "disabled"}

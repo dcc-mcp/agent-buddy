@@ -108,6 +108,7 @@ fn main() {
             .compile("agent_buddy_frame");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        println!("cargo:rustc-link-lib=framework=ApplicationServices");
     }
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"));
     let theme_path = manifest.join("theme/dcc-cua-theme.json");

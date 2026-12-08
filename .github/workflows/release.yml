@@ -7,13 +7,59 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.2.0)"
+        description: "Existing release tag (e.g. v0.3.0)"
         required: true
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+  portable-sdks:
+    name: Package installable Python and Node SDKs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and install the packed SDKs as a downstream consumer
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python scripts/check_release.py --tag "$TAG"
+          mkdir -p dist
+          python -m pip install build
+          python -m build --outdir "$PWD/dist" ./python
+          (cd js && npm pack --pack-destination ../dist)
+          python -m venv "$RUNNER_TEMP/consumer"
+          "$RUNNER_TEMP/consumer/bin/pip" install --no-deps dist/*.whl
+          mkdir -p "$RUNNER_TEMP/node-consumer"
+          npm install --prefix "$RUNNER_TEMP/node-consumer" --ignore-scripts "$PWD"/dist/*.tgz
+          cd "$RUNNER_TEMP/node-consumer"
+          "$RUNNER_TEMP/consumer/bin/python" -I -c 'from agent_buddy import BuddyClient, BuddyStatus'
+          node --input-type=module -e "import {BuddyClient} from 'agent-buddy'; import 'agent-buddy/web'; if (!BuddyClient.tryConnect) process.exit(1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-portable-sdks
+          path: dist/*
+          if-no-files-found: error
+
   build-targets:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -49,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -107,13 +153,14 @@ jobs:
 
   crates-publish:
     name: Publish SDK & Daemon to crates.io
+    needs: [verify, macos-universal2, portable-sdks]
     runs-on: ubuntu-latest
     env:
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -158,9 +205,33 @@ jobs:
           publish_crate agent-buddy-client
           publish_crate agent-buddy-daemon
 
+  pypi:
+    name: Publish Python SDK via PyPI Trusted Publishing
+    # Enable ONLY after the owning organization verifies the package and registers this publisher.
+    if: github.repository == 'dcc-mcp/agent-buddy' && vars.PYPI_TRUSTED_PUBLISHING == 'true' && github.ref_type == 'tag' && (!inputs.tag || inputs.tag == github.ref_name)
+    needs: [portable-sdks, publish]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-portable-sdks
+          path: sdk-artifacts
+      - name: Select only the tested Python distributions for this tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir python-dist
+          cp "sdk-artifacts/agent_buddy-${TAG#v}-py3-none-any.whl" "sdk-artifacts/agent_buddy-${TAG#v}.tar.gz" python-dist/
+      - uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e # v1.13.0
+        with:
+          packages-dir: python-dist/
+
   publish:
     name: Checksums, Minisign & GitHub Release
-    needs: [build-targets, macos-universal2, crates-publish]
+    needs: crates-publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -189,7 +260,7 @@ jobs:
             echo "MINISIGN_PRIVATE_KEY not configured; skipping minisign signatures"
             exit 0
           fi
-          sudo apt-get update && sudo apt-get install -y minisign || true
+          sudo apt-get update && sudo apt-get install -y minisign
           if command -v minisign >/dev/null 2>&1; then
             printf '%s\n' "$MINISIGN_PRIVATE_KEY" > /tmp/minisign.key
             chmod 600 /tmp/minisign.key
@@ -206,6 +277,15 @@ jobs:
       - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: Agent Buddy ${{ inputs.tag || github.ref_name }}
           files: artifacts/*
+          fail_on_unmatched_files: true
           draft: false
+          body: |
+            Agent Buddy speaks protocol v2. Download the archive for your OS, verify its SHA-256, then run `agent-buddy daemon --headless` and `agent-buddy status --json` from a second terminal.
+
+            The Python wheel and npm tarball below install directly with `pip` and `npm`. Rust packages are `agent-buddy-client`, `agent-buddy-protocol`, and `agent-buddy-daemon`; C++ headers are in the source tag.
+
+            See the [installation and migration guide](https://github.com/${{ github.repository }}/blob/${{ inputs.tag || github.ref_name }}/README.md) for old Windows pipe names and the distinction between native IPC writes and read-only HTTP.
           generate_release_notes: true

@@ -1209,13 +1209,16 @@ impl SwarmSkinSpec {
         }
     }
 
-    /// Parse and normalize a `dcc-cua.skin.v1` JSON string.
+    /// Parse and normalize an Agent Buddy or legacy CUA/Buddy v1 skin.
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self =
             serde_json::from_str(raw).map_err(|e| format!("invalid skin json: {e}"))?;
-        if parsed.schema != SWARM_SKIN_SCHEMA && parsed.schema != BUDDY_SKIN_SCHEMA {
+        if !matches!(
+            parsed.schema.as_str(),
+            BUDDY_SKIN_SCHEMA | SWARM_SKIN_SCHEMA | "dcc-buddy.skin.v1"
+        ) {
             return Err(format!(
-                "unsupported skin schema '{}' (expected '{SWARM_SKIN_SCHEMA}')",
+                "unsupported skin schema '{}' (expected '{BUDDY_SKIN_SCHEMA}')",
                 parsed.schema
             ));
         }
@@ -1841,16 +1844,17 @@ impl Default for SwarmCuaConfig {
 }
 
 impl SwarmCuaConfig {
-    /// Parse a `dcc-cua.config.v1` JSON string and validate/clamp all bounded fields.
+    /// Parse an Agent Buddy or legacy CUA/Buddy v1 config, validating bounded fields.
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self = serde_json::from_str(raw)
             .map_err(|err| format!("invalid dcc-cua config JSON: {err}"))?;
         if !parsed.schema.trim().is_empty()
             && parsed.schema != SWARM_CONFIG_SCHEMA
             && parsed.schema != BUDDY_CONFIG_SCHEMA
+            && parsed.schema != "dcc-buddy.config.v1"
         {
             return Err(format!(
-                "unsupported config schema '{}' (expected '{SWARM_CONFIG_SCHEMA}')",
+                "unsupported config schema '{}' (expected '{BUDDY_CONFIG_SCHEMA}')",
                 parsed.schema
             ));
         }
@@ -1864,7 +1868,10 @@ impl SwarmCuaConfig {
             .default_skin
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 512)
+            .filter(|s| {
+                !s.is_empty()
+                    && (s.len() <= 512 || (s.starts_with('{') && s.len() <= crate::MAX_FRAME_BYTES))
+            })
             .map(str::to_owned);
         self.skin_search_paths = self
             .skin_search_paths
@@ -2527,6 +2534,24 @@ mod tests {
             SwarmSkinSpec::from_preset_name("prism").unwrap().body_shape,
             SwarmBodyShape::DiamondPrism
         );
+    }
+
+    #[test]
+    fn canonical_and_legacy_skin_and_config_names_are_accepted() {
+        for namespace in ["agent-buddy", "dcc-buddy", "dcc-cua"] {
+            let mut skin = SwarmSkinSpec::voxy_default();
+            skin.schema = format!("{namespace}.skin.v1");
+            let raw = serde_json::to_string(&skin).unwrap();
+            assert_eq!(SwarmSkinSpec::from_json_str(&raw).unwrap().id, skin.id);
+            let cfg = format!(r#"{{"schema":"{namespace}.config.v1","default_skin":"orb"}}"#);
+            assert_eq!(
+                SwarmCuaConfig::from_json_str(&cfg)
+                    .unwrap()
+                    .default_skin
+                    .as_deref(),
+                Some("orb")
+            );
+        }
     }
 
     #[test]

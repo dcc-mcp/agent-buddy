@@ -1,154 +1,154 @@
-import assert from "node:assert/strict";
-import net from "node:net";
-import test from "node:test";
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { BuddyClient, BuddyRole, BuddyStatus, OravPhase, DEFAULT_ENDPOINT, resolveEndpoint } from 'agent-buddy';
 
-import {
-  BuddyClient,
-  BuddyMood,
-  BuddyPhase,
-  DEFAULT_ENDPOINT,
-  ENV_DISABLE,
-} from "../index.mjs";
-
-test("default endpoint matches current OS", () => {
-  if (process.platform === "win32") {
-    assert.equal(DEFAULT_ENDPOINT, "\\\\.\\pipe\\agent-buddy-v1");
-  } else {
-    assert.equal(DEFAULT_ENDPOINT, "~/.agent-buddy/buddy.sock");
+function env(t, values) {
+  for (const [key, value] of Object.entries(values)) {
+    const old = process.env[key];
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
   }
-});
-
-test("noop client is headless safe", async () => {
-  const client = BuddyClient.noop();
-  assert.equal(client.isConnected, false);
-  assert.equal(client.emitProgress("noop", "batch", 0, "running"), false);
-  assert.equal(client.endpoint, null);
-  assert.equal(
-    client.emitPhase(BuddyPhase.OBSERVE, { mood: BuddyMood.CURIOUS, summary: "test" }),
-    false
-  );
-  assert.equal(client.emitCursorMove("a1", 10, 20), false);
-  assert.equal(client.emitSpotlight(true, { focusWindowId: 1 }), false);
-  assert.equal(await client.ping(), false);
-
-  const ack = await client.yieldOverlay({ windowId: 0x1234 });
-  assert.deepEqual(ack, { token: 1, yielded: true, elapsedMs: 0 });
-});
-
-test("AGENT_BUDDY_DISABLE=1 forces noop", async () => {
-  const prev = process.env[ENV_DISABLE];
-  process.env[ENV_DISABLE] = "1";
-  try {
-    const client = await BuddyClient.tryConnect("tcp://127.0.0.1:1");
-    assert.equal(client.isConnected, false);
-  } finally {
-    if (prev === undefined) {
-      delete process.env[ENV_DISABLE];
-    } else {
-      process.env[ENV_DISABLE] = prev;
-    }
-  }
-});
-
-test("tcp loopback end-to-end emit, ping, yieldOverlay, restoreOverlay", async () => {
-  const received = [];
-  const server = net.createServer((socket) => {
-    let buf = "";
-    socket.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      let nl;
-      while ((nl = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        const msg = JSON.parse(line);
-        received.push(msg);
-        if (msg.cmd === "ping") {
-          socket.write(JSON.stringify({ pong: msg.token, version: "test" }) + "\n");
-        } else if (msg.cmd === "yield_overlay") {
-          socket.write(
-            JSON.stringify({ token: msg.token, yielded: true, elapsed_ms: 2 }) + "\n"
-          );
-        }
+}
+const endpoint = () => process.platform === 'win32' ? `\\\\.\\pipe\\agent-buddy-${randomUUID()}` : path.join(os.tmpdir(), `ab-${randomUUID()}.sock`);
+async function serve(t, onFrame) {
+  const address = endpoint();
+  const sockets = new Set();
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    let buffer = '';
+    socket.setEncoding('utf8').on('data', chunk => {
+      buffer += chunk;
+      let end;
+      while ((end = buffer.indexOf('\n')) !== -1) {
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        onFrame(JSON.parse(frame), socket);
       }
     });
   });
+  server.listen(address);
+  await once(server, 'listening');
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => server.close(resolve));
+  });
+  return address;
+}
 
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
+test('wire endpoint, explicit overrides and rootless tilde expansion', t => {
+  assert.equal(DEFAULT_ENDPOINT, process.platform === 'win32' ? '\\\\.\\pipe\\agent-buddy-v1' : '~/.dcc-mcp/buddy.sock');
+  env(t, { AGENT_BUDDY_ENDPOINT: ' canonical ', DCC_BUDDY_ENDPOINT: 'legacy', HOME: ' /home/one// ', USERPROFILE: '/users/two', XDG_RUNTIME_DIR: '/run/user/123' });
+  assert.equal(resolveEndpoint('explicit'), 'explicit');
+  assert.equal(resolveEndpoint(), 'canonical');
+  process.env.AGENT_BUDDY_ENDPOINT = '   ';
+  assert.equal(resolveEndpoint(), 'legacy');
+  const sock = '~/.dcc-mcp/buddy.sock';
+  assert.equal(resolveEndpoint(sock), '/home/one/.dcc-mcp/buddy.sock');
+  delete process.env.HOME;
+  assert.equal(resolveEndpoint(sock), '/users/two/.dcc-mcp/buddy.sock');
+  delete process.env.USERPROFILE;
+  assert.equal(resolveEndpoint(sock), '/run/user/123/.dcc-mcp/buddy.sock');
+  delete process.env.XDG_RUNTIME_DIR;
+  assert.equal(resolveEndpoint(sock), `${os.tmpdir().replace(/[/\\]+$/, '')}/dcc-mcp/buddy.sock`);
+});
 
-  try {
-    const client = await BuddyClient.tryConnect(`tcp://127.0.0.1:${port}`);
-    assert.equal(client.isConnected, true);
-    assert.equal(await client.ping(500), true);
+test('long Unix socket hashes exact UTF-8 paths, without normalization', { skip: process.platform === 'win32' }, t => {
+  env(t, { TMPDIR: '/tmp' });
+  const limit = '/' + 'a'.repeat(102);
+  assert.equal(resolveEndpoint(limit), limit);
+  // 109 UTF-8 bytes, with a deliberately redundant slash and non-ASCII payload.
+  assert.equal(resolveEndpoint('/case//' + 'é'.repeat(51)), '/tmp/agent-buddy-f57e9e31dc2f27c8.sock');
+  process.env.TMPDIR = '/tmp/' + 'a'.repeat(100);
+  assert.equal(resolveEndpoint('/case//' + 'é'.repeat(51)), '/tmp/agent-buddy-f57e9e31dc2f27c8.sock');
+});
 
-    assert.equal(
-      client.emitPhase(BuddyPhase.ACT, {
-        mood: BuddyMood.FOCUSED,
-        agentId: "js-agent-1",
-        appType: "chrome",
-        windowId: 42,
-        toolName: "click",
-        summary: "Clicking submit",
-      }),
-      true
-    );
-    assert.equal(
-      client.emitCursorMove("js-agent-1", 640, 360, {
-        paramOrigin: { x: 100, y: 50 },
-        label: "submit",
-      }),
-      true
-    );
-    assert.equal(
-      client.emitSpotlight(true, { focusWindowId: 42, blurWindowIds: [101, 102] }),
-      true
-    );
+test('missing, disabled and nonnative endpoints remain headless-safe', async t => {
+  env(t, { AGENT_BUDDY_DISABLE: '0', DCC_BUDDY_DISABLE: 'yes' });
+  const client = await BuddyClient.tryConnect(endpoint());
+  assert.equal(client.isConnected, false);
+  assert.equal(client.sessionStart('test', BuddyRole.LEAD, 'Lead'), false);
+  assert.equal(client.emitStatus('test', BuddyStatus.IDLE), false);
+  assert.equal(client.emitOrav('test', OravPhase.OBSERVE), false);
+  assert.equal(client.sessionEnd('test'), false);
+  assert.equal(await client.ping(), false);
+  assert.equal(await client.query(), null);
+  assert.equal((await client.yieldOverlay()).yielded, true);
+  assert.equal(client.restoreOverlay(1), false);
+  assert.equal((await BuddyClient.tryConnect('tcp://127.0.0.1:9')).isConnected, false);
+  client.close();
+  const live = await serve(t, () => {});
+  process.env.AGENT_BUDDY_DISABLE = ' ';
+  assert.equal((await BuddyClient.tryConnect(live)).isConnected, false);
+  process.env.AGENT_BUDDY_DISABLE = 'On';
+  assert.equal((await BuddyClient.tryConnect(live)).isConnected, false);
+  process.env.AGENT_BUDDY_DISABLE = '0';
+  const enabled = await BuddyClient.tryConnect(live);
+  assert.equal(enabled.isConnected, true);
+  enabled.close();
+});
 
-    assert.equal(client.emitAction("rig", "mcp", "keyframe", { label: "Frame 12" }), true);
-    assert.equal(client.emitAction("rig", "mcp", "keyframe", { target: { x: 10, y: 2 } }), false);
-    assert.equal(client.emitAction(" ", "cli", "command"), false);
-    assert.equal(client.emitAction("agent", "cli", "command", { label: "é".repeat(129) }), false);
-    assert.equal(client.emitProgress("agent", "é".repeat(65), 2, "running"), false);
-    assert.equal(client.emitProgress("agent", "task", 0, "running", { unit: "é".repeat(33) }), false);
-    assert.equal(client.emitProgress("rig", "bake", 2, "failed", { total: 3, unit: "frames" }), true);
-    assert.equal(client.emitProgress("rig", "bake", 2, "succeeded", { total: 3 }), false);
-    const ack = await client.yieldOverlay({ windowId: 42, timeoutMs: 500 });
-    assert.equal(ack.yielded, true);
-    assert.equal(ack.elapsedMs, 2);
-    assert.equal(client.restoreOverlay(ack.token), true);
+test('v2 lifecycle, raw event, query and capture handoff over native IPC', async t => {
+  const frames = [];
+  const snapshot = { protocol_version: 2, seq: 4, timestamp_ms: 10, yielded: false, aggregate_status: 'busy', sessions: [], recent_events: [] };
+  const address = await serve(t, (f, socket) => {
+    frames.push(f);
+    if (f.cmd === 'ping') socket.write(JSON.stringify({ pong: f.token, version: '0.3.0', protocol_version: 2, pid: 1 }) + '\n');
+    if (f.cmd === 'query') socket.write(JSON.stringify({ token: f.token, snapshot }) + '\n');
+    if (f.cmd === 'yield_overlay') socket.write(JSON.stringify({ token: f.token, yielded: true, elapsed_ms: 3 }) + '\n');
+  });
+  env(t, { AGENT_BUDDY_DISABLE: '0', AGENT_BUDDY_ENDPOINT: '', DCC_BUDDY_ENDPOINT: address });
+  const client = await BuddyClient.tryConnect();
+  t.after(() => client.close());
+  assert.equal(client.endpoint, address);
+  assert.ok(client.sessionStart('root'));
+  assert.equal(client.sessionStart('bad', 'bogus'), false);
+  assert.equal(client.emitStatus('bad', 'working'), false);
+  assert.equal(client.emitOrav('bad', 'standby'), false);
+  assert.ok(client.sessionStart('code-1', BuddyRole.CODE, 'Café', { parent: 'root', dccType: 'editor' }));
+  assert.ok(client.emitStatus('code-1', BuddyStatus.BUSY, { detail: 'Checking imports', progress: 0.5 }));
+  assert.ok(client.emitOrav('code-1', OravPhase.ACT, { ok: false }));
+  assert.ok(client.emit({ type: 'focus', session: 'code-1', target: { hwnd: 42 } }));
+  assert.equal(client.emit({ type: 'progress' }), false);
+  assert.equal(client.emitStatus('code-1', BuddyStatus.BUSY, { detail: 'é'.repeat(131072) }), false);
+  assert.deepEqual(await client.query('code-1', 1000), snapshot);
+  const ack = await client.yieldOverlay({ hwnd: 42, timeoutMs: 1000, ttlMs: 600 });
+  assert.deepEqual(ack, { token: 2, yielded: true, elapsedMs: 3 });
+  assert.ok(client.restoreOverlay(ack.token));
+  assert.ok(client.sessionEnd('code-1'));
+  assert.equal(await client.ping(1000), true); // ordered after prior writes
+  const emit = event => ({ cmd: 'emit', protocol_version: 2, event });
+  assert.deepEqual(frames, [
+    emit({ type: 'session_start', session: 'root', role: 'lead', label: 'root' }),
+    emit({ type: 'session_start', session: 'code-1', role: 'code', label: 'Café', parent: 'root', dcc_type: 'editor' }),
+    emit({ type: 'status', session: 'code-1', status: 'busy', detail: 'Checking imports', progress: 0.5 }),
+    emit({ type: 'orav', session: 'code-1', phase: 'act', ok: false }),
+    emit({ type: 'focus', session: 'code-1', target: { hwnd: 42 } }),
+    { cmd: 'query', protocol_version: 2, token: 1, session: 'code-1' },
+    { cmd: 'yield_overlay', protocol_version: 2, token: 2, hwnd: 42, timeout_ms: 1000, ttl_ms: 600 },
+    { cmd: 'restore_overlay', protocol_version: 2, token: 2 },
+    emit({ type: 'session_end', session: 'code-1' }),
+    { cmd: 'ping', token: 3 },
+  ]);
+});
 
-    // Wait briefly for server to receive async emit frames
-    const deadline = Date.now() + 1000;
-    while (received.length < 8 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
-
-    const emitPhaseMsg = received.find(
-      (m) => m.cmd === "emit" && m.event?.type === "phase"
-    );
-    assert.ok(emitPhaseMsg);
-    assert.equal(emitPhaseMsg.event.app_type, "chrome");
-    assert.equal(emitPhaseMsg.event.window_id, 42);
-
-    const cursorMsg = received.find(
-      (m) => m.cmd === "emit" && m.event?.type === "cursor_move"
-    );
-    assert.ok(cursorMsg);
-    assert.deepEqual(cursorMsg.event.target, { x: 640, y: 360 });
-
-    assert.deepEqual(received.find((m) => m.event?.type === "action"), {
-      cmd: "emit", protocol_version: 1,
-      event: { type: "action", agent_id: "rig", source: "mcp", kind: "keyframe", label: "Frame 12" },
-    });
-    assert.deepEqual(received.find((m) => m.event?.type === "progress")?.event, {
-      type: "progress", agent_id: "rig", task_id: "bake", completed: 2, total: 3, status: "failed", unit: "frames",
-    });
-    const restoreMsg = received.find((m) => m.cmd === "restore_overlay");
-    assert.ok(restoreMsg);
-    assert.equal(restoreMsg.token, ack.token);
-
-    client.close();
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
+test('match concurrent and late replies by token across JSONL chunk boundaries', async t => {
+  env(t, { AGENT_BUDDY_DISABLE: '0' });
+  const address = await serve(t, (f, socket) => {
+    if (f.cmd !== 'ping') return;
+    // Token 1 has already timed out. Answer concurrent requests in reverse order.
+    const line = JSON.stringify({ token: f.token - 1, snapshot: { label: 'Café' } }) + '\n';
+    const data = Buffer.from(`{"token":1,"snapshot":{}}\n{"pong":${f.token},"protocol_version":2}\n${line}`);
+    const boundary = data.indexOf(Buffer.from('é')) + 1;
+    socket.write(data.subarray(0, boundary), () => socket.write(data.subarray(boundary)));
+  });
+  const client = await BuddyClient.tryConnect(address);
+  t.after(() => client.close());
+  assert.equal(await client.query('timeout', 20), null);
+  assert.deepEqual(await Promise.all([client.query('ready', 1000), client.ping(1000)]), [{ label: 'Café' }, true]);
 });

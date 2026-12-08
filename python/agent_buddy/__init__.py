@@ -1,4 +1,4 @@
-"""Zero-dependency cross-platform Python IPC SDK for agent-buddy (RFC-0002 v2+).
+"""Zero-dependency cross-platform Python IPC SDK for Agent Buddy (RFC-0002 v2+).
 
 Re-exports the public API from :mod:`agent_buddy.client` so callers can use
 either ``import agent_buddy`` or ``from agent_buddy.client import BuddyClient``.
@@ -74,11 +74,18 @@ from .client import (
     yield_overlay,
 )
 from .client import __all__ as _CLIENT_ALL
-from .obs_privacy import (
-    ObsPrivacyDirector,
-    ObsSelectivePrivacyStage,
-    ObsTransitionPrivacyVeil,
-)
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .obs_privacy import ObsPrivacyDirector, ObsSelectivePrivacyStage, ObsTransitionPrivacyVeil
+
+
+def __getattr__(name: str):
+    # Import the optional recording integration only for consumers who use it.
+    if name in {"ObsPrivacyDirector", "ObsSelectivePrivacyStage", "ObsTransitionPrivacyVeil"}:
+        from . import obs_privacy
+        return getattr(obs_privacy, name)
+    raise AttributeError(name)
 
 __all__ = list(_CLIENT_ALL) + [
     "ObsPrivacyDirector",

@@ -29,7 +29,7 @@ test('Visual roster mirrors the actual eight Rust role records including accesso
  assert.deepEqual(Object.keys(spec.roles).sort(),[...ids].sort());
  const blocks=[...rust.matchAll(/Self::(\w+)\s*=>\s*BuddyRoleSpec\s*\{([^}]+)\}/g)];assert.equal(blocks.length,ids.length);
  for(const [,variant,body] of blocks){const id=variant.toLowerCase(),t=spec.roles[id];
-   assert.equal(t.primary,body.match(/primary_hex:\s*"([^"]+)"/)[1]);assert.equal(t.bevel,body.match(/bevel_hex:\s*"([^"]+)"/)[1]);
+   assert.equal(t.primary,body.match(/primary_hex:\s*"([^"]+)"/)[1]);assert.equal(t.runtimeBevel,body.match(/bevel_hex:\s*"([^"]+)"/)[1]);
    const prop=body.match(/accessory:\s*BuddyAccessory::(\w+)/)[1].replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase();assert.equal(t.accessory,prop);
    assert.equal(t.radiusPt,+body.match(/default_radius_pt:\s*(\d+)/)[1]);assert.ok(spec.geometry.fold.silhouettes[t.silhouette]);
    assert.ok(guide.includes(`\`${id}\` | \`${t.primary}\` / \`${t.bevel}\``),`handbook color drift for ${id}`);

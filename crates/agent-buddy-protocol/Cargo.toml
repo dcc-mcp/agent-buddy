@@ -10,7 +10,7 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 authors.workspace = true
-description = "Wire protocol types and IPC endpoint constants for agent-buddy"
+description = "Shared Agent Buddy v2 event, status, session and local IPC types"
 
 [dependencies]
 serde = { workspace = true }

@@ -3,7 +3,7 @@
 //!
 //! Precedence (highest -> lowest):
 //! 1. CLI flags (`--skin`, `--skin-dir`, `--cursor-scale`, `--font-scale`, ...)
-//! 2. Environment variables (`DCC_CUA_HOME`, `DCC_CUA_CONFIG`, `DCC_CUA_SKIN*`,
+//! 2. Environment variables: `AGENT_BUDDY_*` takes precedence over `DCC_BUDDY_*`, then `DCC_CUA_*` (`DCC_CUA_HOME`, `DCC_CUA_CONFIG`, `DCC_CUA_SKIN*`,
 //!    `DCC_CUA_SKIN_PATHS`, `DCC_CUA_CODEX_PETS_DIR`, `DCC_CUA_CURSOR_SCALE`,
 //!    `DCC_CUA_FONT_SCALE`, `DCC_CUA_ADAPTIVE_RESOLUTION`, `DCC_CUA_REFERENCE_HEIGHT`,
 //!    `DCC_CUA_DOCK`, `DCC_CUA_CURSOR_STYLE`)
@@ -161,7 +161,7 @@ pub fn user_home_dir() -> Option<PathBuf> {
 /// `env::var_os("DCC_CUA_HOME")` -> fallback `~/.dcc-cua`.
 #[must_use]
 pub fn resolve_cua_home_dir() -> Option<PathBuf> {
-    if let Some(raw) = std::env::var_os("DCC_CUA_HOME")
+    if let Some(raw) = overlay_env_path("HOME")
         && !raw.is_empty()
     {
         return Some(expand_tilde_path(Path::new(&raw)));
@@ -206,8 +206,26 @@ fn push_unique_path(list: &mut Vec<PathBuf>, candidate: PathBuf) {
     }
 }
 
-fn parse_env_path_list(var_name: &str) -> Vec<PathBuf> {
-    let Some(raw) = std::env::var_os(var_name) else {
+const ENV_PREFIXES: [&str; 3] = ["AGENT_BUDDY_", "DCC_BUDDY_", "DCC_CUA_"];
+
+fn overlay_env(suffix: &str) -> Option<(String, String)> {
+    ENV_PREFIXES.iter().find_map(|prefix| {
+        let key = format!("{prefix}{suffix}");
+        let value = std::env::var(&key).ok().filter(|v| !v.trim().is_empty())?;
+        Some((format!("env:{key}"), value))
+    })
+}
+
+// Path-valued settings must continue to support non-Unicode filenames on Unix.
+fn overlay_env_path(suffix: &str) -> Option<std::ffi::OsString> {
+    ENV_PREFIXES.iter().find_map(|prefix| {
+        std::env::var_os(format!("{prefix}{suffix}"))
+            .filter(|v| !v.to_string_lossy().trim().is_empty())
+    })
+}
+
+fn parse_env_path_list(suffix: &str) -> Vec<PathBuf> {
+    let Some(raw) = overlay_env_path(suffix) else {
         return Vec::new();
     };
     if raw.is_empty() {
@@ -310,7 +328,7 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         .config_path
         .clone()
         .or_else(|| {
-            std::env::var_os("DCC_CUA_CONFIG")
+            overlay_env_path("CONFIG")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         })
@@ -376,115 +394,67 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         merged = merged.merge_overlay(cfg);
     }
 
-    // Layer 3: Environment variables (`DCC_CUA_*`)
+    // Layer 3: First nonempty namespace wins; inline JSON, then path, then preset.
     let mut env_layer = SwarmCuaConfig::default();
-    if let Ok(v) = std::env::var("DCC_CUA_SKIN")
-        && !v.trim().is_empty()
-    {
-        env_layer.default_skin = Some(v.trim().to_owned());
-        sources.insert("default_skin".to_owned(), "env:DCC_CUA_SKIN".to_owned());
+    if let Some((key, skin)) = ENV_PREFIXES.iter().find_map(|prefix| {
+        ["SKIN_JSON", "SKIN_PATH", "SKIN"]
+            .iter()
+            .find_map(|suffix| {
+                let key = format!("{prefix}{suffix}");
+                let value = std::env::var(&key).ok().filter(|v| !v.trim().is_empty())?;
+                Some((key, value.trim().to_owned()))
+            })
+    }) {
+        env_layer.default_skin = Some(skin);
+        sources.insert("default_skin".to_owned(), format!("env:{key}"));
     }
-    if let Ok(v) = std::env::var("DCC_CUA_SKIN_PATH")
-        && !v.trim().is_empty()
-    {
-        env_layer.default_skin = Some(v.trim().to_owned());
-        sources.insert(
-            "default_skin".to_owned(),
-            "env:DCC_CUA_SKIN_PATH".to_owned(),
-        );
-    }
-    if let Ok(v) = std::env::var("DCC_CUA_SKIN_JSON")
-        && !v.trim().is_empty()
-    {
-        env_layer.default_skin = Some(v.trim().to_owned());
-        sources.insert(
-            "default_skin".to_owned(),
-            "env:DCC_CUA_SKIN_JSON".to_owned(),
-        );
-    }
-    if let Ok(v) = std::env::var("DCC_CUA_CURSOR_STYLE")
+    if let Some((source, v)) = overlay_env("CURSOR_STYLE")
         && let Some(style) = parse_cursor_style_str(&v)
     {
         env_layer.cursor_style = Some(style);
-        sources.insert(
-            "cursor_style".to_owned(),
-            "env:DCC_CUA_CURSOR_STYLE".to_owned(),
-        );
+        sources.insert("cursor_style".to_owned(), source);
     }
-    if let Ok(v) = std::env::var("DCC_CUA_DOCK")
+    if let Some((source, v)) = overlay_env("DOCK")
         && let Some(dock) = parse_dock_mode_str(&v)
     {
         env_layer.dock = Some(dock);
-        sources.insert("dock".to_owned(), "env:DCC_CUA_DOCK".to_owned());
+        sources.insert("dock".to_owned(), source);
     }
-    if let Ok(v) = std::env::var("DCC_CUA_LOD")
+    if let Some((source, v)) = overlay_env("LOD")
         && let Some(lod) = parse_lod_str(&v)
     {
         env_layer.lod = Some(lod);
-        sources.insert("lod".to_owned(), "env:DCC_CUA_LOD".to_owned());
+        sources.insert("lod".to_owned(), source);
     }
-    if let Ok(v) = std::env::var("DCC_CUA_CURSOR_SCALE")
+    if let Some((source, v)) = overlay_env("CURSOR_SCALE")
         && let Ok(parsed) = v.trim().parse::<f32>()
     {
         env_layer.cursor_scale = Some(parsed);
-        sources.insert(
-            "cursor_scale".to_owned(),
-            "env:DCC_CUA_CURSOR_SCALE".to_owned(),
-        );
+        sources.insert("cursor_scale".to_owned(), source);
     }
-    if let Ok(v) = std::env::var("DCC_CUA_FONT_SCALE")
+    if let Some((source, v)) = overlay_env("FONT_SCALE")
         && let Ok(parsed) = v.trim().parse::<f32>()
     {
         env_layer.font_scale = Some(parsed);
-        sources.insert("font_scale".to_owned(), "env:DCC_CUA_FONT_SCALE".to_owned());
+        sources.insert("font_scale".to_owned(), source);
     }
-    if let Ok(v) = std::env::var("DCC_CUA_ADAPTIVE_RESOLUTION")
+    if let Some((source, v)) = overlay_env("ADAPTIVE_RESOLUTION")
         && let Some(flag) = parse_bool_str(&v)
     {
         env_layer.adaptive_resolution = Some(flag);
-        sources.insert(
-            "adaptive_resolution".to_owned(),
-            "env:DCC_CUA_ADAPTIVE_RESOLUTION".to_owned(),
-        );
+        sources.insert("adaptive_resolution".to_owned(), source);
     }
-    if let Ok(v) = std::env::var("DCC_CUA_REFERENCE_HEIGHT")
+    if let Some((source, v)) = overlay_env("REFERENCE_HEIGHT")
         && let Ok(h) = v.trim().parse::<u32>()
     {
         env_layer.reference_height = Some(h);
-        sources.insert(
-            "reference_height".to_owned(),
-            "env:DCC_CUA_REFERENCE_HEIGHT".to_owned(),
-        );
+        sources.insert("reference_height".to_owned(), source);
     }
-    if let Ok(v) = std::env::var("DCC_CUA_HUD_TITLE")
+    if let Some((source, v)) = overlay_env("HUD_TITLE")
         && !v.trim().is_empty()
     {
         env_layer.hud_title = Some(v);
-        sources.insert("hud_title".to_owned(), "env:DCC_CUA_HUD_TITLE".to_owned());
-    }
-    if let Ok(v) = std::env::var("AGENT_BUDDY_SKIN")
-        && !v.trim().is_empty()
-    {
-        env_layer.default_skin = Some(v.trim().to_owned());
-        sources.insert("default_skin".to_owned(), "env:AGENT_BUDDY_SKIN".to_owned());
-    }
-    if let Ok(v) = std::env::var("AGENT_BUDDY_SKIN_PATH")
-        && !v.trim().is_empty()
-    {
-        env_layer.default_skin = Some(v.trim().to_owned());
-        sources.insert(
-            "default_skin".to_owned(),
-            "env:AGENT_BUDDY_SKIN_PATH".to_owned(),
-        );
-    }
-    if let Ok(v) = std::env::var("AGENT_BUDDY_SKIN_JSON")
-        && !v.trim().is_empty()
-    {
-        env_layer.default_skin = Some(v.trim().to_owned());
-        sources.insert(
-            "default_skin".to_owned(),
-            "env:AGENT_BUDDY_SKIN_JSON".to_owned(),
-        );
+        sources.insert("hud_title".to_owned(), source);
     }
     merged = merged.merge_overlay(env_layer);
 
@@ -543,10 +513,10 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
     for dir in &overrides.skin_dirs {
         push_unique_path(&mut skin_search_paths, dir.clone());
     }
-    for dir in parse_env_path_list("DCC_CUA_SKIN_PATHS") {
+    for dir in parse_env_path_list("SKIN_PATHS") {
         push_unique_path(&mut skin_search_paths, dir);
     }
-    for dir in parse_env_path_list("DCC_CUA_SKIN_DIRS") {
+    for dir in parse_env_path_list("SKIN_DIRS") {
         push_unique_path(&mut skin_search_paths, dir);
     }
     for dir in &merged.skin_search_paths {
@@ -572,7 +542,7 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
     for dir in &overrides.codex_pet_dirs {
         push_unique_path(&mut codex_pet_paths, dir.clone());
     }
-    for dir in parse_env_path_list("DCC_CUA_CODEX_PETS_DIR") {
+    for dir in parse_env_path_list("CODEX_PETS_DIR") {
         push_unique_path(&mut codex_pet_paths, dir);
     }
     for dir in &merged.codex_pet_paths {

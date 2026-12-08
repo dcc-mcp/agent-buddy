@@ -217,13 +217,18 @@ pub fn now_ms() -> u64 {
 pub struct InstanceLockGuard {
     _file: File,
     lock_path: PathBuf,
+    #[cfg(unix)]
     endpoint_to_cleanup: Option<PathBuf>,
 }
 
 impl Drop for InstanceLockGuard {
     fn drop(&mut self) {
+        #[cfg(unix)]
         if let Some(ref sock) = self.endpoint_to_cleanup {
-            let _ = std::fs::remove_file(sock);
+            use std::os::unix::fs::FileTypeExt;
+            if std::fs::symlink_metadata(sock).is_ok_and(|m| m.file_type().is_socket()) {
+                let _ = std::fs::remove_file(sock);
+            }
         }
         let _ = std::fs::remove_file(&self.lock_path);
     }
@@ -235,11 +240,7 @@ pub enum LockAcquisition {
 }
 
 pub fn guardian_lock_path_for_endpoint(endpoint: &str) -> PathBuf {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in endpoint.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
+    let hash = agent_buddy_protocol::endpoint_hash(endpoint);
     resolve_runtime_dir().join(format!("buddy-guardian-{hash:016x}.lock"))
 }
 
@@ -249,20 +250,18 @@ pub fn try_acquire_guardian_lock(endpoint: &str) -> Option<InstanceLockGuard> {
     Some(InstanceLockGuard {
         _file: file,
         lock_path,
+        #[cfg(unix)]
         endpoint_to_cleanup: None,
     })
 }
 
 pub fn lock_path_for_endpoint(endpoint: &str) -> PathBuf {
-    let default_expanded = agent_buddy_protocol::resolve_endpoint();
+    let default_expanded =
+        agent_buddy_protocol::expand_tilde(agent_buddy_protocol::DEFAULT_ENDPOINT);
     if endpoint == DEFAULT_ENDPOINT || endpoint == default_expanded {
         resolve_lock_path()
     } else {
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in endpoint.as_bytes() {
-            hash ^= u64::from(*b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
+        let hash = agent_buddy_protocol::endpoint_hash(endpoint);
         resolve_runtime_dir().join(format!("buddy-daemon-{hash:016x}.lock"))
     }
 }
@@ -340,20 +339,33 @@ pub fn acquire_or_adopt(endpoint: &str) -> io::Result<LockAcquisition> {
                 if let Some(parent) = sock.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                if sock.exists() {
-                    if let Some(pong) = probe_existing_daemon(endpoint) {
-                        return Ok(LockAcquisition::Adopted(pong));
+                match std::fs::symlink_metadata(&sock) {
+                    Ok(meta) => {
+                        use std::os::unix::fs::FileTypeExt;
+                        if !meta.file_type().is_socket() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::AlreadyExists,
+                                format!(
+                                    "refusing to replace non-socket endpoint '{}'",
+                                    sock.display()
+                                ),
+                            ));
+                        }
+                        if let Some(pong) = probe_existing_daemon(endpoint) {
+                            return Ok(LockAcquisition::Adopted(pong));
+                        }
+                        std::fs::remove_file(&sock)?;
                     }
-                    let _ = std::fs::remove_file(&sock);
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
                 }
                 Some(sock)
             };
-            #[cfg(windows)]
-            let endpoint_to_cleanup = None;
 
             Ok(LockAcquisition::Acquired(InstanceLockGuard {
                 _file: file,
                 lock_path,
+                #[cfg(unix)]
                 endpoint_to_cleanup,
             }))
         }

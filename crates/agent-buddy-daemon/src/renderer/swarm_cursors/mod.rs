@@ -30,7 +30,7 @@ pub use config::{
 };
 
 /// Window title used by the native Swarm Cursor overlay window.
-pub const OVERLAY_WINDOW_TITLE: &str = "DCC Buddy Overlay";
+pub const OVERLAY_WINDOW_TITLE: &str = "Agent Buddy Overlay";
 
 /// Configuration for one window-bound Swarm Cursor overlay instance.
 #[derive(Debug, Clone, PartialEq)]

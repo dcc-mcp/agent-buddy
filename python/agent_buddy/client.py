@@ -1,8 +1,7 @@
-"""Zero-dependency cross-platform Python IPC SDK for agent-buddy (RFC-0002 v2+).
+"""Zero-dependency cross-platform Python IPC SDK for Agent Buddy (RFC-0002 v2+).
 
-Designed for DCC Python runtimes (Maya 2022+ / Python 3.7+, Blender, Houdini,
-3ds Max, Unreal, Nuke) and agent hosts where blocking the main thread or holding
-the GIL on IPC is unacceptable.
+For CLI tools, desktop apps, agent frameworks and creative hosts. Fire-and-forget
+events use a bounded queue and a background writer; no GUI or framework imports.
 
 Transport:
   - Windows: ``\\\\.\\pipe\\agent-buddy-v1`` via pure-stdlib ``ctypes`` overlapped
@@ -17,12 +16,10 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-import hashlib
 import json
 import math
 import os
 import queue
-import shutil
 import socket
 import subprocess
 import sys
@@ -512,7 +509,11 @@ def _shorten_unix_socket_path(path: str) -> str:
     encoded = path.encode("utf-8", errors="surrogateescape")
     if len(encoded) <= 103:
         return path
-    digest = hashlib.sha256(encoded).hexdigest()[:16]
+    # Shared with the Rust, Node and C++ resolvers: FNV-1a over UTF-8 bytes.
+    value = 0xCBF29CE484222325
+    for byte in encoded:
+        value = ((value ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    digest = "{:016x}".format(value)
     try:
         tmp_base = tempfile.gettempdir().rstrip("/\\")
     except Exception:
@@ -523,10 +524,21 @@ def _shorten_unix_socket_path(path: str) -> str:
     return "/tmp/agent-buddy-{}.sock".format(digest)
 
 
+def _setting(suffix: str) -> str:
+    """The first non-blank canonical or 0.2 setting, in that order."""
+    for prefix in ("AGENT_BUDDY_", "DCC_BUDDY_"):
+        value = os.environ.get(prefix + suffix, "").strip()
+        if value:
+            return value
+    return ""
+
+
 def resolve_endpoint() -> str:
     """Resolve the active IPC endpoint safely even in rootless Docker/CI containers."""
-    raw = os.environ.get(ENV_ENDPOINT, "").strip()
-    target = raw if raw else DEFAULT_ENDPOINT
+    return _expand_endpoint(_setting("ENDPOINT") or DEFAULT_ENDPOINT)
+
+
+def _expand_endpoint(target: str) -> str:
     if target.startswith("~/"):
         rest = target[2:]
         home = ""
@@ -535,13 +547,6 @@ def resolve_endpoint() -> str:
             if val:
                 home = val
                 break
-        if not home:
-            try:
-                expanded = os.path.expanduser("~").strip().rstrip("/\\")
-                if expanded and not expanded.startswith("~"):
-                    home = expanded
-            except Exception:
-                home = ""
         if home:
             return _shorten_unix_socket_path("{}/{}".format(home, rest))
         xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip().rstrip("/\\")
@@ -557,9 +562,12 @@ def resolve_endpoint() -> str:
     return _shorten_unix_socket_path(target)
 
 
+def _flag(suffix: str) -> bool:
+    return _setting(suffix).lower() in {"1", "true", "yes", "on"}
+
+
 def _is_disabled_by_env() -> bool:
-    val = os.environ.get(ENV_DISABLE, "").strip().lower()
-    return val in {"1", "true", "yes"}
+    return _flag("DISABLE")
 
 
 class _BaseTransport:
@@ -984,6 +992,13 @@ class _IpckitFrameTransport(_BaseTransport):
 
 def _open_best_transport(endpoint: str) -> _BaseTransport:
     """Prefer native ``ipckit.LocalFrameStream`` when installed; else stdlib."""
+    if (
+        not endpoint
+        or "://" in endpoint
+        or "\0" in endpoint
+        or (sys.platform == "win32" and not endpoint.lower().startswith("\\\\.\\pipe\\"))
+    ):
+        raise OSError("expected a local named pipe or Unix-domain socket endpoint")
     try:
         import ipckit as _ipckit  # type: ignore[import-not-found]
 
@@ -1000,38 +1015,43 @@ def _open_best_transport(endpoint: str) -> _BaseTransport:
     return _OsTransport(endpoint)
 
 
+def _open_pair(endpoint: str) -> Tuple[_BaseTransport, _BaseTransport]:
+    emit_transport = _open_best_transport(endpoint)
+    try:
+        return emit_transport, _open_best_transport(endpoint)
+    except BaseException:
+        emit_transport.close()
+        raise
+
+
 def _should_auto_ensure_daemon() -> bool:
-    if _is_disabled_by_env():
-        return False
-    auto_env = os.environ.get("AGENT_BUDDY_AUTO_ENSURE", "").strip().lower()
-    if auto_env in ("0", "false", "no"):
-        return False
-    headless_env = os.environ.get("AGENT_BUDDY_HEADLESS", "").strip().lower()
-    if headless_env in ("1", "true", "yes"):
+    if _is_disabled_by_env() or not _flag("AUTO_ENSURE") or _flag("HEADLESS"):
         return False
     if sys.platform.startswith("linux"):
-        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        if not any(os.environ.get(k, "").strip() for k in ("DISPLAY", "WAYLAND_DISPLAY")):
             return False
     return True
 
 
 def _find_daemon_executable() -> Optional[str]:
-    explicit = os.environ.get("AGENT_BUDDY_DAEMON_BIN", "").strip()
-    if explicit and os.path.isfile(explicit):
-        return explicit
-    bin_name = "agent-buddy-daemon.exe" if sys.platform == "win32" else "agent-buddy-daemon"
-    candidates: List[str] = []
+    explicit = _setting("DAEMON_BIN")
+    if explicit:
+        return explicit if os.path.isfile(explicit) else None
+    directories: List[str] = []
     if sys.platform == "win32":
-        local_app = os.environ.get("LOCALAPPDATA", "")
+        local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
-            candidates.append(os.path.join(local_app, "dcc-mcp", "bin", bin_name))
-    home = os.path.expanduser("~")
+            directories.append(os.path.join(local_app, "dcc-mcp", "bin"))
+    home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
     if home:
-        candidates.append(os.path.join(home, ".dcc-mcp", "bin", bin_name))
-    for c in candidates:
-        if os.path.isfile(c):
-            return c
-    return shutil.which(bin_name)
+        directories.append(os.path.join(home, ".dcc-mcp", "bin"))
+    directories.extend(d for d in os.get_exec_path() if os.path.isabs(d))
+    suffix = ".exe" if sys.platform == "win32" else ""
+    for directory in directories:
+        candidate = os.path.join(directory, "agent-buddy-daemon" + suffix)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
 
 def _spawn_guardian_daemon_silent(endpoint: str) -> None:
@@ -1096,7 +1116,8 @@ class BuddySession:
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
         if exc_type is not None:
-            detail = str(exc_val) if exc_val is not None and str(exc_val) else exc_type.__name__
+            # Exception text can contain paths, commands, credentials or user input.
+            detail = exc_type.__name__
             self._client.emit_status(
                 self.session_id,
                 BuddyStatus.FAILED,
@@ -1499,13 +1520,8 @@ class BuddyClient:
         if strict:
             if _is_disabled_by_env():
                 raise OSError("agent-buddy disabled via AGENT_BUDDY_DISABLE")
-            target = endpoint if endpoint is not None else resolve_endpoint()
-            emit_t = _open_best_transport(target)
-            try:
-                sync_t = _open_best_transport(target)
-            except BaseException:
-                emit_t.close()
-                raise
+            target = _expand_endpoint(endpoint) if endpoint is not None else resolve_endpoint()
+            emit_t, sync_t = _open_pair(target)
             return cls(
                 endpoint=target,
                 emit_transport=emit_t,
@@ -1521,15 +1537,10 @@ class BuddyClient:
         if _is_disabled_by_env():
             return cls.noop()
         is_default = endpoint is None
-        target = endpoint if endpoint is not None else resolve_endpoint()
+        target = _expand_endpoint(endpoint) if endpoint is not None else resolve_endpoint()
         auto_ensure = is_default and _should_auto_ensure_daemon()
         try:
-            emit_t = _open_best_transport(target)
-            try:
-                sync_t = _open_best_transport(target)
-            except BaseException:
-                emit_t.close()
-                raise
+            emit_t, sync_t = _open_pair(target)
             return cls(
                 endpoint=target,
                 emit_transport=emit_t,
@@ -1543,9 +1554,10 @@ class BuddyClient:
                 auto_reconnect=True,
                 auto_ensure=auto_ensure,
             )
-            client._next_reconnect_mono = time.monotonic() + 0.25
             if auto_ensure:
                 client._maybe_schedule_reconnect()
+            else:
+                client._next_reconnect_mono = time.monotonic() + 0.25
             return client
 
     def _maybe_schedule_reconnect(self) -> None:
@@ -1565,35 +1577,29 @@ class BuddyClient:
                 ep = self._endpoint
                 if not ep:
                     return
-                pair = None
                 try:
-                    e_t = _open_best_transport(ep)
-                    try:
-                        s_t = _open_best_transport(ep)
-                        pair = (e_t, s_t)
-                    except BaseException:
-                        e_t.close()
-                except Exception:
-                    pair = None
-                if pair is None and self._auto_ensure:
+                    pair = _open_pair(ep)
+                except OSError:
+                    if not self._auto_reconnect or not self._auto_ensure:
+                        return
                     _spawn_guardian_daemon_silent(ep)
                     time.sleep(0.18)
                     try:
-                        e_t = _open_best_transport(ep)
-                        try:
-                            s_t = _open_best_transport(ep)
-                            pair = (e_t, s_t)
-                        except BaseException:
-                            e_t.close()
-                    except Exception:
-                        pair = None
-                if pair is not None:
-                    e_t, s_t = pair
-                    with self._sync_lock:
-                        self._emit_transport = e_t
-                        self._sync_transport = s_t
-                        if self._start_worker(e_t):
-                            self._connected = True
+                        pair = _open_pair(ep)
+                    except OSError:
+                        return
+                e_t, s_t = pair
+                with self._sync_lock:
+                    if not self._auto_reconnect:  # close() won the race.
+                        e_t.close()
+                        s_t.close()
+                        return
+                    if self._sync_transport is not None:
+                        self._sync_transport.close()
+                    self._sync_transport = s_t
+                    self._emit_transport = e_t
+                    self._connected = True
+                    self._start_worker(e_t)
             finally:
                 with self._reconn_lock:
                     self._reconnecting = False
@@ -1613,67 +1619,52 @@ class BuddyClient:
         return self._endpoint if self._connected else None
 
     def _emit_worker(self, transport: _BaseTransport, q: queue.Queue) -> None:
-        while self._connected:
-            try:
-                frame = q.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            if frame is None:
-                break
-            try:
-                transport.write_frame(frame)
-            except OSError:
-                self._connected = False
-                transport.close()
-                break
         try:
+            while self._connected and self._emit_transport is transport:
+                try:
+                    frame = q.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+                try:
+                    if frame is None:
+                        break
+                    transport.write_frame(frame)
+                except OSError:
+                    if self._emit_transport is transport:
+                        self._connected = False
+                    break
+                finally:
+                    q.task_done()
+        finally:
             transport.close()
-        except Exception:
-            pass
 
     def flush(self, timeout_s: float = 1.0) -> bool:
-        """Wait until all queued fire-and-forget frames have been drained by the worker."""
+        """Wait for the writer, including its in-flight frame; not a daemon ACK."""
         q = self._queue
         if q is None:
             return True
-        deadline = time.monotonic() + max(0.0, timeout_s)
-        while not q.empty() and time.monotonic() < deadline:
-            time.sleep(0.005)
-        return q.empty()
+        # Equivalent to Queue.join(), with a caller-controlled deadline.
+        with q.all_tasks_done:
+            drained = q.all_tasks_done.wait_for(
+                lambda: q.unfinished_tasks == 0, max(0.0, timeout_s)
+            )
+        return drained and self._connected
 
     def close(self) -> None:
-        """Close underlying IPC transports and stop the background emit worker."""
-        self._auto_reconnect = False
-        self._connected = False
-        q = self._queue
-        self._queue = None
-        if q is not None:
-            try:
-                q.put_nowait(None)
-            except queue.Full:
-                try:
-                    q.get_nowait()
-                except queue.Empty:
-                    pass
+        """Disconnect without draining queued frames. Use flush() first if needed."""
+        with self._sync_lock:
+            self._auto_reconnect = False
+            self._connected = False
+            q, self._queue = self._queue, None
+            self._emit_transport = None  # The writer owns and closes its transport.
+            if q is not None:
                 try:
                     q.put_nowait(None)
-                except Exception:
+                except queue.Full:
                     pass
-        with self._sync_lock:
-            sync_t = self._sync_transport
-            self._sync_transport = None
+            sync_t, self._sync_transport = self._sync_transport, None
             if sync_t is not None:
-                try:
-                    sync_t.close()
-                except Exception:
-                    pass
-        emit_t = self._emit_transport
-        self._emit_transport = None
-        if emit_t is not None:
-            try:
-                emit_t.close()
-            except Exception:
-                pass
+                sync_t.close()
 
     def __enter__(self) -> "BuddyClient":
         return self
@@ -1690,7 +1681,8 @@ class BuddyClient:
 
     def emit(self, event: Dict[str, Any]) -> bool:
         """Fire-and-forget event emit. Never blocks or raises."""
-        if not self._connected or self._queue is None:
+        q = self._queue
+        if not self._connected or q is None:
             self._maybe_schedule_reconnect()
             return False
         payload = {
@@ -1705,7 +1697,7 @@ class BuddyClient:
         if len(frame.encode("utf-8")) > MAX_FRAME_BYTES:
             return False
         try:
-            self._queue.put_nowait(frame)
+            q.put_nowait(frame)
             return True
         except queue.Full:
             return False
@@ -1793,6 +1785,7 @@ class BuddyClient:
         target: Optional[TargetLike] = None,
     ) -> bool:
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         role_val = role.value if isinstance(role, BuddyRole) else str(role)
         event: Dict[str, Any] = {
@@ -1812,6 +1805,7 @@ class BuddyClient:
 
     def session_end(self, session: str) -> bool:
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         return self.emit({"type": "session_end", "session": session})
 
@@ -1825,6 +1819,7 @@ class BuddyClient:
         target: Optional[TargetLike] = None,
     ) -> bool:
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         status_val = status.value if isinstance(status, BuddyStatus) else str(status)
         event: Dict[str, Any] = {
@@ -1851,6 +1846,7 @@ class BuddyClient:
         phase: Union[InteractionPhase, str] = InteractionPhase.BEGIN,
     ) -> bool:
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         phase_val = phase.value if isinstance(phase, InteractionPhase) else str(phase)
         event: Dict[str, Any] = {
@@ -1872,6 +1868,7 @@ class BuddyClient:
         target: Optional[TargetLike] = None,
     ) -> bool:
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         phase_val = phase.value if isinstance(phase, OravPhase) else str(phase)
         event: Dict[str, Any] = {
@@ -1894,6 +1891,7 @@ class BuddyClient:
         target: TargetLike,
     ) -> bool:
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         return self.emit(
             {
@@ -1911,6 +1909,7 @@ class BuddyClient:
         blur_hwnds: Optional[Iterable[int]] = None,
     ) -> bool:
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         event: Dict[str, Any] = {"type": "spotlight", "active": bool(active)}
         if focus_hwnd is not None:
@@ -1940,6 +1939,7 @@ class BuddyClient:
     ) -> bool:
         """Snap a selection reticle around ``rect`` in the target DCC viewport."""
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         merged = _merge_target(
             target,
@@ -1974,6 +1974,7 @@ class BuddyClient:
     ) -> bool:
         """Show a 3D transform gizmo overlay (translate/rotate/scale + axis + delta)."""
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         merged = _merge_target(
             target,
@@ -2005,6 +2006,7 @@ class BuddyClient:
     ) -> bool:
         """Animate a node-graph Bezier wire drag from ``from_pt`` to ``to_pt``."""
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         p0 = ScreenPoint.coerce(from_pt)
         p1 = ScreenPoint.coerce(to_pt)
@@ -2101,6 +2103,7 @@ class BuddyClient:
     ) -> bool:
         """Animate a read-only viewport camera orbit drag from ``from_pt`` to ``to_pt``."""
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         p0 = ScreenPoint.coerce(from_pt)
         p1 = ScreenPoint.coerce(to_pt)
@@ -2146,6 +2149,7 @@ class BuddyClient:
     ) -> bool:
         """Display a box or lasso marquee selection over ``rect``."""
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         rect_obj = ScreenRect.coerce(rect)
         merged = _merge_target(
@@ -2177,6 +2181,7 @@ class BuddyClient:
     ) -> bool:
         """Highlight an active text/parameter field with floating keycap typing FX."""
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         merged = _merge_target(
             target,
@@ -2203,6 +2208,7 @@ class BuddyClient:
     ) -> bool:
         """Visualize a cross-DCC asset handoff relay from ``from_app`` to ``to_app``."""
         if not self._connected:
+            self._maybe_schedule_reconnect()
             return False
         merged = _merge_target(
             target,
@@ -2231,7 +2237,7 @@ class BuddyClient:
         timeout_ms: int = DEFAULT_YIELD_TIMEOUT_MS,
         ttl_ms: int = DEFAULT_YIELD_TTL_MS,
     ) -> YieldOverlayAck:
-        """Atomically request overlay hide before a ``pixels_only`` capture."""
+        """Request overlay handoff. A headless no-op is not proof of clean pixels."""
         token = self._allocate_token()
         if not self._connected or self._sync_transport is None:
             return YieldOverlayAck(token=token, yielded=True, elapsed_ms=0)
@@ -2313,13 +2319,14 @@ class BuddyClient:
                     ):
                         return True, parsed
                     return True, None
-            except OSError:
+            except (OSError, ValueError):
                 self._connected = False
                 return False, None
 
     def restore_overlay(self, token: int) -> bool:
         """Restore a previously yielded overlay early."""
-        if not self._connected or self._queue is None:
+        q = self._queue
+        if not self._connected or q is None:
             return False
         frame = (
             json.dumps(
@@ -2334,7 +2341,7 @@ class BuddyClient:
             + "\n"
         )
         try:
-            self._queue.put_nowait(frame)
+            q.put_nowait(frame)
             return True
         except queue.Full:
             return False
@@ -2785,6 +2792,9 @@ __all__ = [
     "SessionSnapshot",
     "TargetRef",
     "TimestampedBuddyEvent",
+    "PointLike",
+    "RectLike",
+    "TargetLike",
     "WorkerSpec",
     "YieldOverlayAck",
     "dispatch",

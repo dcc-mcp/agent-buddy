@@ -73,5 +73,5 @@ node --test docs/tests/voxy-sprite-library.test.cjs docs/tests/voxy-portable-use
 ## 6 · 安全与边界说明 (Non-Goals)
 
 - 本便携包与示例**不包含**原生操作系统透明置顶窗、DCC 宿主插件或全局皮肤自动安装脚本。
-- `crates/agent-buddy-daemon` 当前仍是 Phase 1 JSONL 内存骨架；原生合成器隐藏与真实宿主回读由目标平台宿主负责实现与实测。
+- 需要实时状态时，另行运行完整项目中的 `agent-buddy-daemon`（仓库指南：`docs/USING-DAEMON.md`）。静态素材包不提供 IPC、窗口权限或对宿主操作结果的验证。
 - 详细 Agent 技能安装方法见 [`skills/README.md`](../skills/README.md)。

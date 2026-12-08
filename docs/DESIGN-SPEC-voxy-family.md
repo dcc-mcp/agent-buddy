@@ -1,6 +1,6 @@
-# DCC-Buddy Voxy Design Specification (`voxy.spec.v1`)
+# Agent Buddy Voxy Design Specification (`voxy.spec.v1`)
 
-> Authoritative visual anatomy, SDF geometry ratios, Artist-role roster, and color-family standard for **Voxy** and all derived **DCC-Buddy** specialist companions.
+> Authoritative visual anatomy, SDF geometry ratios, Artist-role roster, and color-family standard for **Voxy** and all derived **Agent Buddy** specialist companions.
 >
 > Designed so both human artists and AI agents can deterministically generate new specialist variants without breaking brand coherence.
 >
@@ -37,7 +37,7 @@ This document records the original v1 geometry. The [interactive comic model boo
    - `CameraNav`: Neutral slate-cyan orbit ring + corner axis-gizmo spin explicitly marked **`0` scene mutations** so camera inspection is never mistaken for moving an asset.
 3. **5-Tier Priority Arbitrator & Skin v2 Fallback** ([Chapter 11](agent-buddy-spec.html#theatre) & [Chapter 12](agent-buddy-spec.html#architecture)):
    - Deterministic preemption: `P0 Capture Gate (pixels_only <= 16 ms, 0 overlay px)` > `P1 Human Yield (<= 120 ms, 52% / 18% ghost)` > `P2 Active Tool & Gaze Lock (read-back required before ✓)` > `P3 ORAV / Task Score Beat (routine / work / consult / chat)` > `P4 Ambient Mood & Collar Wardrobe (y >= 0.46r, skipped below r < 14 pt)`.
-   - `agent-buddy.skin.v2` decouples rig capabilities (`Tier A` parametric SubD Voxy, `Tier B` anchor-slotted custom PNG mascot, `Tier C` sprite-atlas pet) from the universal 2D viewport reticles, floating keycaps, island pill and `P0` capture gate.
+   - The historical `agent-buddy.skin.v2` design proposal (not an accepted daemon skin schema) decouples rig capabilities (`Tier A` parametric SubD Voxy, `Tier B` anchor-slotted custom PNG mascot, `Tier C` sprite-atlas pet) from the universal 2D viewport reticles, floating keycaps, island pill and `P0` capture gate.
 
 ## 2. Smooth-Minimum Split & Merge Physics (`smin`)
 
@@ -56,7 +56,7 @@ smin(a, b, k) = min(a, b) - h^2 * k / 4
 
 ## 3. Canonical Artist-Role Roster & High-Contrast Color Families
 
-All colors share balanced studio saturation and luminance so every specialist is unmistakably distinct on dark DCC viewports (Maya, Blender, Houdini, Unreal, VS Code) while belonging to one cohesive visual language:
+The bevels below are for the illustrated family; `runtimeBevel` in the [role tokens](design/voxy-family.v1.json) mirrors the native roster. All colors share balanced studio saturation and luminance so every specialist is unmistakably distinct on dark DCC viewports (Maya, Blender, Houdini, Unreal, VS Code) while belonging to one cohesive visual language:
 
 | Role ID | Chinese / Role | Color Family | Primary Hex | Bevel Hex | Iconic Hat / Micro-Prop | Typical Tasks |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -73,7 +73,7 @@ All colors share balanced studio saturation and luminance so every specialist is
 
 ## 4. Generating New Specialist Variants (Agent Rule)
 
-Any future AI agent creating a new DCC-Buddy specialist (e.g., `fx` / Houdini Pyro, `compositor` / Nuke, `audio` / Sound) MUST follow these 4 invariants:
+Any future AI agent creating a new Agent Buddy specialist (e.g., `fx` / Houdini Pyro, `compositor` / Nuke, `audio` / Sound) MUST follow these 4 invariants:
 1. **Preserve the Voxy Silhouette**: 2.5D rounded SubD cube + big `#E9F6FB` voxel eyes + `#0B1F45` pupils + specular catchlight + floating voxel hands.
 2. **Never Copy the Gold Commander Crown**: Reserve the 3-point gold crown exclusively for `lead`.
 3. **Pick One Distinct Primary/Secondary Hue** with a `-28%` luminance bevel shade so the 2.5D depth stays legible on dark UIs.

@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="DCC Buddy">
-  <title>DCC Buddy</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Agent Buddy">
+  <title>Agent Buddy</title>
   <rect x="2.4" y="4.3" width="59.2" height="55.7" rx="13.3" fill="#1366B1"/>
     <rect x="12.4" y="4.4" width="51.5" height="55.6" rx="13.3" fill="#16B9E6"/>
     <rect x="20.0" y="23.8" width="14.7" height="18.5" rx="5.0" fill="#E9F6FB"/>

@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest import mock
 
-# Allow direct execution via `python python/agent_buddy/tests/test_client.py`
-_PY_ROOT = str(Path(__file__).resolve().parents[2])
+# Allow direct execution via `python python/tests/test_client.py`
+_PY_ROOT = str(Path(__file__).resolve().parents[1])
 if _PY_ROOT not in sys.path:
     sys.path.insert(0, _PY_ROOT)
 
@@ -218,7 +218,8 @@ class TestSessionContextManagerAndDispatch(unittest.TestCase):
                 ["session_start", "status", "status", "session_end"],
             )
             self.assertEqual(events[2]["status"], "failed")
-            self.assertIn("mesh export crashed", events[2]["detail"])
+            self.assertEqual(events[2]["detail"], "RuntimeError")
+            self.assertNotIn("mesh export crashed", str(events))
         finally:
             client.close()
 

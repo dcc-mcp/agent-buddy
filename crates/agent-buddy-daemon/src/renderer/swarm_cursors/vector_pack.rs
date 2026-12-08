@@ -22,8 +22,8 @@ use tiny_skia::{
 #[cfg(windows)]
 use super::canvas::Canvas;
 
-const EMBEDDED_FAMILY_JSON: &str = include_str!("../../../../../assets/design/voxy-family.v1.json");
-const EMBEDDED_EFFECTS_JSON: &str = include_str!("../../../../../assets/design/effects.v1.json");
+const EMBEDDED_FAMILY_JSON: &str = include_str!("../../../design/voxy-family.v1.json");
+const EMBEDDED_EFFECTS_JSON: &str = include_str!("../../../design/effects.v1.json");
 
 const HOT_RELOAD_INTERVAL: Duration = Duration::from_millis(500);
 const FX_DESIGN_GRID: f32 = 128.0;
@@ -1110,7 +1110,7 @@ fn user_home_dir() -> Option<PathBuf> {
 
 fn resolve_design_file(env_key: &str, filename: &str) -> Option<PathBuf> {
     // 1. Explicit env var override
-    if let Some(val) = std::env::var_os(env_key).filter(|s| !s.is_empty()) {
+    if let Some(val) = agent_buddy_protocol::config_env(env_key) {
         let p = PathBuf::from(val);
         if p.is_file() {
             return Some(p);
@@ -1145,8 +1145,8 @@ fn resolve_design_file(env_key: &str, filename: &str) -> Option<PathBuf> {
 /// back to classic SubD cube Voxy anytime without recompiling.
 #[must_use]
 pub fn active_profile_name() -> String {
-    match std::env::var("AGENT_BUDDY_PROFILE") {
-        Ok(raw) => {
+    match agent_buddy_protocol::config_env("AGENT_BUDDY_PROFILE") {
+        Some(raw) => {
             let trimmed = raw.trim().to_ascii_lowercase();
             if trimmed.is_empty() {
                 "fold".to_owned()
@@ -1154,7 +1154,7 @@ pub fn active_profile_name() -> String {
                 trimmed
             }
         }
-        Err(_) => "fold".to_owned(),
+        None => "fold".to_owned(),
     }
 }
 
@@ -2223,28 +2223,27 @@ pub fn render_fold_dango_pixmap(
                     }
                 }
             }
-            "catchlights" => {
+            "catchlights"
                 if !matches!(params.mood, SwarmGoopMood::Happy | SwarmGoopMood::Blink)
-                    && !params.blink
-                {
-                    let gl_paint = paint_rgba(catchlight_rgb, op);
-                    for side in [-1.0f32, 1.0] {
-                        let ex_u = face_cx + gx + side * fold.eye_offset_r[0];
-                        let ey_u = face_cy + gy + fold.eye_offset_r[1];
-                        let cx_u = ex_u + fold.catchlight_offset_r[0] + params.look_dx * 0.022;
-                        let cy_u = ey_u + fold.catchlight_offset_r[1] + params.look_dy * 0.018;
-                        if let Some(dot) =
-                            PathBuilder::from_circle(cx_u, cy_u, fold.catchlight_radius_r)
-                            && let Some(p) = dot.transform(body_xf)
-                        {
-                            pixmap.fill_path(
-                                &p,
-                                &gl_paint,
-                                FillRule::Winding,
-                                Transform::identity(),
-                                None,
-                            );
-                        }
+                    && !params.blink =>
+            {
+                let gl_paint = paint_rgba(catchlight_rgb, op);
+                for side in [-1.0f32, 1.0] {
+                    let ex_u = face_cx + gx + side * fold.eye_offset_r[0];
+                    let ey_u = face_cy + gy + fold.eye_offset_r[1];
+                    let cx_u = ex_u + fold.catchlight_offset_r[0] + params.look_dx * 0.022;
+                    let cy_u = ey_u + fold.catchlight_offset_r[1] + params.look_dy * 0.018;
+                    if let Some(dot) =
+                        PathBuilder::from_circle(cx_u, cy_u, fold.catchlight_radius_r)
+                        && let Some(p) = dot.transform(body_xf)
+                    {
+                        pixmap.fill_path(
+                            &p,
+                            &gl_paint,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
                     }
                 }
             }
@@ -2356,31 +2355,29 @@ pub fn render_fold_dango_pixmap(
                     );
                 }
             }
-            "square_tack" => {
-                // Spec smallSize: omit the tack before losing the fold at micro icon sizes
-                if r >= 9.0 {
-                    let half = fold.tack_side_r * 0.5;
-                    if let Some(rect) = tiny_skia::Rect::from_ltrb(-half, -half, half, half) {
-                        let sq = PathBuilder::from_rect(rect);
-                        let tack_xf = tab_xf
-                            .pre_translate(fold.tack_center_r[0], fold.tack_center_r[1])
-                            .pre_rotate(fold.tack_rotation_deg);
-                        if let Some(p) = sq.transform(tack_xf) {
-                            pixmap.fill_path(
-                                &p,
-                                &paint_rgba(tack_rgb, op),
-                                FillRule::Winding,
-                                Transform::identity(),
-                                None,
-                            );
-                            pixmap.stroke_path(
-                                &p,
-                                &paint_rgba(ink_rgb, op),
-                                &round_stroke((contour_w * 0.72).max(0.85)),
-                                Transform::identity(),
-                                None,
-                            );
-                        }
+            // Spec smallSize: omit the tack before losing the fold at micro icon sizes
+            "square_tack" if r >= 9.0 => {
+                let half = fold.tack_side_r * 0.5;
+                if let Some(rect) = tiny_skia::Rect::from_ltrb(-half, -half, half, half) {
+                    let sq = PathBuilder::from_rect(rect);
+                    let tack_xf = tab_xf
+                        .pre_translate(fold.tack_center_r[0], fold.tack_center_r[1])
+                        .pre_rotate(fold.tack_rotation_deg);
+                    if let Some(p) = sq.transform(tack_xf) {
+                        pixmap.fill_path(
+                            &p,
+                            &paint_rgba(tack_rgb, op),
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                        pixmap.stroke_path(
+                            &p,
+                            &paint_rgba(ink_rgb, op),
+                            &round_stroke((contour_w * 0.72).max(0.85)),
+                            Transform::identity(),
+                            None,
+                        );
                     }
                 }
             }
@@ -7158,6 +7155,23 @@ mod tests {
     use super::*;
     use crate::renderer::NativeOverlayRenderer;
     use agent_buddy_protocol::BuddyStatus;
+
+    #[test]
+    fn packaged_design_defaults_match_workspace_assets() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/design");
+        if assets.is_dir() {
+            for (name, embedded) in [
+                ("voxy-family.v1.json", EMBEDDED_FAMILY_JSON),
+                ("effects.v1.json", EMBEDDED_EFFECTS_JSON),
+            ] {
+                assert_eq!(
+                    std::fs::read_to_string(assets.join(name)).unwrap(),
+                    embedded,
+                    "stale packaged {name}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn all_eight_fold_silhouettes_and_all_effects_parse_and_render_non_transparent_pixels() {

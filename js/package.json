@@ -1,7 +1,7 @@
 {
   "name": "agent-buddy",
-  "version": "0.1.0",
-  "description": "Zero-dependency thin IPC client SDK for agent-buddy — cross-platform AI agent operation visualization",
+  "version": "0.3.0",
+  "description": "Zero-dependency native IPC client and read-only browser observer for the Agent Buddy daemon",
   "license": "MIT",
   "author": "Agent Buddy Contributors",
   "type": "module",
@@ -10,46 +10,16 @@
   "types": "./index.d.ts",
   "exports": {
     ".": {
-      "types": "./index.d.ts",
-      "import": "./index.mjs",
-      "require": "./index.cjs"
+      "import": { "types": "./index.d.ts", "default": "./index.mjs" },
+      "require": { "types": "./index.d.cts", "default": "./index.cjs" }
     },
-    "./web": {
-      "types": "./web.d.ts",
-      "import": "./web.mjs"
-    }
+    "./web": { "types": "./web.d.ts", "import": "./web.mjs" }
   },
-  "files": [
-    "index.cjs",
-    "index.mjs",
-    "index.d.ts",
-    "web.mjs",
-    "web.d.ts",
-    "README.md"
-  ],
-  "engines": {
-    "node": ">=18.0.0"
-  },
-  "scripts": {
-    "test": "node --test test/*.test.mjs"
-  },
-  "keywords": [
-    "ai-agent",
-    "visualization",
-    "overlay",
-    "ipc",
-    "companion",
-    "dcc-mcp",
-    "cua",
-    "mcp"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/dcc-mcp/agent-buddy.git",
-    "directory": "js"
-  },
+  "files": ["index.cjs", "index.mjs", "index.d.ts", "index.d.cts", "web.mjs", "web.d.ts", "README.md"],
+  "engines": { "node": ">=18.0.0" },
+  "scripts": { "test": "node --test" },
+  "keywords": ["ai-agent", "visualization", "overlay", "ipc", "companion", "dcc-mcp", "cua", "mcp"],
+  "repository": { "type": "git", "url": "https://github.com/dcc-mcp/agent-buddy.git", "directory": "js" },
   "homepage": "https://github.com/dcc-mcp/agent-buddy#readme",
-  "bugs": {
-    "url": "https://github.com/dcc-mcp/agent-buddy/issues"
-  }
+  "bugs": { "url": "https://github.com/dcc-mcp/agent-buddy/issues" }
 }

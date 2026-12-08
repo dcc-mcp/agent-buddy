@@ -20,7 +20,7 @@ pub const MAX_FRAME_BYTES: usize = 262_144;
 /// Environment variable that overrides the default IPC endpoint.
 pub const ENV_ENDPOINT: &str = "AGENT_BUDDY_ENDPOINT";
 
-/// Environment variable that disables buddy IPC (forces headless no-op).
+/// Environment variable that disables Agent Buddy IPC (forces headless no-op).
 pub const ENV_DISABLE: &str = "AGENT_BUDDY_DISABLE";
 
 /// Environment variable that forces `agent-buddy-daemon` to use the zero-GUI headless renderer.
@@ -29,11 +29,11 @@ pub const ENV_HEADLESS: &str = "AGENT_BUDDY_HEADLESS";
 /// Environment variable that overrides the read-only HTTP/WS/SSE bind address.
 pub const ENV_HTTP_ADDR: &str = "AGENT_BUDDY_HTTP_ADDR";
 
-/// Default IPC endpoint for the current target platform.
+/// Historical v2 IPC endpoint, deliberately unchanged so existing clients connect.
 #[cfg(windows)]
 pub const DEFAULT_ENDPOINT: &str = r"\\.\pipe\agent-buddy-v1";
 
-/// Default IPC endpoint for the current target platform.
+/// Historical v2 IPC endpoint, deliberately unchanged so existing clients connect.
 #[cfg(not(windows))]
 pub const DEFAULT_ENDPOINT: &str = "~/.dcc-mcp/buddy.sock";
 
@@ -64,14 +64,44 @@ pub const DEFAULT_INTERACTION_TTL_MS: u64 = 5_000;
 /// Bounded ring-buffer capacity for `DaemonSnapshot::recent_events`.
 pub const RECENT_EVENTS_CAPACITY: usize = 128;
 
+/// Read a nonempty `AGENT_BUDDY_*` setting, falling back to the published
+/// `DCC_BUDDY_*` spelling. A canonical `0` explicitly overrides a legacy `1`.
+pub fn config_env(name: &str) -> Option<String> {
+    config_env_with(name, |key| std::env::var(key).ok())
+}
+
+fn config_env_with(name: &str, read: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let read = |key: &str| read(key).filter(|v| !v.trim().is_empty());
+    read(name).or_else(|| {
+        let suffix = name.strip_prefix("AGENT_BUDDY_")?;
+        read(&format!("DCC_BUDDY_{suffix}"))
+    })
+}
+
+/// Parse a boolean Agent Buddy setting. Blank or unrecognized values mean false.
+pub fn config_flag(name: &str) -> bool {
+    config_env(name).is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "yes" | "true" | "on"
+        )
+    })
+}
+
+/// FNV-1a 64 over the exact UTF-8 bytes of an expanded endpoint. This stable
+/// algorithm is shared with the portable SDKs for long Unix socket paths and
+/// with the daemon for per-endpoint discovery and lock filenames.
+pub fn endpoint_hash(endpoint: &str) -> u64 {
+    endpoint.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// Resolve the active IPC endpoint, honoring `AGENT_BUDDY_ENDPOINT` and expanding
 /// leading `~/` on Unix platforms.
 pub fn resolve_endpoint() -> String {
-    if let Ok(val) = std::env::var(ENV_ENDPOINT) {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return expand_tilde(trimmed);
-        }
+    if let Some(val) = config_env(ENV_ENDPOINT) {
+        return expand_tilde(val.trim());
     }
     expand_tilde(DEFAULT_ENDPOINT)
 }
@@ -145,10 +175,7 @@ pub fn expand_tilde(path: &str) -> String {
     {
         const UNIX_SUN_PATH_SAFE_MAX: usize = 103;
         if expanded.len() > UNIX_SUN_PATH_SAFE_MAX && !expanded.starts_with(r"\\.\pipe\") {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            expanded.hash(&mut hasher);
-            let digest = hasher.finish();
+            let digest = endpoint_hash(&expanded);
             let tmp = std::env::temp_dir();
             let candidate = format!(
                 "{}/agent-buddy-{digest:016x}.sock",
@@ -626,6 +653,31 @@ mod tests {
         #[cfg(not(windows))]
         assert_eq!(DEFAULT_ENDPOINT, "~/.dcc-mcp/buddy.sock");
         assert_eq!(PROTOCOL_VERSION, 2);
+    }
+
+    #[test]
+    fn config_names_prefer_nonempty_canonical_values() {
+        let resolve = |canonical, legacy| {
+            config_env_with(ENV_DISABLE, |key| match key {
+                "AGENT_BUDDY_DISABLE" => Some(String::from(canonical)),
+                "DCC_BUDDY_DISABLE" => Some(String::from(legacy)),
+                _ => None,
+            })
+        };
+        assert_eq!(resolve("0", "1").as_deref(), Some("0"));
+        assert_eq!(resolve("  ", "1").as_deref(), Some("1"));
+        assert_eq!(resolve("", " "), None);
+        assert_eq!(endpoint_hash("hello"), 0xa430_d846_80aa_bd0b);
+    }
+
+    #[test]
+    fn session_end_preserves_the_v2_wire_contract() {
+        let command = BuddyCommand::emit(BuddyEvent::SessionEnd {
+            session: "old".into(),
+        });
+        let wire = "{\"cmd\":\"emit\",\"protocol_version\":2,\"event\":{\"type\":\"session_end\",\"session\":\"old\"}}\n";
+        assert_eq!(command.to_jsonl().unwrap(), wire);
+        assert_eq!(BuddyCommand::from_jsonl(wire).unwrap(), command);
     }
 
     #[test]

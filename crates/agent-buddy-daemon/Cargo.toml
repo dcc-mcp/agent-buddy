@@ -9,7 +9,7 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 authors.workspace = true
-description = "Standalone cross-platform visual AI companion daemon for DCC-MCP and DCC-CUA"
+description = "Local agent telemetry daemon and CLI for desktop companions, streaming observers and headless tools"
 build = "build.rs"
 default-run = "agent-buddy-daemon"
 

@@ -10,6 +10,8 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from check_release import check
+
 
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -21,11 +23,11 @@ def sha256(path: Path) -> str:
 
 def main() -> None:
     tag = os.environ.get("INPUT_TAG") or os.environ["GITHUB_REF_NAME"]
-    version = tag.lstrip("v")
+    version = check(tag)
     target = os.environ["TARGET"]
     ext = os.environ.get("BIN_EXT", "")
     archive_ext = os.environ["ARCHIVE_EXT"]
-    bin_dir = Path("target") / target / "release"
+    bin_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / target / "release"
     dist = Path("dist")
     stage = dist / "stage"
     if stage.exists():
@@ -52,7 +54,7 @@ def main() -> None:
     else:
         with tarfile.open(archive_path, "w:gz") as tf:
             for item in sorted(stage.rglob("*")):
-                tf.add(item, arcname=item.relative_to(stage).as_posix())
+                tf.add(item, arcname=item.relative_to(stage).as_posix(), recursive=False)
 
     install_dirs = sorted(
         item.relative_to(stage).as_posix() for item in stage.rglob("*") if item.is_dir()

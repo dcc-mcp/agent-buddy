@@ -12,7 +12,8 @@ use std::time::Duration;
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT, DEFAULT_HTTP_ADDR,
-    ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, resolve_endpoint,
+    ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, config_flag as env_flag_truthy,
+    resolve_endpoint,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -76,20 +77,9 @@ pub enum CliCommand {
 }
 
 pub fn default_http_addr() -> String {
-    std::env::var(ENV_HTTP_ADDR)
-        .ok()
+    agent_buddy_protocol::config_env(ENV_HTTP_ADDR)
         .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_HTTP_ADDR.to_owned())
-}
-
-fn env_flag_truthy(name: &str) -> bool {
-    std::env::var(name)
-        .map(|v| {
-            let t = v.trim();
-            t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
-        })
-        .unwrap_or(false)
 }
 
 /// Pure, testable decision helper for whether `agent-buddy-daemon` should bypass
@@ -119,7 +109,8 @@ pub fn detect_headless_environment(
 /// headless Linux Docker/CI without `DISPLAY`/`WAYLAND_DISPLAY`, or Windows
 /// non-interactive Session 0 services).
 pub fn should_use_headless_renderer(explicit_headless: bool) -> bool {
-    let env_headless = env_flag_truthy(ENV_HEADLESS);
+    let env_headless =
+        env_flag_truthy(ENV_HEADLESS) || !sidecarkit::suppression_report("AGENT_BUDDY").allow_ui;
     let env_disable = env_flag_truthy(ENV_DISABLE);
     let has_unix_display = std::env::var("DISPLAY")
         .map(|v| !v.trim().is_empty())
@@ -214,12 +205,15 @@ fn parse_daemon_opts(args: &[String]) -> Result<CliCommand, String> {
             "--capture-visible" => opts.capture_visible = true,
             "--guardian" => opts.guardian = true,
             "--no-guardian" => opts.guardian = false,
-            "--endpoint" => opts.endpoint = take_opt_val(&mut iter, "--endpoint")?,
+            "--endpoint" => {
+                opts.endpoint =
+                    agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?)
+            }
             "--http-addr" => opts.http_addr = take_opt_val(&mut iter, "--http-addr")?,
             "--skin" => opts.skin = Some(take_opt_val(&mut iter, "--skin")?),
             other => {
                 if let Some(v) = other.strip_prefix("--endpoint=") {
-                    opts.endpoint = v.to_owned();
+                    opts.endpoint = agent_buddy_protocol::expand_tilde(v);
                 } else if let Some(v) = other.strip_prefix("--http-addr=") {
                     opts.http_addr = v.to_owned();
                 } else if let Some(v) = other.strip_prefix("--skin=") {
@@ -250,12 +244,15 @@ fn parse_ensure_opts(args: &[String]) -> Result<CliCommand, String> {
             "--capture-visible" => opts.capture_visible = true,
             "--guardian" => opts.guardian = true,
             "--no-guardian" => opts.guardian = false,
-            "--endpoint" => opts.endpoint = take_opt_val(&mut iter, "--endpoint")?,
+            "--endpoint" => {
+                opts.endpoint =
+                    agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?)
+            }
             "--http-addr" => opts.http_addr = take_opt_val(&mut iter, "--http-addr")?,
             "--skin" => opts.skin = Some(take_opt_val(&mut iter, "--skin")?),
             other => {
                 if let Some(v) = other.strip_prefix("--endpoint=") {
-                    opts.endpoint = v.to_owned();
+                    opts.endpoint = agent_buddy_protocol::expand_tilde(v);
                 } else if let Some(v) = other.strip_prefix("--http-addr=") {
                     opts.http_addr = v.to_owned();
                 } else if let Some(v) = other.strip_prefix("--skin=") {
@@ -280,11 +277,14 @@ fn parse_status_opts(args: &[String]) -> Result<CliCommand, String> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliCommand::Help),
             "--json" => opts.json = true,
-            "--endpoint" => opts.endpoint = take_opt_val(&mut iter, "--endpoint")?,
+            "--endpoint" => {
+                opts.endpoint =
+                    agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?)
+            }
             "--http-addr" => opts.http_addr = Some(take_opt_val(&mut iter, "--http-addr")?),
             other => {
                 if let Some(v) = other.strip_prefix("--endpoint=") {
-                    opts.endpoint = v.to_owned();
+                    opts.endpoint = agent_buddy_protocol::expand_tilde(v);
                 } else if let Some(v) = other.strip_prefix("--http-addr=") {
                     opts.http_addr = Some(v.to_owned());
                 } else {
@@ -311,7 +311,10 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliCommand::Help),
-            "--endpoint" => opts.endpoint = take_opt_val(&mut iter, "--endpoint")?,
+            "--endpoint" => {
+                opts.endpoint =
+                    agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?)
+            }
             "--json" => opts.raw_json = Some(take_opt_val(&mut iter, "--json")?),
             "--status" => {
                 let val = take_opt_val(&mut iter, "--status")?;
@@ -333,7 +336,7 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
             "--label" => opts.label = Some(take_opt_val(&mut iter, "--label")?),
             other => {
                 if let Some(v) = other.strip_prefix("--endpoint=") {
-                    opts.endpoint = v.to_owned();
+                    opts.endpoint = agent_buddy_protocol::expand_tilde(v);
                 } else if let Some(v) = other.strip_prefix("--json=") {
                     opts.raw_json = Some(v.to_owned());
                 } else if let Some(v) = other.strip_prefix("--status=") {
@@ -379,6 +382,12 @@ pub fn manifest_json() -> serde_json::Value {
 }
 
 pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
+    // AppKit needs the main thread. The optional macOS exact-window renderer
+    // is a private worker of ExecutionFrame, not an agent-facing IPC command.
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("__macos-execution-frame") {
+        return renderer::macos_frame::run_renderer(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     let cmd = match parse_cli_args(std::env::args(), default_to_daemon) {
         Ok(c) => c,
         Err(err) => {
@@ -422,6 +431,12 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
                 }
                 return 0;
             }
+            if opts.endpoint.is_empty() || opts.endpoint.contains("://") {
+                eprintln!(
+                    "{bin_name}: --endpoint must be a native pipe or Unix socket path, not a URL"
+                );
+                return 2;
+            }
             if opts.guardian {
                 return run_guardian_supervisor(opts, bin_name);
             }
@@ -439,7 +454,11 @@ fn print_help(bin_name: &str) {
         {bin_name} status [--endpoint <PATH>] [--http-addr <ADDR>] [--json]\n    \
         {bin_name} emit [--endpoint <PATH>] (--json <FRAME> | --status <STATUS> --session <ID> [--role <ROLE>] [--detail <TEXT>] [--progress <0..1>] [--label <LABEL>])\n    \
         {bin_name} manifest\n    \
-        {bin_name} --version"
+        {bin_name} --version\n\n\
+        CONFIGURATION:\n    \
+        AGENT_BUDDY_ENDPOINT (native pipe or Unix socket), AGENT_BUDDY_HTTP_ADDR (read-only HTTP),\n    \
+        AGENT_BUDDY_HEADLESS, AGENT_BUDDY_DISABLE, AGENT_BUDDY_SKIN. Nonempty AGENT_BUDDY_* values\n    \
+        take precedence over legacy DCC_BUDDY_* values. Wire protocol v2 is unchanged."
     );
 }
 
@@ -613,7 +632,7 @@ fn configure_detached_no_window(cmd: &mut std::process::Command) {
 }
 
 fn resolve_daemon_binary_path() -> std::path::PathBuf {
-    if let Ok(explicit) = std::env::var("AGENT_BUDDY_DAEMON_BIN") {
+    if let Some(explicit) = agent_buddy_protocol::config_env("AGENT_BUDDY_DAEMON_BIN") {
         let p = std::path::PathBuf::from(explicit.trim());
         if p.exists() {
             return p;
@@ -642,14 +661,22 @@ fn resolve_daemon_binary_path() -> std::path::PathBuf {
     std::path::PathBuf::from(bin_name)
 }
 
+// Explicit foreground execution (including headless stdio in CI) is separate from
+// permission to create a background process. A forced sidecar mode does not cancel
+// the product's disable/headless flags or its actual desktop availability check.
+fn background_launch_suppressed() -> bool {
+    should_use_headless_renderer(false) || !sidecarkit::can_auto_spawn("AGENT_BUDDY")
+}
+
 fn run_ensure(opts: EnsureOptions) -> i32 {
-    if should_use_headless_renderer(false) {
+    if background_launch_suppressed() {
         if opts.json {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
                     "running": false,
-                    "skipped_headless": true,
+                    "skipped_headless": should_use_headless_renderer(false),
+                    "launch_suppressed": true,
                     "endpoint": opts.endpoint,
                 }))
                 .unwrap()
@@ -686,9 +713,11 @@ fn run_ensure(opts: EnsureOptions) -> i32 {
         .arg(&opts.endpoint)
         .arg("--http-addr")
         .arg(&opts.http_addr);
-    if opts.guardian {
-        cmd.arg("--guardian");
-    }
+    cmd.arg(if opts.guardian {
+        "--guardian"
+    } else {
+        "--no-guardian"
+    });
     if opts.capture_visible {
         cmd.arg("--capture-visible");
     }
@@ -760,6 +789,9 @@ fn run_ensure(opts: EnsureOptions) -> i32 {
 /// with periodic `Ping` health checks, exponential restart backoff, and a
 /// crash-loop circuit breaker (stops after 5 rapid failures within 60 seconds).
 fn run_guardian_supervisor(opts: DaemonOptions, _bin_name: &str) -> i32 {
+    if background_launch_suppressed() {
+        return 0;
+    }
     let Some(_guardian_lock) = try_acquire_guardian_lock(&opts.endpoint) else {
         return 0;
     };
@@ -792,12 +824,27 @@ fn run_guardian_supervisor(opts: DaemonOptions, _bin_name: &str) -> i32 {
             max_rapid_restarts: 5,
             rapid_window: Duration::from_secs(60),
         })
-        .stop_when(|| env_flag_truthy(agent_buddy_protocol::ENV_DISABLE))
+        .stop_when(background_launch_suppressed)
         .health_check(Duration::from_secs(2), 3, move || {
             let hc = BuddyClient::try_connect_to(&endpoint);
             hc.is_connected() && hc.ping(Duration::from_millis(250)).is_some()
         })
         .run()
+}
+
+// Keep #15's default service name and control address for normal upgrades. Each
+// distinct application endpoint must elect its own sidecar, even with a shared HOME.
+fn sidecar_service_name(endpoint: &str) -> String {
+    if endpoint == DEFAULT_ENDPOINT
+        || endpoint == agent_buddy_protocol::expand_tilde(DEFAULT_ENDPOINT)
+    {
+        "agent-buddy".to_owned()
+    } else {
+        format!(
+            "agent-buddy-{:016x}",
+            agent_buddy_protocol::endpoint_hash(endpoint)
+        )
+    }
 }
 
 fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
@@ -820,10 +867,20 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
     };
 
     let bin_name = bin_name.to_owned();
+    let service = sidecar_service_name(&opts.endpoint);
     rt.block_on(
-        sidecarkit::Sidecar::new("agent-buddy", DAEMON_VERSION, PROTOCOL_VERSION)
+        sidecarkit::Sidecar::new(&service, DAEMON_VERSION, PROTOCOL_VERSION)
+            // Never let the lifecycle library interpret AGENT_BUDDY_ENDPOINT as
+            // *its* socket: its Unix election legitimately cleans up that socket.
+            .env_prefix(format!("{}_CONTROL", service.replace('-', "_").to_ascii_uppercase()))
             .runtime_dir(agent_buddy_protocol::resolve_runtime_dir())
             .run_async(|ctx| async move {
+                // Sidecarkit 0.3 may invoke the callback with no lease if its
+                // control plane failed. A detached, unmanageable worker is not OK.
+                if ctx.lease().is_none() {
+                    eprintln!("{bin_name}: sidecar election or control listener failed; not serving");
+                    return sidecarkit::EXIT_CONFIG_ERROR;
+                }
                 let _lock_guard = match acquire_or_adopt(&opts.endpoint) {
                     Ok(LockAcquisition::Acquired(guard)) => guard,
                     Ok(LockAcquisition::Adopted(pong)) => {
@@ -917,28 +974,28 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                     shutdown_rx.clone(),
                 ));
 
-                tokio::select! {
+                let exit_code = tokio::select! {
                     _ = tokio::signal::ctrl_c() => {
                         tracing::info!("received ctrl-c, shutting down");
+                        0
                     }
                     _ = ctx.shutdown() => {
-                        tracing::info!("received sidecarkit shutdown/eviction signal, draining gracefully");
+                        tracing::info!("received sidecarkit shutdown/eviction signal");
+                        ctx.recommended_exit_code()
                     }
                     res = ipc_task => {
-                        if let Ok(Err(err)) = res {
-                            eprintln!("{bin_name}: IPC server error: {err}");
-                        }
+                        eprintln!("{bin_name}: IPC server stopped unexpectedly: {res:?}");
+                        1
                     }
                     res = http_task => {
-                        if let Ok(Err(err)) = res {
-                            eprintln!("{bin_name}: HTTP server error: {err}");
-                        }
+                        eprintln!("{bin_name}: HTTP server stopped unexpectedly: {res:?}");
+                        1
                     }
-                }
+                };
 
                 let _ = shutdown_tx.send(true);
                 let _ = tick_task.await;
-                0
+                exit_code
             }),
     )
 }
@@ -948,6 +1005,18 @@ mod tests {
     use super::*;
     use agent_buddy_protocol::{DaemonSnapshot, PongAck, YieldOverlayAck, YieldOverlayRequest};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn sidecar_election_matches_the_requested_endpoint() {
+        assert_eq!(
+            sidecar_service_name(&agent_buddy_protocol::expand_tilde(DEFAULT_ENDPOINT)),
+            "agent-buddy"
+        );
+        let a = sidecar_service_name("/example/agent-a.sock");
+        assert_ne!(a, "agent-buddy");
+        assert_ne!(a, sidecar_service_name("/example/agent-b.sock"));
+        assert_eq!(a, sidecar_service_name("/example/agent-a.sock"));
+    }
 
     #[test]
     fn cli_parses_daemon_status_emit_and_manifest() {

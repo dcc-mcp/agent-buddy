@@ -6,12 +6,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -24,6 +29,8 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -41,12 +48,30 @@ jobs:
         run: vx just bench
       - name: Smoke-check daemon --version & manifest
         run: vx just smoke
-      - name: Verify crates.io package dry-run
-        if: matrix.os == 'ubuntu-latest'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test downstream SDKs against the real daemon
+        shell: bash
         run: |
-          vx cargo publish --dry-run -p agent-buddy-protocol --locked
-          vx cargo package --no-verify --list -p agent-buddy-client
-          vx cargo package --no-verify --list -p agent-buddy-daemon
+          vx cargo build --locked -p agent-buddy-daemon --bin agent-buddy-daemon
+          ext=''; if [[ "$RUNNER_OS" == Windows ]]; then ext='.exe'; fi
+          daemon="${CARGO_TARGET_DIR:-target}/debug/agent-buddy-daemon${ext}"
+          vx python scripts/test_downstream.py --daemon "$daemon"
+          export AGENT_BUDDY_TEST_DAEMON="$(cd "$(dirname "$daemon")" && pwd)/agent-buddy-daemon${ext}"
+          if [[ "$RUNNER_OS" == Windows ]]; then export AGENT_BUDDY_TEST_DAEMON="$(cygpath -w "$AGENT_BUDDY_TEST_DAEMON")"; fi
+          node --test examples/no-sdk/checksums.test.mjs examples/skills/report-agent-work/reporter.test.mjs
+      - name: Build and test the C++17 SDK against the same daemon
+        shell: bash
+        run: |
+          ext=''; if [[ "$RUNNER_OS" == Windows ]]; then ext='.exe'; fi
+          daemon_dir=$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd)
+          cmake -S cpp -B build/cpp -DBUILD_TESTING=ON -DAGENT_BUDDY_TEST_DAEMON="$daemon_dir/agent-buddy-daemon${ext}"
+          cmake --build build/cpp --config Release
+          ctest --test-dir build/cpp -C Release --output-on-failure
+      - name: Build from the publishable crate archives
+        if: matrix.os == 'ubuntu-latest'
+        run: vx cargo package --workspace --locked
 
   python:
     name: Python (${{ matrix.os }})
@@ -57,12 +82,16 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
           cache-key-prefix: "vx-tools-v0.9.38"
           setup: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify release identities and archives
+        run: vx python scripts/test_package_release.py
       - name: Run Python unit tests via vx + just
         run: vx just test-python
 
@@ -75,11 +104,16 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Run Node.js SDK unit tests
         run: npm --prefix js test
+      - name: Check design and portability contracts
+        if: matrix.os == 'ubuntu-latest'
+        run: node --test docs/tests/*.test.cjs
       - name: Verify npm pack
         if: matrix.os == 'ubuntu-latest'
         working-directory: js

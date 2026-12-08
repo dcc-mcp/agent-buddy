@@ -1,23 +1,29 @@
-# Portable progress: copy one file two ways
+# Portable progress: two ways to copy one file
 
-A plain Node program and an **unmodified filesystem MCP server** each copy the same synthetic 200,000-byte UTF-8 file. Both use [one progress reporter](./copy.mjs). Work happens without Buddy; Buddy only reports what the program can measure.
+A Node program and an **unmodified filesystem MCP server** copy the same synthetic 200,000-byte UTF-8 file. The [reporter](copy.mjs) accepts an `emit(event)` callback; pass a no-op and the operations are unchanged. No model, desktop application, resident daemon or display is required.
 
-| Producer | What the operator sees | When it reports success |
+| Executor | What it can measure | When it reports `done` |
 | --- | --- | --- |
-| [Plain program](./copy.mjs) | `0 → 65,536 → 131,072 → 196,608 → 200,000` **bytes** written to `plain-copy.txt` | Destination closed, size and SHA-256 match the source |
-| [MCP client](./mcp-copy.mjs) | `0 → 1 → 2 → 3` successful **calls** to `read_text_file`, `write_file`, `get_file_info` | `mcp-copy.txt` independently matches the source; server-reported size matches too |
+| [Plain program](copy.mjs) | Bytes written: 0 → 65,536 → 131,072 → 196,608 → 200,000 | Destination closed; size and SHA-256 match the source |
+| [MCP caller](mcp-copy.mjs) | Successful tool calls: 0 → 1 → 2 → 3 | Destination matches the source; `get_file_info` reports the measured size |
 
-The MCP client negotiates the protocol and discovers tools over **stdio**, then actually calls the published [reference server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem). Its write tool replaces a whole text file; the client cannot see internal byte progress. Instrumentation lives **in the caller**, after each successful tool response—not in a DCC host, the server, a patched transport or an IDE hook. Running at the total count is not the same as verified success.
+Each copy starts a v2 session. `status.detail` carries the exact count and unit (e.g. `65536/200000 bytes`); `status.progress` carries a fraction from 0 to 1. `busy` at 1 is **not** verified success. `done` follows independent verification; `failed` retains the last measured count and the operation rethrows its error. A tool failure is not counted. The MCP caller also emits an `orav` event with phase `act` and the allowlisted tool name after each successful call. A whole-file MCP tool does not expose byte-level progress.
 
-The separate observation path is **Buddy SDK → JSONL/TCP → Rust daemon → HTTP/SSE**. The SDK emits without waiting for a viewer. The [test harness](./observe.mjs) binds both daemon listeners to fresh loopback ports, subscribes before work begins and checks the stream. All inputs and destinations are inside a newly created directory, which is the server's only allowed root and is deleted after the run. Set `PORTABLE_PROGRESS_SCRATCH` to an existing scratch directory to control its parent. No file contents, absolute paths, arguments, timing or user identifiers are published as telemetry. The file contents do pass between the MCP client and server to perform the copy. No model is invoked; this does not measure token savings or test a particular agent product.
+The MCP client negotiates over stdio with the [reference filesystem server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem), discovers `read_text_file`, `write_file` and `get_file_info`, then calls them. All files are created under one disposable directory, the server's only allowed root. Set `PORTABLE_PROGRESS_SCRATCH` to an existing directory to choose its parent. File contents and paths go to the filesystem tool to perform the copy, **not** to Agent Buddy.
 
-## Run from the repository root
+## Reproduce
 
-Use Node **24+**, npm and (for live observation) Rust/Cargo. The two pinned npm packages are dependencies of this example only. Installing may use the package registry; subsequent runs are local and require neither credentials nor network services.
+From the repository root with Node 24+ and npm:
 
 ```sh
 npm ci --prefix examples/portable-progress --ignore-scripts
-node examples/portable-progress/demo.mjs   # no Buddy process or display needed
+node examples/portable-progress/demo.mjs
+npm --prefix examples/portable-progress test
+```
+
+To witness the run, also build the Rust daemon:
+
+```sh
 cargo build --target-dir target -p agent-buddy-daemon
 ```
 
@@ -37,14 +43,8 @@ node examples/portable-progress/demo.mjs --daemon "$AGENT_BUDDY_TEST_DAEMON"
 npm --prefix examples/portable-progress test
 ```
 
-Without `AGENT_BUDDY_TEST_DAEMON`, only the real-daemon test skips. The no-op and failure cases still run. Live tests intentionally fail if `AGENT_BUDDY_DISABLE` is set to disable connections. A run with no `--daemon` uses the SDK's explicit no-op and does not look for unrelated local services.
+The [captured live run](observed.json) records two verified 200,000-byte copies with SHA-256 `d04b6a6dbc9aa3feac5833f0cbabc5102bee61c1908e13a505ff0a60130f843a`. The three tool calls produced three ORAV events; with two session starts and eleven status checkpoints the witness returned 16 events.
 
-## What was observed
+The [witness](observe.mjs) starts **only its own** `agent-buddy-daemon --stdio --headless`. It writes v2 `emit` frames and one tokened `query` to the same pipe, then closes stdin. The returned snapshot's `recent_events` is a bounded daemon history, not an SSE stream, a durable log, or a list of attempted sends. This fixture fits in the history. There is no HTTP listener. The [live test](example.test.mjs) compares all 16 decoded events in order, including exact sanitized detail and wire-precision fractions. Only that test skips when `AGENT_BUDDY_TEST_DAEMON` is unset.
 
-[Sanitized live run](./observed.json) · [Executable assertions](./example.test.mjs)
-
-- `server/discover` negotiated `2026-07-28` with `secure-filesystem-server`; `tools/list` returned 16 tools. The three `tools/call` results advanced progress in the order shown above.
-- Both independently read copies were 200,000 bytes; SHA-256 `d04b6a6dbc9aa3feac5833f0cbabc5102bee61c1908e13a505ff0a60130f843a`.
-- The subscriber received **14 bare events**: 11 progress snapshots and 3 MCP action labels. The same operations also succeeded with Buddy disabled by explicit no-op. The example's stdout is a test diagnostic, not an MCP response, agent prompt or model message.
-
-For your own transfer, call `advance(actualBytesWritten)` after an acknowledged write. If you only get tool-level results, count those instead; if the total is unknown, omit it from `emitProgress`. Emit `succeeded` only after your own verification, and preserve the last completed count on failure.
+Without `--daemon`, or with `AGENT_BUDDY_DISABLE=1`, the copies run unobserved. The legacy `DCC_BUDDY_DISABLE` is used only if `AGENT_BUDDY_DISABLE` is unset or blank. An unavailable requested daemon gives `mode: "unwitnessed"`, not a copy failure. Unset the disable flag for the live assertion. Output is a local test diagnostic, not a model/tool return or a token-usage measurement.

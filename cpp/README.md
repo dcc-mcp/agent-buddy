@@ -1,76 +1,72 @@
-# Instrument an existing C++17 tool
+# Agent Buddy for C++17
 
-The header-only SDK writes presentation events; it does not run the tool, collect its arguments, or control a window. Neither an agent framework nor a running daemon is required for your tool to work.
+Agent Buddy 0.3.0 is a header-only client for the **v2** local IPC protocol. Use it to report a tool's work to the companion, without making the tool depend on a running daemon. There are no third-party dependencies or extra Windows link libraries.
 
-## Add it to your build
+## Add to a native build
 
-Vendor this directory, then link the interface target. This adds no example binaries, Python, or test targets to a consuming project.
+Vendor the `cpp` directory and link the interface target:
 
 ```cmake
 add_subdirectory(vendor/agent-buddy/cpp)
-target_link_libraries(your_existing_tool PRIVATE agent_buddy::agent_buddy)
+target_link_libraries(your_tool PRIVATE agent_buddy::agent_buddy)
 ```
 
-Alternatively, copy [client.hpp](include/agent_buddy/client.hpp) onto your include path as `agent_buddy/client.hpp`; link `ws2_32` on Windows. Include it **before** any `windows.h` header that might import legacy Winsock, or define `WIN32_LEAN_AND_MEAN` for your target.
-
-## Report from the existing operation
-
-Open one client per worker and pass it by reference to the existing tool handler. Keep the original success, failure and cancellation paths. This example instruments an existing `read_file(path)` that returns `bool`:
+Alternatively install with `cmake --install cpp/build --prefix <prefix>`, add `<prefix>` to `CMAKE_PREFIX_PATH`, and use `find_package(agent_buddy 0.3 CONFIG REQUIRED)` followed by the same `target_link_libraries`. For a non-CMake build, copy [the canonical header](include/agent_buddy/client.hpp) onto the include path as `agent_buddy/client.hpp` and enable C++17. Keep the [MIT copyright and license notice](LICENSE) with any vendored copy, including header-only redistribution. CMake installs it under `share/licenses/agent_buddy/LICENSE` by default. Vendoring does not add tests, example binaries or install rules to the parent build by default.
 
 ```cpp
 #include <agent_buddy/client.hpp>
-
-// In the handler, after the call was dispatched:
 using namespace agent_buddy;
-auto buddy = BuddyClient::try_connect();
-uint64_t done = 0;
-const uint64_t total = files.size();
-buddy.emit_action("reader", ActionSource::Mcp, ActionKind::ToolCall, "Read text files");
-buddy.emit_progress("reader", "batch", done, total, ProgressStatus::Running, "files");
-for (const auto& path : files) {
-  if (!read_file(path)) {
-    buddy.emit_progress("reader", "batch", done, total, ProgressStatus::Failed, "files");
-    return false;
-  }
-  ++done;
-  buddy.emit_progress("reader", "batch", done, total, ProgressStatus::Running, "files");
+
+void report_example() {
+  auto buddy = BuddyClient::try_connect();
+  const std::string session = "reader-42"; // unique per in-flight operation
+  buddy.session_start(session, BuddyRole::Code, "Count text lines");
+  buddy.emit_orav(session, OravPhase::Act);
+  buddy.emit_status(session, BuddyStatus::Busy, "Reading files", 0.5);
+  // Finish the real operation before reporting Done. Report Failed on errors.
+  buddy.emit_status(session, BuddyStatus::Done, "Count complete", 1.0);
+  buddy.session_end(session);
 }
-buddy.emit_progress("reader", "batch", done, total, ProgressStatus::Succeeded, "files");
-return true;
 ```
 
-- Use a stable `(agent_id, task_id)` per in-flight operation. Counters are absolute `uint64_t`. Unknown total: `std::nullopt`; known empty task: `0`. Only report success after verification; a failed or cancelled snapshot preserves `done`. Validate signed values before converting to unsigned counters.
-- For a confirmed CUA click in a **known** surface: `buddy.emit_action("pointer", ActionSource::Cua, ActionKind::Click, "Confirm", NormalizedPoint{0.75, 0.25});`. Coordinates are finite fractions from the top-left; omit the marker when the location is unknown. Do not guess, pass pixels, or put raw commands, paths or secrets in labels. IDs must be nonblank UTF-8 (≤128 bytes), labels ≤256 bytes and units ≤64 bytes.
-- **Synchronous by design.** Connect and writes may block; keep them on a worker, batch frequent updates and serialize access to a shared client. `true` means the whole frame was written locally, not acknowledged or rendered. Disabled, invalid or disconnected emits return `false`. The client does not retry. Keep the tool result independent of those returns.
+Use short UTF-8 display labels, never raw commands, private paths or input contents. Progress is optional; when supplied it must be finite in `[0,1]`. Pass `std::nullopt` for optional detail or progress. For events without a typed helper, `emit_raw_event` accepts a trusted, caller-serialized compact v2 event object (not a command envelope). It rejects multiline or oversized frames; it is not a JSON schema validator.
 
-## Run the real CLI example
+**Connect and writes are synchronous.** Use one client per worker or serialize access; keep transport off your host's UI thread. `true` means the whole frame was written locally, not acknowledged or rendered. Connection failure, disable, invalid typed input or a broken stream returns `false`; no auto-spawn, retries, or change to the tool's own result. `BuddyClient::noop()` never connects.
 
-From the repo root, build [the line counter](examples/basic.cpp) and the daemon:
+## Endpoints & compatibility
+
+| Platform | Default native IPC endpoint |
+| --- | --- |
+| Windows | `\\.\pipe\agent-buddy-v1` (stable pipe name, **v2** wire) |
+| macOS / Linux | `~/.dcc-mcp/buddy.sock` |
+
+`BuddyClient::try_connect(path)` chooses an explicit local endpoint. Without an argument, precedence is nonblank `AGENT_BUDDY_ENDPOINT`, then `DCC_BUDDY_ENDPOINT`, then the platform default. Disable uses the same canonical-first rule (`AGENT_BUDDY_DISABLE`, `DCC_BUDDY_DISABLE`); `1`, `true`, `yes` or `on` are true, ignoring case. A canonical `0` overrides a legacy `1`. The daemon does **not** receive SDK events over TCP.
+
+On Unix, `~/` expands against `HOME`, `USERPROFILE`, or `XDG_RUNTIME_DIR`, in order. With none set the default resolves under the OS temporary directory as `dcc-mcp/buddy.sock`. Overlong socket paths (>103 UTF-8 bytes after expansion) use `agent-buddy-<16 lowercase hex FNV-1a digest>.sock` under that directory, or `/tmp` if necessary.
+
+Version 0.3.0 uses **protocol v2**, not the retired v1 wire format. Replace old phase/mood/action/progress/cursor/lidar APIs with session/status/ORAV or a v2 interaction event. Start the upgraded daemon before migrating producers.
+
+## Build and run the line counter
+
+From the repository root:
 
 ```sh
 cmake -S cpp -B cpp/build -DBUILD_TESTING=OFF
 cmake --build cpp/build --config Release
-cargo build -p agent-buddy-daemon
-cargo run -p agent-buddy-daemon -- --endpoint tcp://127.0.0.1:9876
+cargo run -p agent-buddy-daemon --bin agent-buddy-daemon -- daemon --headless
 ```
 
-In another terminal, select the same trusted local endpoint. For PowerShell:
-
-```powershell
-$env:AGENT_BUDDY_ENDPOINT = 'tcp://127.0.0.1:9876'
-.\cpp\build\Release\agent_buddy_example.exe cpp/README.md
-```
-
-With a single-config Unix build: `AGENT_BUDDY_ENDPOINT=tcp://127.0.0.1:9876 ./cpp/build/agent_buddy_example cpp/README.md`. `AGENT_BUDDY_DISABLE=1` disables all transport attempts. The bundled daemon also accepts Unix sockets on macOS/Linux; it does **not** provide the default Windows named-pipe listener. Use TCP on Windows (the SDK can connect to an existing compatible local pipe).
+In a second terminal, run `./cpp/build/agent_buddy_example cpp/README.md` on a single-config Unix build or `.\cpp\build\Release\agent_buddy_example.exe cpp/README.md` on Windows. The [example](examples/basic.cpp) reports a unique session, an ORAV phase and file progress. It prints the same line count and returns the same errors without a daemon or with `AGENT_BUDDY_DISABLE=1`.
 
 ## Verify
 
-CTest uses Python 3.8+ (stdlib only) **for tests only**. To include the real daemon test, pass the absolute path to your built binary when configuring:
+Python 3.8+ (stdlib only) is required **only for tests**. To include the optional integration test, build the daemon first and pass its absolute executable path:
 
 ```sh
+cargo build -p agent-buddy-daemon --bin agent-buddy-daemon
 cmake -S cpp -B cpp/build -DBUILD_TESTING=ON -DAGENT_BUDDY_TEST_DAEMON=/absolute/path/to/agent-buddy-daemon
 cmake --build cpp/build --config Release
 ctest --test-dir cpp/build -C Release --output-on-failure
 ```
 
-The wire test independently parses marker and progress frames and closes a live peer. The daemon test exercises the CLI against temporary inputs and checks events on the actual SSE bridge, including partial failure and identical disabled results. Neither test drives a host UI.
+The wire test checks the emitted frames on an isolated native pipe/socket and verifies disconnect handling after the peer closes. The daemon test uses another private endpoint and home directory, runs the real line counter on success and partial failure, and checks the daemon's snapshot via native `query`. No desktop or fixed network port is required.

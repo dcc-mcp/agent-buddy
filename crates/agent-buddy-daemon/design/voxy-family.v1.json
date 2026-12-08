@@ -1,0 +1,211 @@
+{
+  "id": "voxy.design.family",
+  "version": "1.0.0",
+  "defaultProfile": "classic",
+  "title": { "en": "Voxy character family", "zh": "Voxy 角色家族" },
+  "scope": { "en": "Visual design reference for artists and renderers. This is neither a skin manifest nor a transport message.", "zh": "供画师与渲染器使用的视觉规范，不是可加载的皮肤或通信协议。" },
+  "profiles": {
+    "classic": {
+      "label": "经典 Voxy", "labelEn": "Classic Voxy",
+      "body": "subd_cube", "roleRead": "one_accessory", "crownRoles": ["lead"], "foldMark": false,
+      "rule": { "en": "All eight use the rounded voxel box, cut side plane and socket eyes. Lead wears the gold crown; each specialist wears its own single prop, never a crown.", "zh": "八种工种共用圆角体素方身、切面侧边和方眼窝。三尖金冠只给主控；专家各戴一件专属工具，不戴皇冠。" }
+    },
+    "fold": {
+      "label": "折角团", "labelEn": "Fold Tab", "optIn": true,
+      "body": "role_silhouette", "roleRead": "body_before_prop", "crownRoles": [], "foldMark": true,
+      "forms": {
+        "seed": { "roles": ["lead"], "label": "原团", "labelEn": "Milk seed", "silhouette": "seed", "use": ["perch", "desk", "dispatch"] },
+        "pocket_artisan": { "roles": ["lead"], "label": "口袋小匠", "labelEn": "Pocket artisan", "use": ["consult", "explain"], "heightInHeads": 1.5, "closureCount": 3, "front": "quilted_smock_coral_closures_envelope_pocket", "back": "envelope_seam", "prop": "long_pencil" },
+        "specialist": { "roles": ["model", "rig", "skin", "anim", "param", "lookdev", "code"], "label": "工种团", "labelEn": "Task specialist", "use": ["dispatched_work"], "silhouetteFrom": "role.silhouette" }
+      },
+      "rule": { "en": "Share the milk face, low eyes, offset mouth, detached white paws and cyan temple fold with one square amber tack. Change the outline for the task, not for the host. The fold marks kinship, not rank; a second hat is unnecessary.", "zh": "保留奶白脸、低眼位、偏心小嘴、分离白球爪和青色额折上的方琥珀扣。按任务而不是软件换轮廓。折带代表家族而非军衔，不再叠戴帽子。" }
+    }
+  },
+  "roles": {
+    "lead":    { "label": "主控",     "labelEn": "Voxy Lead", "family": "cyan",    "primary": "#16B9E6", "bevel": "#0E84EE", "runtimeBevel": "#13659E", "shell": "#BCE8F1", "accessory": "commander_crown", "radiusPt": 24, "silhouette": "seed",          "shapeLabel": "原团",     "shapeLabelEn": "Milk seed" },
+    "model":   { "label": "建模",     "labelEn": "Model",     "family": "blue",    "primary": "#3B82F6", "bevel": "#1D4ED8", "runtimeBevel": "#254EB6", "shell": "#ABCFF7", "accessory": "wireframe_cube",  "radiusPt": 18, "silhouette": "topology_cube", "shapeLabel": "拓扑方糖", "shapeLabelEn": "Topology cube" },
+    "rig":     { "label": "绑定",     "labelEn": "Rig",       "family": "violet",  "primary": "#8B5CF6", "bevel": "#6D28D9", "runtimeBevel": "#433EB6", "shell": "#CAB7F1", "accessory": "joint_diamond",   "radiusPt": 18, "silhouette": "joint_bean",    "shapeLabel": "关节豆",   "shapeLabelEn": "Joint bean" },
+    "skin":    { "label": "蒙皮",     "labelEn": "Skin",      "family": "emerald", "primary": "#10B981", "bevel": "#047857", "runtimeBevel": "#116578", "shell": "#AFDFBF", "accessory": "weight_brush",    "radiusPt": 17, "silhouette": "brush_drop",   "shapeLabel": "笔尖团",   "shapeLabelEn": "Brush drop" },
+    "anim":    { "label": "动画",     "labelEn": "Anim",      "family": "crimson", "primary": "#F43F5E", "bevel": "#BE123C", "runtimeBevel": "#6D3063", "shell": "#F3B0BC", "accessory": "keyframe_halo",   "radiusPt": 17, "silhouette": "frame_diamond", "shapeLabel": "帧章",     "shapeLabelEn": "Frame diamond" },
+    "param":   { "label": "调参",     "labelEn": "Param",     "family": "amber",   "primary": "#F59E0B", "bevel": "#B45309", "runtimeBevel": "#6D5B37", "shell": "#F4CD86", "accessory": "param_dial",      "radiusPt": 17, "silhouette": "detent_wheel",  "shapeLabel": "刻度团",   "shapeLabelEn": "Detent wheel" },
+    "lookdev": { "label": "材质灯光", "labelEn": "Lookdev",   "family": "orange",  "primary": "#F97316", "bevel": "#C2410C", "runtimeBevel": "#6F473C", "shell": "#F6BA91", "accessory": "rim_light_orb",   "radiusPt": 17, "silhouette": "light_drop",    "shapeLabel": "灯滴",     "shapeLabelEn": "Light drop" },
+    "code":    { "label": "代码文档", "labelEn": "Code",      "family": "magenta", "primary": "#EC4899", "bevel": "#BE185D", "runtimeBevel": "#6A3485", "shell": "#EFA8C9", "accessory": "code_brackets",   "radiusPt": 17, "silhouette": "folded_strip",  "shapeLabel": "折页团",   "shapeLabelEn": "Accordion strip" }
+  },
+  "palette": {
+    "milk": "#FFF6E5", "ink": "#392735", "cheek": "#EFAEAA", "tab": "#62C6D2", "tabBack": "#465785", "tack": "#E9AD55",
+    "classicEye": "#E9F6FB", "classicPupil": "#0B1F45", "paw": "#FFFEF8", "catchlight": "#FFFFFF", "crown": "#FACC15", "crownLight": "#FEF3C7",
+    "paper": "#FAF6ED", "stage": "#242936", "bezel": "#1C1F26", "smock": "#A3BDC1", "closure": "#E88B7A", "success": "#10B981", "warning": "#F59E0B", "error": "#EF4444"
+  },
+  "paint": {
+    "space": "sRGB", "outsideContour": "transparent", "outerGlowOnBody": false,
+    "classic": { "front": "role.primary", "depth": "role.bevel", "socket": "classicEye", "pupil": "classicPupil", "paw": "paw", "highlight": "catchlight", "crown": "crown", "crownEdge": "crownLight" },
+    "fold": { "seedFill": "milk", "seedDepth": "ink", "face": "milk", "eye": "ink", "cheek": "cheek", "contour": "ink", "foldFace": "tab", "foldReverse": "tabBack", "foldFastener": "tack", "shellFill": "role.shell", "shellEdge": "role.primary", "depth": "role.bevel", "interactionAccent": "role.primary", "paw": "paw", "smock": "smock", "closures": "closure" },
+    "proof": { "lightGround": "paper", "darkGround": "stage", "groundsArePartOfOverlay": false, "minEyeContrast": 3 },
+    "feedback": { "verified": { "swatch": "success", "sign": "check" }, "attention": { "swatch": "warning", "sign": "exclamation" }, "failed": { "swatch": "error", "sign": "cross" }, "roleColorIsStatus": false }
+  },
+  "geometry": {
+    "common": {
+      "origin": "nominal_body_center", "unit": "body_radius", "axis": { "xPositive": "viewer_right", "yPositive": "down" },
+      "coordinates": { "en": "Pairs are [x,y] in r unless noted. Size is full width/height; radii and half-extents are half lengths. An Offset with positive x for paired features is mirrored about its parent center. Paths are absolute M/L/Q/C/Z commands in this plane; no device units are baked in.", "zh": "除非注明，坐标对均按 [x,y]、身体半径 r 计。Size 是全宽高，Radii 和 HalfExtent 是半尺寸。成对部件的正 x 偏移需绕其父级中心镜像。路径使用此坐标系的绝对 M/L/Q/C/Z 指令，不绑定设备单位。" },
+      "perchRadiusPt": 14, "specialistInSceneRadiusPt": [16,18], "antialiasDevicePx": 1,
+      "pawCount": 2, "pawType": "detached_white_circle", "deskPawRadiusR": 0.24, "activeReachR": 1.24,
+      "collarMinYR": 0.46, "bezel": { "topRadiusPt": 12, "filletRadiusPt": 14, "heightPt": 44, "portHeightPt": 20, "outerClearancePt": 42 },
+      "controlRay": { "core": "classicEye", "corePx": 1.3, "rim": "role.primary", "rimPx": 3.4, "rimAlpha": 0.37 }
+    },
+    "classic": {
+      "bodyHalfExtentR": 0.92, "cornerDefaultR": 0.28, "cornerRangeR": [0.14,0.42], "bevelOffsetR": [-0.16,0.16],
+      "eyeOffsetR": [0.17,0.08], "eyeSizeR": [0.23,0.32], "pupilSizeR": [0.12,0.18], "catchlightRadiusR": 0.045,
+      "crownAnchorR": [0,-0.54], "crownWidthR": 0.56, "crownBaseOffsetR": [0,-0.42], "crownPath": "M -0.28 -0.65 L -0.13 -0.55 L 0 -0.73 L 0.13 -0.55 L 0.28 -0.65 L 0.23 -0.42 L -0.23 -0.42 Z",
+      "accessoryAnchorR": [0.52,-0.42], "accessoryTopAnchorR": [0,-0.56], "accessoryMaxSizeR": 0.35,
+      "pawHomeR": [1.08,0.48], "pawRadiusR": 0.19, "legacyNubSizeR": 0.25,
+      "layerOrder": ["bevel", "body_front", "collar", "eyes", "pupils", "catchlights", "one_rank_or_role_prop", "paws"],
+      "crownPlacement": { "en": "Place the path origin at the original crownAnchorR. The path already includes the vertical lift to crownBaseOffsetR: its base sits 0.04r above the front box, never inside the face. Do not apply the lift twice. crownWidthR is the full span. Specialists use only one prop anchor.", "zh": "路径原点与原始 crownAnchorR 对齐；路径已计入到 crownBaseOffsetR 的上提量。冠底距正面方身顶边 0.04r，不画在脸上，勿二次上移。crownWidthR 是全宽。专家的工具锚点二选一。" }
+    },
+    "fold": {
+      "outlineWidthR": 0.035, "depthOffsetR": [-0.07,0.08],
+      "eyeOffsetR": [0.29,0.065], "eyeRadiiR": [0.13,0.17], "catchlightOffsetR": [0.035,-0.052], "catchlightRadiusR": 0.035,
+      "mouthOffsetR": [-0.045,0.26], "mouthSizeR": [0.15,0.065], "cheekOffsetR": [0.41,0.255], "cheekRadiiR": [0.105,0.055],
+      "pawHomeR": [1.23,0.55], "pawRadiusR": 0.18,
+      "tabAnchorR": [0.56,-0.67], "tabFront": "M -0.22 0.025 L 0.08 -0.25 Q 0.12 -0.28 0.15 -0.24 L 0.25 -0.115 Q 0.27 -0.085 0.23 -0.055 L -0.065 0.195 Z", "tabBack": "M -0.035 0.105 L 0.215 -0.115 Q 0.30 -0.13 0.235 -0.035 L 0.11 0.07 L 0.30 0.105 L 0.265 0.235 L 0.075 0.155 Z",
+      "tackCenterR": [-0.05,0.032], "tackSideR": 0.105, "tackRotationDeg": -39,
+      "layerOrder": ["depth", "shell", "milk_face", "collar", "cheeks", "eyes", "catchlights", "mouth", "tab_back", "tab_front", "square_tack", "paws"],
+      "placement": { "en": "Fill the seed once in milk; do not draw a second face oval on it. Other shells frame the indicated milk face. Eye, cheek and mouth offsets are relative to faceCenterR (not scaled by faceRadiiR); the eye highlight is relative to each eye. Paw homes and each silhouette's tabAnchorR are body-local. Tab paths and tack are local to that anchor. The temple stays on the character's left: front-view viewer-right; mirror neither the mark nor the whole face for gaze.", "zh": "原团整身只填一次奶白，不再叠一圈脸。专家壳内以标出的椭圆留出奶白脸。眼、腮、嘴的偏移起于 faceCenterR，不再乘脸半径；眼高光相对各眼。静止爪位与各体型的 tabAnchorR 以身体中心为准。折带两面和扣子以该折带锚点为原点。折带始终在角色左额，正面即观者右方；转眼不镜像整脸或折带。" },
+      "silhouettes": {
+        "seed": {
+          "outline": "M -0.90 -0.07 C -0.85 -0.61 -0.50 -0.92 -0.04 -0.94 C 0.48 -0.98 0.82 -0.62 0.90 -0.12 C 1.02 0.06 1.06 0.32 0.94 0.54 C 0.75 0.85 0.39 0.96 -0.02 0.95 C -0.45 0.97 -0.84 0.84 -0.97 0.55 C -1.09 0.33 -1.03 0.06 -0.90 -0.07 Z",
+          "faceCenterR": [0,0.05], "faceRadiiR": [0.86,0.82], "tabAnchorR": [0.56,-0.67], "landmark": "weighted_lower_cheeks"
+        },
+        "topology_cube": {
+          "outline": "M -0.97 -0.59 Q -0.94 -0.79 -0.72 -0.83 L -0.13 -0.98 Q -0.01 -1.01 0.19 -0.97 L 0.83 -0.79 Q 0.96 -0.75 0.97 -0.55 L 0.93 0.63 Q 0.91 0.80 0.74 0.83 L -0.37 0.95 Q -0.55 0.96 -0.68 0.88 L -0.93 0.70 Q -1.02 0.63 -1.01 0.45 Z",
+          "faceCenterR": [0.14,0.12], "faceRadiiR": [0.64,0.66], "tabAnchorR": [0.56,-0.48], "landmark": "rounded_quad_shell"
+        },
+        "joint_bean": {
+          "outline": "M -0.67 -0.37 C -0.71 -0.79 -0.43 -1.02 0.01 -1.02 C 0.42 -1.04 0.70 -0.80 0.73 -0.47 C 0.77 -0.14 0.64 0.08 0.32 0.20 Q 0.22 0.25 0.31 0.35 L 0.40 0.44 C 0.58 0.39 0.74 0.48 0.74 0.68 C 0.69 0.94 0.34 1.05 0.08 1.01 C -0.18 0.98 -0.24 0.75 -0.13 0.60 Q -0.07 0.52 0.11 0.50 L 0.02 0.37 Q -0.08 0.26 -0.18 0.28 C -0.52 0.30 -0.70 0.05 -0.67 -0.37 Z",
+          "faceCenterR": [0,-0.39], "faceRadiiR": [0.58,0.58], "tabAnchorR": [0.43,-0.76], "landmark": "two_lobes_short_slanted_joint"
+        },
+        "brush_drop": {
+          "outline": "M -0.27 -0.94 C -0.40 -0.76 -0.79 -0.50 -0.83 -0.14 C -0.92 0.30 -0.70 0.57 -0.29 0.65 Q -0.17 0.67 -0.18 0.75 C -0.25 0.96 -0.08 1.11 0.29 1.04 C 0.10 0.91 0.23 0.81 0.09 0.67 C 0.49 0.66 0.80 0.40 0.86 0.11 C 0.94 -0.29 0.68 -0.70 0.23 -0.90 C 0.03 -0.99 -0.16 -1.04 -0.27 -0.94 Z",
+          "faceCenterR": [0,-0.14], "faceRadiiR": [0.68,0.64], "tabAnchorR": [0.48,-0.65], "landmark": "tapered_lower_bristle_tuft"
+        },
+        "frame_diamond": {
+          "outline": "M -0.20 -0.92 Q 0 -1.10 0.21 -0.91 L 0.91 -0.19 Q 1.09 0 0.91 0.22 L 0.21 0.95 Q 0.02 1.10 -0.18 0.94 L -0.90 0.22 Q -1.10 0.01 -0.93 -0.18 Z",
+          "faceCenterR": [0,0.04], "faceRadiiR": [0.57,0.58], "tabAnchorR": [0.40,-0.50], "landmark": "four_round_keyframe_corners"
+        },
+        "detent_wheel": {
+          "outline": "M -0.41 -0.79 Q -0.34 -0.82 -0.27 -0.84 Q -0.20 -0.87 -0.17 -0.93 Q -0.14 -0.99 0 -0.99 Q 0.14 -0.99 0.17 -0.93 Q 0.20 -0.87 0.27 -0.84 Q 0.34 -0.82 0.41 -0.79 Q 0.47 -0.76 0.54 -0.78 Q 0.60 -0.80 0.70 -0.70 Q 0.80 -0.60 0.78 -0.54 Q 0.76 -0.47 0.79 -0.41 Q 0.82 -0.34 0.84 -0.27 Q 0.87 -0.20 0.93 -0.17 Q 0.99 -0.14 0.99 0 Q 0.99 0.14 0.93 0.17 Q 0.87 0.20 0.84 0.27 Q 0.82 0.34 0.79 0.41 Q 0.76 0.47 0.78 0.54 Q 0.80 0.60 0.70 0.70 Q 0.60 0.80 0.54 0.78 Q 0.47 0.76 0.41 0.79 Q 0.34 0.82 0.27 0.84 Q 0.20 0.87 0.17 0.93 Q 0.14 0.99 0 0.99 Q -0.14 0.99 -0.17 0.93 Q -0.20 0.87 -0.27 0.84 Q -0.34 0.82 -0.41 0.79 Q -0.47 0.76 -0.54 0.78 Q -0.60 0.80 -0.70 0.70 Q -0.80 0.60 -0.78 0.54 Q -0.76 0.47 -0.79 0.41 Q -0.82 0.34 -0.84 0.27 Q -0.87 0.20 -0.93 0.17 Q -0.99 0.14 -0.99 0 Q -0.99 -0.14 -0.93 -0.17 Q -0.87 -0.20 -0.84 -0.27 Q -0.82 -0.34 -0.79 -0.41 Q -0.76 -0.47 -0.78 -0.54 Q -0.80 -0.60 -0.70 -0.70 Q -0.60 -0.80 -0.54 -0.78 Q -0.47 -0.76 -0.41 -0.79 Z",
+          "faceCenterR": [0.05,0.05], "faceRadiiR": [0.64,0.66], "tabAnchorR": [0.46,-0.59], "landmark": "eight_soft_detents"
+        },
+        "light_drop": {
+          "outline": "M -0.44 -1.00 C -0.54 -1.00 -0.52 -0.87 -0.53 -0.72 C -0.55 -0.46 -0.84 -0.21 -0.91 0.14 C -1.00 0.64 -0.64 0.95 -0.12 0.94 C 0.41 0.95 0.78 0.77 0.87 0.41 C 0.98 -0.04 0.62 -0.58 0.14 -0.81 C -0.11 -0.93 -0.29 -0.98 -0.44 -1.00 Z",
+          "faceCenterR": [0.06,0.20], "faceRadiiR": [0.62,0.61], "tabAnchorR": [0.44,-0.39], "landmark": "off_axis_upper_tip_and_single_light_rim"
+        },
+        "folded_strip": {
+          "outline": "M -0.98 -0.73 L -0.57 -0.54 L -0.22 -0.78 L 0.10 -0.57 L 0.46 -0.83 L 0.94 -0.68 L 0.94 0.65 L 0.52 0.85 L 0.12 0.69 L -0.23 0.96 L -0.59 0.75 L -0.97 0.88 Z",
+          "faceCenterR": [0.15,0.08], "faceRadiiR": [0.61,0.66], "tabAnchorR": [0.55,-0.53], "landmark": "opposed_accordion_edges"
+        }
+      }
+    }
+  },
+  "motion": {
+    "captureMaxMs": 16, "yieldMaxMs": 120, "dispatchStaggerMs": 220, "yieldAlpha": 0.52, "dockYieldAlpha": 0.18, "standoffR": 1.4, "microBelowPt": 14,
+    "acquireMs": 92, "reachMs": 60, "contactMs": 92, "releaseMs": 156,
+    "gesture": { "phaseOrder": ["acquire", "reach", "contact", "release"], "referenceBeatMs": 400, "boundaryFractions": [0,0.23,0.38,0.61,1], "acquire": "eyes_lock_paw_anticipates", "reach": "single_short_crescent", "contact": "one_squashed_paw_no_smear", "release": "round_paw_returns", "heldContactEndsOn": "actual_release", "completionGate": "host_readback_passed" },
+    "timingScope": { "en": "Gesture durations partition one illustrated 400 ms tap. They are not command scheduling, latency measurements or evidence of success. Event-driven holds and interrupted work need not complete a beat.", "zh": "四段时长组成规范图示的一次 400 ms 敲击，不是控制命令的定时器、性能实测或成功依据。按住与中断时不强行走完一拍。" },
+    "idleBlinkIntervalMs": [4200,5700], "idleBlinkDurationMs": 140, "squashAreaRange": [0.94,1.06], "squashAreaMeasure": "scaleX_times_scaleY_relative_to_rest_area",
+    "priorityOrder": ["capture", "human_yield", "active_tool", "task_beat", "ambient"],
+    "capture": { "trigger": "pixels_only", "visibleOverlayPixels": 0, "includes": ["actors", "paws", "bezel", "labels", "wardrobe", "rays", "reticles", "ghosts", "trails"], "sampleOnlyAfter": "overlay_hidden_confirmed", "onTimeout": "do_not_sample" },
+    "humanYield": { "paws": "retract", "input": "pass_through", "uncommittedDrag": "freeze", "successMark": false },
+    "reducedMotion": { "mode": "static_key_poses", "disable": ["idle_bounce", "blink_loop", "squash_spring", "smear", "split_travel", "reticle_pulse", "particles"], "retain": ["target_gaze", "role_outline", "contact_pose", "yield", "capture_gate", "readback_gate"], "split": "cut_to_small_child_at_standoff", "success": "static_check_only_after_readback" }
+  },
+  "desk": {
+    "mouseHand": "character_right",
+    "mouseSideFrontView": "viewer_left",
+    "spacebarNearest": "character",
+    "physicalKeyLegendsFace": "character",
+    "releasedCaptionFaces": "reader",
+    "cueOrder": ["acquire_target", "paw_reaches", "contact", "release"],
+    "enabled": true,
+    "keyboardWidthR": 2.75,
+    "keyboardHeightR": 1.12,
+    "mouseWidthR": 0.72,
+    "mouseHeightR": 0.96,
+    "surfaceColor": "#FFF8E8",
+    "keyColor": "#E5DCCB",
+    "keyActiveAlpha": 0.94,
+    "inkColor": "#392735",
+    "inkWidthPx": 2.2,
+    "pawRadiusR": 0.24,
+    "pawInkWidthPx": 2.0
+  },
+  "motionBlur": {
+    "enabled": true,
+    "afterimageCount": 4,
+    "stretchFactor": 1.48,
+    "squashFactor": 0.72,
+    "afterimageAlpha": 0.42,
+    "windStreaks": 3,
+    "showTetherLine": false
+  },
+  "relayPortal": {
+    "portalRadiusR": 1.15,
+    "afterimageCount": 3,
+    "sparkleCount": 4,
+    "showLongArc": false
+  },
+  "viewfinder": {
+    "strokePx": 2.0,
+    "armLengthPx": 16.0,
+    "dotRadiusPx": 2.2,
+    "showPerimeter": false,
+    "leaderLineAlpha": 0.42
+  },
+  "progressRing": {
+    "radiusMul": 1.62,
+    "strokePx": 3.4,
+    "trackAlpha": 0.24,
+    "cardMinWidthPx": 176.0
+  },
+  "relayArc": {
+    "strokeMaxPx": 4.2,
+    "glowAlpha": 0.34,
+    "trailSteps": 28,
+    "badgeRadiusPx": 11.5
+  },
+  "nodeWire": {
+    "enabled": true,
+    "catenarySagPx": 28.0,
+    "socketRadiusPx": 7.5,
+    "strokePx": 3.0,
+    "pulseCount": 3,
+    "showPinchPaws": true
+  },
+  "dynamicIsland": {
+    "enabled": true,
+    "topMarginPx": 14.0,
+    "compactWidthPx": 168.0,
+    "expandedWidthPx": 310.0,
+    "pillHeightPx": 42.0,
+    "cornerRadiusPx": 21.0,
+    "showInlineWorkstationCard": false,
+    "scope": "global_or_maximized",
+    "triggers": ["orchestration", "long_progress", "timeline_scrub", "warn"]
+  },
+  "wardrobe": {
+    "allowed": ["none", "scarf", "bow", "satchel", "pin", "kerchief", "leaf"], "priority": "ambient", "clip": "body_below_collarMinYR", "behind": ["face", "paws"], "forbidOverlap": ["eyes", "fold_mark", "crown", "interaction_target"], "omitWhen": ["below_micro_radius", "micro_pixel_proof", "capture"],
+    "rule": { "en": "An optional collar changes the hem, never the head, role or tool. The consultation smock belongs to the pocket-artisan form; it is not a specialist uniform or an overlay for the seed.", "zh": "可选领口只改下摆，不改头部、身份或工具。讲解用罩衫属于口袋小匠，不是专家制服，也不叠到原团身上。" }
+  },
+  "split": {
+    "order": ["gaze_and_gather", "single_short_neck", "detach_and_acquire"], "lead": "remain_perched", "childRadiusFrom": "role.radiusPt", "freeAfter": "neck_disappears", "mergeAfter": "host_readback_passed",
+    "smoothUnionKR": { "docked": 0.066, "splitting": 0.165, "free": 0 },
+    "rule": { "en": "Use one short connection, not a lasting tether. Keep the child's body and paws at least the standoff outside the active target's bounds in the viewport; point with the reticle. Use the minimum distance for small targets too. On human input release first; never show a successful merge for missing or failed read-back.", "zh": "只牵出一段短颈，不留长脐带。子团和白爪停在视口操作目标选框外，按最小净距留白，以标线指示落点，小目标也不遮盖。真人介入先松爪；回读缺失或失败不能画成成功回收。" }
+  },
+  "smallSize": {
+    "proofBoxPx": [24,32], "proofBoxIncludes": "whole_foreground_including_mark", "keepClassic": ["cube_and_bevel", "socket_eyes", "lead_crown_or_single_role_prop"], "keepFold": ["silhouette", "eye_pair", "one_cyan_fold"],
+    "foldTackIfItFits": true, "omit": ["quilt_stitch", "surface_grain", "cheek_hatching", "collar", "extra_props", "particles"],
+    "rule": { "en": "24 px and 32 px are final raster icon boxes, not body radii in points. Fit all ink, not the bounding radius alone. Keep a clear eye pair and a separate cyan fold at each size; omit the tack before losing the fold. Show contact paws when they carry the action. Check on both paper and stage, then remove hue and identify specialists by their outlines. The independent wardrobe threshold is strictly r < 14 pt.", "zh": "24 和 32 px 指最终整图像素框，不是以点计的身体半径。将全部前景纳入画幅。两档均须保留眼对和独立青折；扣子读不清时先省扣，不省折带。动作需要时保留接触爪。在纸色与深色背景分别检查，再去色按剪影辨别专家。领饰的独立阈值严格为 r < 14 pt。" }
+  },
+  "sources": {
+    "roster": "crates/agent-buddy-protocol/src/roster.rs", "classicAnatomy": "docs/DESIGN-SPEC-voxy-family.md", "gestureAndPriority": "docs/agent-buddy-spec.html", "foldStudies": "docs/voxy-foldbook.html",
+    "authority": { "en": "Rust owns role IDs, primary colors, runtimeBevel, accessories and default radii. The portable illustration palette retains its own bevel for existing sprites. The Classic specification owns its normalized SDF ratios. The comic book informs detached paws, desk orientation and priorities; the Foldbook informs forms and handed marks. Fold contours, flat shell swatches and the reference tap timings here are reproducible design decisions, not sampled runtime output.", "zh": "工种 ID、主色、原生暗面 runtimeBevel、工具名和默认半径以 Rust 为准；便携插画保留独立暗面 bevel；经典 SDF 比例取自原设计稿。动作图鉴提供分离白爪、键鼠方向和抢占顺序，折角图鉴提供体型与折角方位。本表的折角轮廓、平涂壳色和参考敲击时值是可复现的设计定标，不是运行时采样。" }
+  }
+}

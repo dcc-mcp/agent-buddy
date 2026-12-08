@@ -1,5 +1,7 @@
 # RFC-0002: DCC Buddy — universal status bridge, desktop display brand, and distribution
 
+> **Historical RFC.** This document records the design and distribution assumptions of the earlier DCC-focused project, not current installation instructions. For Agent Buddy, use the [daemon guide](USING-DAEMON.md) and [standalone integration guide](integration/skill-and-transports.md). Old names and external integration proposals below are preserved for provenance.
+
 - Status: Accepted (slim architecture)
 - Date: 2026-12-04
 - Depends on: [RFC-0001](RFC-0001-agent-buddy-architecture.md) (daemon, IPC, Voxy lifecycle)
