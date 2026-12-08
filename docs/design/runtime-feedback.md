@@ -17,7 +17,12 @@ tracks the current window bounds and DPI on every frame, including movement,
 resizing and switching between normal and maximized windows. Overlay yielding
 preserves this state and restores presentation after capture or input.
 Session-owned companions stay attached while idle and are removed by session
-cleanup. Independent cursor events retain their ordinary inactivity timeout.
+cleanup, so lifecycle binding prevents inactivity expiry. Independent cursor
+events retain their ordinary inactivity timeout. When two live, unparented idle
+sessions have no recent starts, the planner keeps only the focused or most
+recently updated window's companion and clears the other window's companion
+without ending its session; lifecycle binding does not prevent this
+planner-driven clear.
 
 CUA can use its default feedback when the optional daemon is unavailable.
 Only a confirmed companion handoff suppresses that feedback; presentation

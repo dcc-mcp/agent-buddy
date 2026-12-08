@@ -85,7 +85,7 @@ impl DaemonCore {
 
     pub fn tick_timers(&self) {
         let now = now_ms();
-        let (changed, was_yielded, now_yielded, snapshot) = {
+        let (was_yielded, now_yielded, snapshot) = {
             let mut guard = self
                 .reducer
                 .lock()
@@ -93,17 +93,22 @@ impl DaemonCore {
             let before_yield = guard.is_yielded();
             let changed = guard.tick(now);
             let after_yield = guard.is_yielded();
-            let snap = if changed {
+            // A session-start arrival notice expiring must republish a fresh
+            // snapshot even when no session field changed, so the renderer can
+            // drop the transient "Connected" presentation on time. The sticky
+            // flag survives a read-only snapshot() that observed the crossing.
+            let arrival_expired = guard.take_arrival_notice_expired();
+            let snap = if changed || arrival_expired {
                 Some(guard.snapshot(now, None))
             } else {
                 None
             };
-            (changed, before_yield, after_yield, snap)
+            (before_yield, after_yield, snap)
         };
         if was_yielded && !now_yielded {
             self.renderer.restore_overlay();
         }
-        if changed && let Some(snap) = snapshot {
+        if let Some(snap) = snapshot {
             self.renderer.on_snapshot(&snap);
             let _ = self.stream_tx.send(StreamMessage::Snapshot {
                 seq: snap.seq,
