@@ -32,6 +32,7 @@ pub(crate) mod theme_tokens {
 }
 
 const MAX_DISPLAY_NAME_CHARS: usize = 80;
+const SESSION_ARRIVAL_NOTICE_MS: u64 = 3_500;
 
 pub const TARGET_FRAME_THICKNESS_DIP: i32 = theme_tokens::FRAME_THICKNESS_DIP;
 pub const TARGET_FRAME_GRADIENT_STEPS: usize = theme_tokens::FRAME_GRADIENT_STEPS;
@@ -1136,6 +1137,23 @@ impl NativeOverlayRenderer {
         R: FnMut(u64) -> Option<ScreenRect>,
     {
         let mut by_hwnd: BTreeMap<u64, Vec<SwarmCursorEvent>> = BTreeMap::new();
+        let recent_arrivals: HashSet<&str> = snapshot
+            .recent_events
+            .iter()
+            .filter_map(|entry| {
+                if snapshot.timestamp_ms.saturating_sub(entry.timestamp_ms)
+                    >= SESSION_ARRIVAL_NOTICE_MS
+                {
+                    return None;
+                }
+                match &entry.event {
+                    agent_buddy_protocol::BuddyEvent::SessionStart { session, .. } => {
+                        Some(session.as_str())
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
         let focus_hwnd = snapshot
             .active_focus
             .as_ref()
@@ -1383,6 +1401,7 @@ impl NativeOverlayRenderer {
             let should_render = primary.status != BuddyStatus::Idle
                 || window_has_active_subs
                 || stationed_under_active_parent
+                || recent_arrivals.contains(primary.session.as_str())
                 || resting_idle_hwnd == Some(hwnd);
             if !should_render {
                 continue;
@@ -1398,6 +1417,12 @@ impl NativeOverlayRenderer {
                 ev.y = 0.0;
             }
             let child_age_ms = snapshot.timestamp_ms.saturating_sub(primary.spawned_at_ms);
+            let arrival_notice = primary.status == BuddyStatus::Idle
+                && primary.active_interaction.is_none()
+                && recent_arrivals.contains(primary.session.as_str());
+            if arrival_notice {
+                Self::show_arrival_notice(&mut ev, primary);
+            }
             // While the desktop Director's split-out traveler is still flying across the screen,
             // keep the child hidden so exactly one body travels; it then "lands" in its window.
             if desktop_lead_active
@@ -1417,7 +1442,7 @@ impl NativeOverlayRenderer {
                     ev.x = f64::NAN;
                     ev.y = 0.0;
                     ev.latch_anchor = None;
-                } else {
+                } else if !arrival_notice {
                     // Final quiet resting companion ("原始状态")
                     ev.name = Some("Voxy".to_owned());
                 }
@@ -1429,6 +1454,18 @@ impl NativeOverlayRenderer {
         }
 
         by_hwnd
+    }
+
+    fn show_arrival_notice(event: &mut SwarmCursorEvent, session: &SessionSnapshot) {
+        event.name = Some(Self::humanize_session_label(session));
+        event.verb = Some("Connected".to_owned());
+        event.detail = Some("Window detected".to_owned());
+        event.effect = SwarmCursorEffect::Pulse;
+        event.mood = Some(SwarmGoopMood::Look);
+        event.radius = Some(f32::from(session.role.spec().default_radius_pt) * 1.2);
+        event.x = 0.86;
+        event.y = 0.06;
+        event.space = SwarmCursorSpace::WindowNormalized;
     }
 
     pub(crate) fn lead_agent_id_for_hwnd(hwnd: u64) -> String {
@@ -2188,6 +2225,15 @@ impl NativeOverlayRenderer {
                 break;
             }
         }
+        if (cleaned.chars().count() > 32 || cleaned.ends_with(".exe"))
+            && let Some(app) = session
+                .target
+                .as_ref()
+                .and_then(|target| target.app.as_deref())
+                .and_then(Self::humanize_app_name)
+        {
+            return app;
+        }
         if !cleaned.is_empty() && !Self::is_internal_engineering_label(cleaned) {
             return cleaned.to_owned();
         }
@@ -2222,6 +2268,14 @@ impl NativeOverlayRenderer {
     ) -> Option<String> {
         let raw = detail.map(str::trim).filter(|s| !s.is_empty());
         if let Some(text) = raw {
+            if status == BuddyStatus::Capture
+                && matches!(
+                    text,
+                    "snapshot" | "accessibility_snapshot" | "desktop_snapshot"
+                )
+            {
+                return Some("Scanning".to_owned());
+            }
             // Strictly silence noisy background read-only RPC polling probes!
             if Self::is_silent_background_rpc(text) {
                 return None;
@@ -2405,7 +2459,11 @@ impl OverlayRenderer for NativeOverlayRenderer {
                     let cfg = SwarmOverlayConfig {
                         target_window_handle: hwnd,
                         capture_visible: self.capture_visible,
-                        export_frame_path: None,
+                        // Opt-in diagnostic output contains only the overlay,
+                        // never the underlying application pixels.
+                        export_frame_path: std::env::var_os("AGENT_BUDDY_FRAME_EXPORT_DIR")
+                            .map(std::path::PathBuf::from)
+                            .map(|dir| dir.join(format!("window-{hwnd}.bgra"))),
                         initial_settings: SwarmOverlaySettings {
                             skin: Some(self.skin.clone()),
                             ..SwarmOverlaySettings::default()
@@ -2554,6 +2612,60 @@ mod tests {
                 .unwrap_or_else(|e| panic!("failed to parse {}: {e}", entry.path().display()));
             assert!(!spec.id.is_empty());
         }
+    }
+
+    #[test]
+    fn newly_attached_window_shows_its_name_before_the_quiet_idle_perch() {
+        let session = SessionSnapshot {
+            session: "maya-launch".into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "Maya".into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: None,
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            target: Some(TargetRef {
+                hwnd: Some(12),
+                ..Default::default()
+            }),
+            spawned_at_ms: 100,
+            updated_at_ms: 100,
+        };
+        let mut snapshot = DaemonSnapshot {
+            protocol_version: 2,
+            seq: 1,
+            timestamp_ms: 150,
+            yielded: false,
+            aggregate_status: BuddyStatus::Idle,
+            active_focus: None,
+            sessions: vec![session.clone()],
+            recent_events: vec![agent_buddy_protocol::TimestampedBuddyEvent {
+                seq: 1,
+                timestamp_ms: 100,
+                event: agent_buddy_protocol::BuddyEvent::SessionStart {
+                    session: session.session,
+                    role: session.role,
+                    parent: None,
+                    label: session.label,
+                    dcc_type: None,
+                    target: session.target,
+                },
+            }],
+        };
+        let plan =
+            NativeOverlayRenderer::plan_overlay_events_with_resolver(&snapshot, |_| true, |_| None);
+        assert_eq!(plan[&12][0].name.as_deref(), Some("Maya"));
+        assert_eq!(plan[&12][0].verb.as_deref(), Some("Connected"));
+        assert_eq!(plan[&12][0].space, SwarmCursorSpace::WindowNormalized);
+        snapshot.timestamp_ms = 5_000;
+        let quiet =
+            NativeOverlayRenderer::plan_overlay_events_with_resolver(&snapshot, |_| true, |_| None);
+        assert_eq!(quiet[&12][0].name.as_deref(), Some("Voxy"));
+        assert!(quiet[&12][0].verb.is_none());
     }
 
     #[test]

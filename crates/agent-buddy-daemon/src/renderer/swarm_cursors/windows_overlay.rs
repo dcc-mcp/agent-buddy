@@ -70,7 +70,7 @@ const FONT_COMPACT: u8 = 3;
 
 #[derive(Debug)]
 enum PendingOp {
-    Event(Box<SwarmCursorEvent>),
+    Event(Box<SwarmCursorEvent>, bool),
     Configure(Box<SwarmOverlaySettings>),
     Clear,
     Yield(mpsc::SyncSender<bool>),
@@ -119,11 +119,19 @@ impl WindowsSwarmOverlay {
 
     /// Fire-and-forget enqueue (< 5µs). Never blocks on rendering or animations.
     pub(super) fn push_event(&self, event: SwarmCursorEvent) {
+        self.enqueue_event(event, false);
+    }
+
+    pub(super) fn push_planned_event(&self, event: SwarmCursorEvent) {
+        self.enqueue_event(event, true);
+    }
+
+    fn enqueue_event(&self, event: SwarmCursorEvent, lifecycle_bound: bool) {
         if let Ok(mut guard) = self.queue.ops.lock() {
             if guard.len() > 4096 {
                 guard.drain(..2048);
             }
-            guard.push(PendingOp::Event(Box::new(event)));
+            guard.push(PendingOp::Event(Box::new(event), lifecycle_bound));
         }
         unsafe {
             let _ = PostMessageW(
@@ -1048,7 +1056,8 @@ fn run_overlay_thread(
                     let (pr, pg, pb) = scene.skin.primary_rgb();
                     crate::renderer::platform::set_active_frame_accent_rgb(pr, pg, pb);
                 }
-                PendingOp::Event(event) => scene.apply_event(*event, bounds, now),
+                PendingOp::Event(event, true) => scene.apply_planned_event(*event, bounds, now),
+                PendingOp::Event(event, false) => scene.apply_event(*event, bounds, now),
                 PendingOp::Yield(ack_tx) => {
                     // Hide only the window visibility flag while preserving `scene` springs,
                     // velocities, moods, and `surface` pixels in memory so `Restore` never
