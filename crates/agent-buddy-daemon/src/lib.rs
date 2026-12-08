@@ -759,109 +759,45 @@ fn run_ensure(opts: EnsureOptions) -> i32 {
 /// Guardian watchdog supervisor (`--guardian`): keeps `agent-buddy-daemon` alive
 /// with periodic `Ping` health checks, exponential restart backoff, and a
 /// crash-loop circuit breaker (stops after 5 rapid failures within 60 seconds).
-fn run_guardian_supervisor(opts: DaemonOptions, bin_name: &str) -> i32 {
-    const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
-    const MAX_MISSED_PINGS: u32 = 3;
-    const CIRCUIT_BREAKER_WINDOW: Duration = Duration::from_secs(60);
-    const CIRCUIT_BREAKER_MAX_CRASHES: usize = 5;
-
+fn run_guardian_supervisor(opts: DaemonOptions, _bin_name: &str) -> i32 {
     let Some(_guardian_lock) = try_acquire_guardian_lock(&opts.endpoint) else {
-        // Another guardian is already supervising this endpoint.
         return 0;
     };
 
-    let daemon_bin = resolve_daemon_binary_path();
-    let mut crash_timestamps: std::collections::VecDeque<std::time::Instant> =
-        std::collections::VecDeque::new();
-    let mut backoff_ms: u64 = 250;
-
-    loop {
-        if env_flag_truthy(agent_buddy_protocol::ENV_DISABLE) {
-            return 0;
-        }
-
-        // If an external daemon instance is already healthy on this endpoint, monitor it.
-        let probe = BuddyClient::try_connect_to(&opts.endpoint);
-        if probe.is_connected() && probe.ping(Duration::from_millis(200)).is_some() {
-            std::thread::sleep(HEARTBEAT_INTERVAL);
-            continue;
-        }
-
-        // Circuit breaker check before spawning a new worker
-        let now = std::time::Instant::now();
-        while let Some(&front) = crash_timestamps.front() {
-            if now.saturating_duration_since(front) > CIRCUIT_BREAKER_WINDOW {
-                crash_timestamps.pop_front();
-            } else {
-                break;
-            }
-        }
-        if crash_timestamps.len() >= CIRCUIT_BREAKER_MAX_CRASHES {
-            eprintln!(
-                "{bin_name}: guardian circuit breaker tripped ({CIRCUIT_BREAKER_MAX_CRASHES} crashes in 60s); stopping supervisor"
-            );
-            return 1;
-        }
-
-        let mut cmd = std::process::Command::new(&daemon_bin);
-        cmd.arg("daemon")
-            .arg("--no-guardian")
-            .arg("--endpoint")
-            .arg(&opts.endpoint)
-            .arg("--http-addr")
-            .arg(&opts.http_addr);
-        if opts.headless {
-            cmd.arg("--headless");
-        }
-        if opts.capture_visible {
-            cmd.arg("--capture-visible");
-        }
-        if let Some(ref skin) = opts.skin {
-            cmd.arg("--skin").arg(skin);
-        }
-        configure_detached_no_window(&mut cmd);
-
-        let started_at = std::time::Instant::now();
-        let Ok(mut child) = cmd.spawn() else {
-            crash_timestamps.push_back(std::time::Instant::now());
-            std::thread::sleep(Duration::from_millis(backoff_ms));
-            backoff_ms = (backoff_ms * 2).min(5_000);
-            continue;
-        };
-
-        // Wait briefly for worker startup before heartbeat polling
-        std::thread::sleep(Duration::from_millis(350));
-        let mut missed_pings: u32 = 0;
-
-        loop {
-            if let Ok(Some(status)) = child.try_wait() {
-                if status.success() {
-                    return 0;
-                }
-                break;
-            }
-
-            let hc = BuddyClient::try_connect_to(&opts.endpoint);
-            if hc.is_connected() && hc.ping(Duration::from_millis(250)).is_some() {
-                missed_pings = 0;
-                if started_at.elapsed() >= Duration::from_secs(15) {
-                    backoff_ms = 250;
-                }
-            } else {
-                missed_pings += 1;
-                if missed_pings >= MAX_MISSED_PINGS {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-            }
-            std::thread::sleep(HEARTBEAT_INTERVAL);
-        }
-
-        crash_timestamps.push_back(std::time::Instant::now());
-        std::thread::sleep(Duration::from_millis(backoff_ms));
-        backoff_ms = (backoff_ms * 2).min(5_000);
+    let mut args = vec![
+        "daemon".to_string(),
+        "--no-guardian".to_string(),
+        "--endpoint".to_string(),
+        opts.endpoint.clone(),
+        "--http-addr".to_string(),
+        opts.http_addr.clone(),
+    ];
+    if opts.headless {
+        args.push("--headless".to_string());
     }
+    if opts.capture_visible {
+        args.push("--capture-visible".to_string());
+    }
+    if let Some(ref skin) = opts.skin {
+        args.push("--skin".to_string());
+        args.push(skin.clone());
+    }
+
+    let endpoint = opts.endpoint;
+    sidecarkit::Guardian::supervise(resolve_daemon_binary_path(), args)
+        .config(sidecarkit::GuardianConfig {
+            initial_backoff: Duration::from_millis(250),
+            max_backoff: Duration::from_secs(5),
+            stable_reset_duration: Duration::from_secs(15),
+            max_rapid_restarts: 5,
+            rapid_window: Duration::from_secs(60),
+        })
+        .stop_when(|| env_flag_truthy(agent_buddy_protocol::ENV_DISABLE))
+        .health_check(Duration::from_secs(2), 3, move || {
+            let hc = BuddyClient::try_connect_to(&endpoint);
+            hc.is_connected() && hc.ping(Duration::from_millis(250)).is_some()
+        })
+        .run()
 }
 
 fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
@@ -871,24 +807,6 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .try_init();
-
-    let _lock_guard = match acquire_or_adopt(&opts.endpoint) {
-        Ok(LockAcquisition::Acquired(guard)) => guard,
-        Ok(LockAcquisition::Adopted(pong)) => {
-            tracing::info!(
-                "adopted existing agent-buddy-daemon pid={} version={} http_addr={:?} at {}",
-                pong.pid,
-                pong.version,
-                pong.http_addr,
-                opts.endpoint
-            );
-            return 0;
-        }
-        Err(err) => {
-            eprintln!("{bin_name}: failed to acquire daemon lock: {err}");
-            return 1;
-        }
-    };
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -901,103 +819,128 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
         }
     };
 
-    let use_headless = should_use_headless_renderer(opts.headless);
-    if use_headless && !opts.headless {
-        tracing::info!(
-            "headless environment detected (no interactive display); using HeadlessRenderer"
-        );
-    }
-    let renderer: Arc<dyn OverlayRenderer> = if use_headless {
-        Arc::new(HeadlessRenderer::new())
-    } else {
-        Arc::new(NativeOverlayRenderer::with_options(
-            opts.skin.as_deref(),
-            opts.capture_visible,
-        ))
-    };
-    let core = DaemonCore::new(renderer);
+    let bin_name = bin_name.to_owned();
+    rt.block_on(
+        sidecarkit::Sidecar::new("agent-buddy", DAEMON_VERSION, PROTOCOL_VERSION)
+            .runtime_dir(agent_buddy_protocol::resolve_runtime_dir())
+            .run_async(|ctx| async move {
+                let _lock_guard = match acquire_or_adopt(&opts.endpoint) {
+                    Ok(LockAcquisition::Acquired(guard)) => guard,
+                    Ok(LockAcquisition::Adopted(pong)) => {
+                        tracing::info!(
+                            "adopted existing agent-buddy-daemon pid={} version={} http_addr={:?} at {}",
+                            pong.pid,
+                            pong.version,
+                            pong.http_addr,
+                            opts.endpoint
+                        );
+                        return 0;
+                    }
+                    Err(err) => {
+                        eprintln!("{bin_name}: failed to acquire daemon lock: {err}");
+                        return 1;
+                    }
+                };
 
-    rt.block_on(async move {
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+                let use_headless = should_use_headless_renderer(opts.headless);
+                if use_headless && !opts.headless {
+                    tracing::info!(
+                        "headless environment detected (no interactive display); using HeadlessRenderer"
+                    );
+                }
+                let renderer: Arc<dyn OverlayRenderer> = if use_headless {
+                    Arc::new(HeadlessRenderer::new())
+                } else {
+                    Arc::new(NativeOverlayRenderer::with_options(
+                        opts.skin.as_deref(),
+                        opts.capture_visible,
+                    ))
+                };
+                let core = DaemonCore::new(renderer);
+                let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        let (http_listener, local_addr) = match bind_http(&opts.http_addr).await {
-            Ok(pair) => pair,
-            Err(err) => {
-                eprintln!(
-                    "{bin_name}: failed to bind HTTP address {}: {err}",
-                    opts.http_addr
+                let (http_listener, local_addr) = match bind_http(&opts.http_addr).await {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        eprintln!(
+                            "{bin_name}: failed to bind HTTP address {}: {err}",
+                            opts.http_addr
+                        );
+                        return 1;
+                    }
+                };
+                core.set_http_addr(Some(local_addr.to_string()));
+
+                let disc_path = discovery_path_for_endpoint(&opts.endpoint);
+                let _disc_guard = match DiscoveryFileGuard::write_atomic(
+                    disc_path,
+                    &opts.endpoint,
+                    local_addr,
+                ) {
+                    Ok(g) => Some(g),
+                    Err(err) => {
+                        tracing::warn!("failed to write discovery file: {err}");
+                        None
+                    }
+                };
+
+                tracing::info!(
+                    "agent-buddy-daemon {DAEMON_VERSION} (protocol v{PROTOCOL_VERSION}) listening on ipc={} http={}",
+                    opts.endpoint,
+                    local_addr
                 );
-                return 1;
-            }
-        };
-        core.set_http_addr(Some(local_addr.to_string()));
 
-        let disc_path = discovery_path_for_endpoint(&opts.endpoint);
-        let _disc_guard = match DiscoveryFileGuard::write_atomic(
-            disc_path,
-            &opts.endpoint,
-            local_addr,
-        ) {
-            Ok(g) => Some(g),
-            Err(err) => {
-                tracing::warn!("failed to write discovery file: {err}");
-                None
-            }
-        };
+                let tick_core = Arc::clone(&core);
+                let mut tick_shutdown = shutdown_rx.clone();
+                let tick_task = tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(Duration::from_millis(50));
+                    loop {
+                        tokio::select! {
+                            _ = interval.tick() => tick_core.tick_timers(),
+                            _ = tick_shutdown.changed() => {
+                                if *tick_shutdown.borrow() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
 
-        tracing::info!(
-            "agent-buddy-daemon {DAEMON_VERSION} (protocol v{PROTOCOL_VERSION}) listening on ipc={} http={}",
-            opts.endpoint,
-            local_addr
-        );
+                let ipc_task = tokio::spawn(serve_ipc(
+                    opts.endpoint.clone(),
+                    Arc::clone(&core),
+                    shutdown_rx.clone(),
+                ));
+                let http_task = tokio::spawn(serve_http(
+                    http_listener,
+                    Arc::clone(&core),
+                    shutdown_rx.clone(),
+                ));
 
-        let tick_core = Arc::clone(&core);
-        let mut tick_shutdown = shutdown_rx.clone();
-        let tick_task = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(50));
-            loop {
                 tokio::select! {
-                    _ = interval.tick() => tick_core.tick_timers(),
-                    _ = tick_shutdown.changed() => {
-                        if *tick_shutdown.borrow() {
-                            break;
+                    _ = tokio::signal::ctrl_c() => {
+                        tracing::info!("received ctrl-c, shutting down");
+                    }
+                    _ = ctx.shutdown() => {
+                        tracing::info!("received sidecarkit shutdown/eviction signal, draining gracefully");
+                    }
+                    res = ipc_task => {
+                        if let Ok(Err(err)) = res {
+                            eprintln!("{bin_name}: IPC server error: {err}");
+                        }
+                    }
+                    res = http_task => {
+                        if let Ok(Err(err)) = res {
+                            eprintln!("{bin_name}: HTTP server error: {err}");
                         }
                     }
                 }
-            }
-        });
 
-        let ipc_task = tokio::spawn(serve_ipc(
-            opts.endpoint.clone(),
-            Arc::clone(&core),
-            shutdown_rx.clone(),
-        ));
-        let http_task = tokio::spawn(serve_http(
-            http_listener,
-            Arc::clone(&core),
-            shutdown_rx.clone(),
-        ));
-
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("received ctrl-c, shutting down");
-            }
-            res = ipc_task => {
-                if let Ok(Err(err)) = res {
-                    eprintln!("{bin_name}: IPC server error: {err}");
-                }
-            }
-            res = http_task => {
-                if let Ok(Err(err)) = res {
-                    eprintln!("{bin_name}: HTTP server error: {err}");
-                }
-            }
-        }
-
-        let _ = shutdown_tx.send(true);
-        let _ = tick_task.await;
-        0
-    })
+                let _ = shutdown_tx.send(true);
+                let _ = tick_task.await;
+                0
+            }),
+    )
 }
 
 #[cfg(test)]

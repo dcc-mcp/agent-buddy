@@ -113,7 +113,7 @@ impl BuddyClient {
     /// desktop, retains a self-healing reconnect handle (and optionally spawns
     /// `agent-buddy-daemon --guardian` asynchronously without blocking the caller).
     pub fn try_connect() -> Self {
-        if is_disabled_by_env() {
+        if is_disabled_by_env() || sidecarkit::is_suppressed("AGENT_BUDDY") {
             return Self::noop();
         }
         Self::connect_with_policy(resolve_endpoint(), should_auto_ensure_daemon())
@@ -905,32 +905,16 @@ fn should_auto_ensure_daemon() -> bool {
             return false;
         }
     }
-    let not_headless = !std::env::var(agent_buddy_protocol::ENV_HEADLESS)
+    if std::env::var(agent_buddy_protocol::ENV_HEADLESS)
         .map(|v| {
             let t = v.trim();
             t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
         })
-        .unwrap_or(false);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if not_headless {
-        let has_display = std::env::var("DISPLAY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-            || std::env::var("WAYLAND_DISPLAY")
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false);
-        return has_display;
+        .unwrap_or(false)
+    {
+        return false;
     }
-    #[cfg(windows)]
-    if not_headless {
-        unsafe extern "system" {
-            fn ProcessIdToSessionId(dwProcessId: u32, pSessionId: *mut u32) -> i32;
-        }
-        let mut session_id = u32::MAX;
-        let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session_id) != 0 };
-        return !(ok && session_id == 0);
-    }
-    not_headless
+    sidecarkit::can_auto_spawn("AGENT_BUDDY")
 }
 
 fn find_daemon_executable() -> Option<std::path::PathBuf> {

@@ -16,6 +16,7 @@ description = "Thin non-blocking IPC client SDK for agent-buddy backed by ipckit
 agent-buddy-protocol = { workspace = true }
 ipckit = { workspace = true }
 serde_json = { workspace = true }
+sidecarkit = { workspace = true }
 
 [[bench]]
 name = "noop_emit"
