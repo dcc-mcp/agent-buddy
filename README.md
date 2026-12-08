@@ -1,8 +1,8 @@
-# dcc-buddy
+# agent-buddy
 
-Standalone cross-platform visual AI companion **daemon, thin IPC SDK, Voxy design system, and portable sprite/FX asset kit** for **DCC-MCP**, **DCC-CUA**, and standalone agent hosts.
+Standalone cross-platform **AI Agent Operation Visualization** daemon, thin multi-language SDKs (**Rust**, **Python**, **Node.js / TypeScript / Web**, **C++17**, and **Zero-SDK HTTP/JSONL**), Voxy design system, and portable sprite/FX asset kit for **any AI agent runtime, MCP workflow, CUA controller, or creative host** (**DCC Buddy** is the productized DCC edition).
 
-`dcc-buddy` decouples visual AI presence (**Voxy** `classic` & `fold` profiles + custom skins), operator-facing desk choreography, swarm cursors, LiDAR scan feedback, 2D screen-space DCC viewport overlays, and occlusion-safe capture gating from creative host processes (Maya, Blender, Houdini, 3ds Max, Unreal, Photoshop, Chrome, etc.) and agent runtimes.
+`agent-buddy` decouples visual AI presence (**Voxy** `classic` & `fold` profiles + custom skins), operator-facing desk choreography, swarm cursors, LiDAR scan feedback, 2D screen-space viewport overlays, and occlusion-safe capture gating from host processes (Blender, Maya, Houdini, 3ds Max, Unreal, Photoshop, Chrome, Excel, Notepad, or any custom app) and agent runtimes — **without host hooks or WebView occlusion**.
 
 ---
 
@@ -17,10 +17,12 @@ Standalone cross-platform visual AI companion **daemon, thin IPC SDK, Voxy desig
 ### Interactive & Machine-Readable Entry Points
 
 - **Daemon & SDK Guide**: [`docs/USING-DAEMON.md`](docs/USING-DAEMON.md) · [`brand/README.md`](brand/README.md) · [`assets/skins/`](assets/skins/voxy-default.skin.json)
+- **Hook-Free Agent Integration & Token Accounting**: [`docs/integration/agent-context.md`](docs/integration/agent-context.md) · [中文集成指南 (`docs/integration/agent-guide.zh-CN.md`)](docs/integration/agent-guide.zh-CN.md) · [Skills & Transports (`docs/integration/skill-and-transports.md`)](docs/integration/skill-and-transports.md) · [Token Accounting (`docs/integration/token-accounting.md`)](docs/integration/token-accounting.md)
+- **Multi-Language SDKs & Zero-SDK Examples**: [Rust (`crates/agent-buddy-client`)](crates/agent-buddy-client) · [Python (`python/`)](python/README.md) · [Node.js / TypeScript / Web (`js/`)](js/README.md) · [C++17 Header-Only (`cpp/`)](cpp/README.md) · [Zero-SDK Shell/curl (`examples/no-sdk/`)](examples/no-sdk/README.md) · [Portable Skill (`examples/skills/report-agent-work/`)](examples/skills/report-agent-work/README.md)
 - **Agent Implementation Handbook**: [`docs/design/README.md`](docs/design/README.md) · [`voxy-family.v1.json`](docs/design/voxy-family.v1.json) (tokens) · [`resolve-voxy.cjs`](docs/design/resolve-voxy.cjs) (pure frame resolver) · [`voxy-cases.v1.json`](docs/design/voxy-cases.v1.json) (40 cross-language golden cases)
 - **Sprite & FX Asset Workbench**: [`docs/design/sprites/index.html`](docs/design/sprites/index.html) (offline browser tool) · [`index.v1.json`](docs/design/sprites/index.v1.json) (agent/crawler manifest) · [`docs/design/sprites/README.md`](docs/design/sprites/README.md) (CLI & FX recipe guide)
 - **Standalone / Cross-Platform Guide & Skills**: [`docs/PORTABILITY.md`](docs/PORTABILITY.md) · [`skills/README.md`](skills/README.md) · [`examples/portable/atlas-viewer.html`](examples/portable/atlas-viewer.html)
-- **Interactive Artbooks**: [Classic 12-Chapter Comic Model Book (`docs/dcc-buddy-spec.html`)](docs/dcc-buddy-spec.html) · [Foldbook 6-Plate Concept Study (`docs/voxy-foldbook.html`)](docs/voxy-foldbook.html)
+- **Interactive Artbooks**: [Classic 12-Chapter Comic Model Book (`docs/agent-buddy-spec.html`)](docs/agent-buddy-spec.html) · [Foldbook 6-Plate Concept Study (`docs/voxy-foldbook.html`)](docs/voxy-foldbook.html)
 
 ---
 
@@ -47,18 +49,18 @@ Get-Content -Raw .\install-cli.ps1
 The installer places `dccmcp` on `PATH` and creates the `dcc-mcp-cli` compatibility alias beside it. To ensure the companion daemon on demand, use the CLI component flow described in [RFC-0002](docs/RFC-0002-product-distribution-and-cli.md):
 
 ```bash
-dccmcp components ensure dcc-buddy
+dccmcp components ensure agent-buddy
 ```
 
-Run `dccmcp update` to keep the CLI on the current release. The daemon itself can also be built from source or started directly as described in [Using `dcc-buddy-daemon`](docs/USING-DAEMON.md).
+Run `dccmcp update` to keep the CLI on the current release. The daemon itself can also be built from source or started directly as described in [Using `agent-buddy-daemon`](docs/USING-DAEMON.md).
 
 ## Architecture Highlights
 
-- **Single-Process Machine-Wide Daemon (`dcc-buddy-daemon`)**: Owns the OS transparent overlay surface, 60–120 FPS Voxy / custom-skin animation loop (`assets/skins/`), particle FX, and multi-window capture exclusion over unified `ipckit` IPC.
-  - Windows endpoint: `\\.\pipe\dcc-buddy-v1`
+- **Single-Process Machine-Wide Daemon (`agent-buddy-daemon`)**: Owns the OS transparent overlay surface, 60–120 FPS Voxy / custom-skin animation loop (`assets/skins/`), particle FX, and multi-window capture exclusion over unified `ipckit` IPC.
+  - Windows endpoint: `\\.\pipe\agent-buddy-v1`
   - macOS / Linux endpoint: `~/.dcc-mcp/buddy.sock`
 - **Ultra-Thin Non-Blocking Client SDKs (Rust & Python)**:
-  - Non-blocking fire-and-forget IPC emit path (ring-buffered / drop-on-full so host UI threads and Python GIL are never blocked; target `< 5µs` emit, `< 2ns` headless no-op via `DCC_BUDDY_DISABLE=1` or absent daemon — benchmarked via `vx just bench`).
+  - Non-blocking fire-and-forget IPC emit path (ring-buffered / drop-on-full so host UI threads and Python GIL are never blocked; target `< 5µs` emit, `< 2ns` headless no-op via `AGENT_BUDDY_DISABLE=1` or absent daemon — benchmarked via `vx just bench`).
   - Shared by **DCC-MCP Gateway**, **DCC-CUA Host**, and custom studio adapters.
 - **Atomic Occlusion Handoff (`YieldOverlay`)**: 15 ms synchronous `YieldOverlay { hwnd, token }` → `YieldOverlayAck` protocol with multi-window tracking and stale ACK draining for CUA `pixels_only` zero-trust captures.
 - **Native ORAV Closed-Loop Events**: First-class `Observe → Reflect → Act → Verify` lifecycle events and universal status bridge (`RFC-0002`).
@@ -73,7 +75,7 @@ Run `dccmcp update` to keep the CLI on the current release. The daemon itself ca
 
 ## Canonical 8-Role Artist Roster (`classic` & `fold`)
 
-Both appearances share the exact same role IDs, primary/bevel colors (authoritative in [`crates/dcc-buddy-protocol/src/roster.rs`](crates/dcc-buddy-protocol/src/roster.rs)), targets, and read-back gates. `classic` is the default; `fold` turns each specialist's tool into its silhouette while keeping a shared milk face, detached white sphere paws, and cyan temple fold tab:
+Both appearances share the exact same role IDs, primary/bevel colors (authoritative in [`crates/agent-buddy-protocol/src/roster.rs`](crates/agent-buddy-protocol/src/roster.rs)), targets, and read-back gates. `classic` is the default; `fold` turns each specialist's tool into its silhouette while keeping a shared milk face, detached white sphere paws, and cyan temple fold tab:
 
 | Role ID | Specialist | Primary / Bevel | Classic Prop | Fold Silhouette | Typical Studio Ownership |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -92,7 +94,7 @@ Both appearances share the exact same role IDs, primary/bevel colors (authoritat
 
 ## Standalone & Cross-Platform Use (No DCC Required)
 
-You do **not** need Maya, Blender, Rust, or `dcc-buddy-daemon` to reuse Voxy's design system, 344-frame sprite/FX kit, or behavior contract in another product, web app, desktop pet, or AI agent host. See [`docs/PORTABILITY.md`](docs/PORTABILITY.md) for browser-only, Node.js, Python 3 stdlib, and game-engine workflows.
+You do **not** need Maya, Blender, Rust, or `agent-buddy-daemon` to reuse Voxy's design system, 344-frame sprite/FX kit, or behavior contract in another product, web app, desktop pet, or AI agent host. See [`docs/PORTABILITY.md`](docs/PORTABILITY.md) for browser-only, Node.js, Python 3 stdlib, and game-engine workflows.
 
 ### Portable Agent Skills (`skills/`)
 
@@ -111,13 +113,13 @@ Copy either skill folder into your agent platform's skills directory (e.g. `.age
 
 ```toml
 [dependencies]
-dcc-buddy-client = "0.2"
-dcc-buddy-protocol = "0.2"
+agent-buddy-client = "0.2"
+agent-buddy-protocol = "0.2"
 ```
 
 ```rust
-use dcc_buddy_client::BuddyClient;
-use dcc_buddy_protocol::{BuddyRole, BuddyStatus, OravPhase};
+use agent_buddy_client::BuddyClient;
+use agent_buddy_protocol::{BuddyRole, BuddyStatus, OravPhase};
 
 let client = BuddyClient::try_connect();
 client.session_start("lead", BuddyRole::Lead, None, "Lead Orchestrator", Some("maya"), None);
@@ -127,13 +129,13 @@ let ack = client.yield_overlay_default(Some(0x001A_0B2C));
 ```
 
 ```bash
-cargo install dcc-buddy-daemon
+cargo install agent-buddy-daemon
 ```
 
 ### Python Thin Client (Zero Dependencies)
 
 ```python
-from dcc_buddy import BuddyClient, BuddyRole, BuddyStatus, OravPhase
+from agent_buddy import BuddyClient, BuddyRole, BuddyStatus, OravPhase
 
 client = BuddyClient.try_connect()
 client.session_start("lead", role=BuddyRole.LEAD, label="Lead Orchestrator")
@@ -142,7 +144,15 @@ client.emit_orav("lead", OravPhase.OBSERVE)
 ack = client.yield_overlay(hwnd=0x001A0B2C, timeout_ms=15)
 ```
 
-When `dcc-buddy-daemon` is not running (CI, headless farm, or `DCC_BUDDY_DISABLE=1`), all calls degrade cleanly to an in-memory no-op without raising exceptions or blocking the caller.
+When `agent-buddy-daemon` is not running (CI, headless farm, or `AGENT_BUDDY_DISABLE=1`), all calls degrade cleanly to an in-memory no-op without raising exceptions or blocking the caller.
+
+### Node.js / TypeScript / Web (`js/`) & C++17 Header-Only (`cpp/`) & Zero-SDK (`examples/no-sdk/`)
+
+- **Node.js / TypeScript / Browser**: [`js/README.md`](js/README.md) (`agent-buddy` + `agent-buddy/web` over loopback HTTP/SSE)
+- **C++17 Header-Only**: [`cpp/README.md`](cpp/README.md) (`cpp/include/agent_buddy/client.hpp`, CMake/CTest verified)
+- **Zero-SDK (PowerShell / POSIX `curl`)**: [`examples/no-sdk/README.md`](examples/no-sdk/README.md)
+- **Hook-Free Context Injection & Portable Skill**: [`docs/integration/agent-context.md`](docs/integration/agent-context.md) · [`examples/skills/report-agent-work/SKILL.md`](examples/skills/report-agent-work/SKILL.md) · [`examples/portable-progress/README.md`](examples/portable-progress/README.md)
+- **Complex-Task & Live Showcase Docs**: [`docs/showcase/complex-task/transcript.md`](docs/showcase/complex-task/transcript.md) · [`docs/showcase/live/README.md`](docs/showcase/live/README.md)
 
 ### Development (`vx` + `just`) & Design/Sprite Verification (`Node.js 22+`)
 
@@ -168,16 +178,16 @@ node scripts/pack-voxy-kit.cjs --out ./voxy-portable-kit.zip
 ## Repository Layout
 
 ```text
-dcc-buddy/
+agent-buddy/
 ├── Cargo.toml                              # Rust workspace
 ├── vx.toml / vx.lock / justfile            # Unified VX toolchain & task runner recipes
 ├── crates/
-│   ├── dcc-buddy-protocol/                 # Protocol v2 wire types, skins, YieldOverlay, 8-role roster
-│   ├── dcc-buddy-client/                   # Non-blocking Rust IPC client SDK with headless no-op
-│   └── dcc-buddy-daemon/                   # Cross-platform companion daemon & Voxy overlay renderer
+│   ├── agent-buddy-protocol/                 # Protocol v2 wire types, skins, YieldOverlay, 8-role roster
+│   ├── agent-buddy-client/                   # Non-blocking Rust IPC client SDK with headless no-op
+│   └── agent-buddy-daemon/                   # Cross-platform companion daemon & Voxy overlay renderer
 ├── python/
 │   ├── pyproject.toml                      # Zero-dep pure-Python package metadata
-│   ├── dcc_buddy/__init__.py               # Zero-dep Python thin client SDK
+│   ├── agent_buddy/__init__.py               # Zero-dep Python thin client SDK
 │   └── tests/test_client.py                # Unit tests
 ├── assets/skins/                           # Built-in dcc-cua.skin.v1 presets & custom sprite example
 ├── brand/                                  # Deterministic Voxy logo family (SVG/PNG/ICO)
@@ -185,15 +195,15 @@ dcc-buddy/
 ├── examples/portable/                      # Zero-DCC examples (HTML/CSS atlas viewer, Python stdlib CLI)
 ├── scripts/                                # Release packaging & reproducible portable kit ZIP builder
 ├── docs/
-│   ├── USING-DAEMON.md                     # How to integrate & reuse dcc-buddy-daemon
+│   ├── USING-DAEMON.md                     # How to integrate & reuse agent-buddy-daemon
 │   ├── PORTABILITY.md                      # Standalone & cross-platform integration guide
 │   ├── design/                             # Agent handbook, voxy-family.v1.json, resolve-voxy.cjs,
 │   │   ├── voxy-family-plates.svg          #   40 golden cases, generated atlas, and
 │   │   └── sprites/                        #   104-entry / 344-frame sprite & FX workbench + examples
-│   ├── dcc-buddy-spec.html                 # 12-chapter interactive Classic Voxy model book & DCC ops lab
+│   ├── agent-buddy-spec.html                 # 12-chapter interactive Classic Voxy model book & DCC ops lab
 │   ├── voxy-foldbook.html                  # 6-plate Fold Tab character concept study
 │   ├── DESIGN-SPEC-voxy-family.md          # Classic v1 SDF geometry & 8-role specification
-│   ├── RFC-0001-dcc-buddy-architecture.md  # Core daemon & IPC architecture specification
+│   ├── RFC-0001-agent-buddy-architecture.md  # Core daemon & IPC architecture specification
 │   ├── RFC-0002-product-distribution-and-cli.md # Status bridge, desktop brand & distribution
 │   └── tests/                              # Node.js contract, model-book, sprite & portability tests
 └── .github/workflows/                      # Rust + Python CI & release workflows
@@ -201,12 +211,12 @@ dcc-buddy/
 
 ## Documentation
 
-- [Using `dcc-buddy-daemon`](docs/USING-DAEMON.md) · [Brand Kit](brand/README.md)
+- [Using `agent-buddy-daemon`](docs/USING-DAEMON.md) · [Brand Kit](brand/README.md)
 - [Voxy Family Agent Implementation Handbook (`docs/design/README.md`)](docs/design/README.md)
 - [Voxy Sprite & FX Asset Guide (`docs/design/sprites/README.md`)](docs/design/sprites/README.md) · [Offline Workbench (`docs/design/sprites/index.html`)](docs/design/sprites/index.html)
 - [Standalone & Cross-Platform Portability Guide (`docs/PORTABILITY.md`)](docs/PORTABILITY.md) · [Portable Skills (`skills/README.md`)](skills/README.md)
-- [Classic Interactive Comic Model Book (`docs/dcc-buddy-spec.html`)](docs/dcc-buddy-spec.html) · [Foldbook Concept Study (`docs/voxy-foldbook.html`)](docs/voxy-foldbook.html)
-- [Classic Voxy Geometry Spec (`docs/DESIGN-SPEC-voxy-family.md`)](docs/DESIGN-SPEC-voxy-family.md) · [RFC-0001](docs/RFC-0001-dcc-buddy-architecture.md) · [RFC-0002](docs/RFC-0002-product-distribution-and-cli.md)
+- [Classic Interactive Comic Model Book (`docs/agent-buddy-spec.html`)](docs/agent-buddy-spec.html) · [Foldbook Concept Study (`docs/voxy-foldbook.html`)](docs/voxy-foldbook.html)
+- [Classic Voxy Geometry Spec (`docs/DESIGN-SPEC-voxy-family.md`)](docs/DESIGN-SPEC-voxy-family.md) · [RFC-0001](docs/RFC-0001-agent-buddy-architecture.md) · [RFC-0002](docs/RFC-0002-product-distribution-and-cli.md)
 
 ## License
 

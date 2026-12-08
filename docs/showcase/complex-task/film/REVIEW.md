@@ -1,0 +1,8 @@
+# Delivery review
+
+- Deterministic 55-second film, 17 authored v1 action envelopes, original 24 fps Blender film embedded at normal speed. Browser holds are cut to reading time, not represented as recorded latency.
+- Reviewed real pixels at the browser search and tab A/B return, source screenshot crop, CLI entry point, Blender clay/assembly/lookdev, F025 and F049 rotating poses, independent file copy and final MCP result. The first cut had ten overlong lines: they were shortened and the active tab received a stronger outline. The F025 and F049 frames show different ring/crystal silhouettes, not just a moving counter.
+- HyperFrames upgraded from 0.10.21 to 0.10.22 and checked on an 18-sample sweep. Zero runtime, layout, motion or contrast errors. Structural advisories about 17 nested scene rows apply to the *generated* composition (one row per cue); authors edit the smaller trace/cue sources. Two craft advisories remain: silence is deliberate, and the smallest companion tags are supplemental to the full source/action labels and captions. The film is legible without sound; seek, pause, subtitle and transcript paths are provided.
+- The wire examples do not automate input. Do not identify the interactive visualization with the native overlay, claim the stage times came off the wire, or imply that the filesystem provider authored the Blender scene.
+
+Final mux verification: H.264 1280×720, 24 fps, 1,320 video frames, 55.000 s; all 17 caption strings round-trip through the embedded English track. Pixel similarity (SSIM, excluding the UI and counters) between the 96-frame encoded Blender insert and the original turntable is **0.961851**. Poster is extracted from the actual delivery at 36.25 s (F049 / 180°).

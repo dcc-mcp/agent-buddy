@@ -8,7 +8,7 @@ const vm = require('node:vm');
 
 const dir = resolve(__dirname, '..');
 const rigCode = readFileSync(resolve(dir, 'assets/persona/chibi-rig.js'), 'utf8');
-const html = readFileSync(resolve(dir, 'dcc-buddy-persona-lab.html'), 'utf8');
+const html = readFileSync(resolve(dir, 'agent-buddy-persona-lab.html'), 'utf8');
 
 const env = vm.createContext({ Math, console, performance });
 env.window = env;
@@ -154,5 +154,5 @@ test('Persona Lab HTML links, dual-form switches, unique IDs, inline script synt
   }
   const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
   assert.equal(inline.length, 1);
-  new vm.Script(inline[0], { filename: 'dcc-buddy-persona-lab.html' });
+  new vm.Script(inline[0], { filename: 'agent-buddy-persona-lab.html' });
 });

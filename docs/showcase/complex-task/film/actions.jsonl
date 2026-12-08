@@ -1,0 +1,17 @@
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cua","agent_id":"Research","kind":"click","label":"Search dcc mcp blender","target":{"x":0.41,"y":0.52}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cua","agent_id":"Research","kind":"click","label":"Inspect repository match","target":{"x":0.46,"y":0.63}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cua","agent_id":"Research","kind":"tab_switch","label":"Open repository tab","target":{"x":0.53,"y":0.23}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cua","agent_id":"Research","kind":"tab_switch","label":"Return to results","target":{"x":0.23,"y":0.23}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cua","agent_id":"Research","kind":"tab_switch","label":"Revisit repository tab","target":{"x":0.53,"y":0.23}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cua","agent_id":"Research","kind":"scroll","label":"Read animation skill","target":{"x":0.55,"y":0.76}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cua","agent_id":"Research","kind":"verify","label":"Inspect supported channel","target":{"x":0.35,"y":0.57}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cli","agent_id":"Build","kind":"command","label":"Create procedural scene","target":{"x":0.64,"y":0.54}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cli","agent_id":"Build","kind":"command","label":"Inspect core model","target":{"x":0.58,"y":0.52}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cli","agent_id":"Build","kind":"command","label":"Inspect assembled meridians","target":{"x":0.46,"y":0.25}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cli","agent_id":"Build","kind":"keyframe","label":"Set spindle rotation keys","target":{"x":0.39,"y":0.94}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cli","agent_id":"Build","kind":"verify","label":"Play Cycles turntable","target":{"x":0.73,"y":0.94}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cli","agent_id":"Build","kind":"verify","label":"Read back interpolated poses","target":{"x":0.8,"y":0.71}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"cli","agent_id":"File audit","kind":"command","label":"Count written file bytes","target":{"x":0.53,"y":0.63}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"mcp","agent_id":"File audit","kind":"tool_call","label":"read_text_file","target":{"x":0.49,"y":0.51}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"mcp","agent_id":"File audit","kind":"tool_call","label":"write_file","target":{"x":0.53,"y":0.63}}}
+{"cmd":"emit","protocol_version":1,"event":{"type":"action","source":"mcp","agent_id":"File audit","kind":"tool_call","label":"get_file_info","target":{"x":0.57,"y":0.75}}}

@@ -1,18 +1,18 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/dcc-buddy-protocol",
-    "crates/dcc-buddy-client",
-    "crates/dcc-buddy-daemon",
+    "crates/agent-buddy-protocol",
+    "crates/agent-buddy-client",
+    "crates/agent-buddy-daemon",
 ]
 
 [workspace.package]
 version = "0.2.2"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/dcc-mcp/dcc-buddy"
-homepage = "https://github.com/dcc-mcp/dcc-buddy"
-documentation = "https://docs.rs/dcc-buddy-client"
+repository = "https://github.com/dcc-mcp/agent-buddy"
+homepage = "https://github.com/dcc-mcp/agent-buddy"
+documentation = "https://docs.rs/agent-buddy-client"
 readme = "README.md"
 keywords = ["dcc", "mcp", "ipc", "companion", "telemetry"]
 categories = ["api-bindings", "development-tools", "os"]
@@ -31,6 +31,6 @@ tiny-skia = "0.11"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ipckit = "0.1.14"
-dcc-buddy-protocol = { version = "0.2.2", path = "crates/dcc-buddy-protocol" }
-dcc-buddy-client = { version = "0.2.2", path = "crates/dcc-buddy-client" }
+agent-buddy-protocol = { version = "0.2.2", path = "crates/agent-buddy-protocol" }
+agent-buddy-client = { version = "0.2.2", path = "crates/agent-buddy-client" }
 

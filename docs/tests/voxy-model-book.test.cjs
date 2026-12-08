@@ -7,7 +7,7 @@ const {readFileSync} = require('node:fs');
 const {resolve} = require('node:path');
 const vm = require('node:vm');
 const dir = resolve(__dirname, '..');
-const html = readFileSync(resolve(dir, 'dcc-buddy-spec.html'), 'utf8');
+const html = readFileSync(resolve(dir, 'agent-buddy-spec.html'), 'utf8');
 const [core,stage] = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
 const doc = {body:{}, getElementById:()=>null, querySelectorAll:()=>[]};
 const env = vm.createContext({document:doc, getComputedStyle:()=>({getPropertyValue:()=> 'sans-serif'}), performance, console});

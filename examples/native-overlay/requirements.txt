@@ -1,0 +1,2 @@
+# QtCore, QtGui, QtNetwork and QtWidgets only. Not part of the Python SDK.
+PySide6-Essentials>=6.7,<7

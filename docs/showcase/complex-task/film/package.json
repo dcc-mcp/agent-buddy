@@ -1,0 +1,13 @@
+{
+  "name": "agent-buddy-operation-replay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test.mjs",
+    "verify": "node verify-media.mjs",
+    "check": "npm run build && npx --yes hyperframes@0.10.22 check",
+    "preview": "npm run build && npx --yes hyperframes@0.10.22 preview",
+    "render": "npm run build && npx --yes hyperframes@0.10.22 render --fps 24 --quality standard --workers 3 --output renders/picture.mp4 && node package-media.mjs"
+  }
+}

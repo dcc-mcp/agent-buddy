@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Zero-dependency Python 3 reader for the Voxy sprite/FX asset index.
 
-Works against either a dcc-buddy git checkout or an extracted portable kit ZIP.
-Does not require Node.js, ImageMagick, dcc-buddy-daemon, or third-party packages.
+Works against either a agent-buddy git checkout or an extracted portable kit ZIP.
+Does not require Node.js, ImageMagick, agent-buddy-daemon, or third-party packages.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--root",
         default=str(default_root()),
-        help="Path to dcc-buddy checkout or extracted portable kit root.",
+        help="Path to agent-buddy checkout or extracted portable kit root.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

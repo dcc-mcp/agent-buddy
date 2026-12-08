@@ -1,0 +1,55 @@
+{
+  "name": "agent-buddy",
+  "version": "0.1.0",
+  "description": "Zero-dependency thin IPC client SDK for agent-buddy — cross-platform AI agent operation visualization",
+  "license": "MIT",
+  "author": "Agent Buddy Contributors",
+  "type": "module",
+  "main": "./index.cjs",
+  "module": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.cjs"
+    },
+    "./web": {
+      "types": "./web.d.ts",
+      "import": "./web.mjs"
+    }
+  },
+  "files": [
+    "index.cjs",
+    "index.mjs",
+    "index.d.ts",
+    "web.mjs",
+    "web.d.ts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "ai-agent",
+    "visualization",
+    "overlay",
+    "ipc",
+    "companion",
+    "dcc-mcp",
+    "cua",
+    "mcp"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dcc-mcp/agent-buddy.git",
+    "directory": "js"
+  },
+  "homepage": "https://github.com/dcc-mcp/agent-buddy#readme",
+  "bugs": {
+    "url": "https://github.com/dcc-mcp/agent-buddy/issues"
+  }
+}

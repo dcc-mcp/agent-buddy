@@ -1,0 +1,2 @@
+*.sh text eol=lf
+*.ean13 text eol=lf

@@ -44,9 +44,9 @@ jobs:
       - name: Verify crates.io package dry-run
         if: matrix.os == 'ubuntu-latest'
         run: |
-          vx cargo publish --dry-run -p dcc-buddy-protocol --locked
-          vx cargo package --no-verify --list -p dcc-buddy-client
-          vx cargo package --no-verify --list -p dcc-buddy-daemon
+          vx cargo publish --dry-run -p agent-buddy-protocol --locked
+          vx cargo package --no-verify --list -p agent-buddy-client
+          vx cargo package --no-verify --list -p agent-buddy-daemon
 
   python:
     name: Python (${{ matrix.os }})
@@ -65,3 +65,22 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Run Python unit tests via vx + just
         run: vx just test-python
+
+  node:
+    name: Node.js SDK & Pack (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Node.js SDK unit tests
+        run: npm --prefix js test
+      - name: Verify npm pack
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: js
+        run: npm pack --dry-run
