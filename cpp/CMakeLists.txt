@@ -32,6 +32,7 @@ if(AGENT_BODY_INSTALL)
   include(CMakePackageConfigHelpers)
   set(_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/agent_body")
   install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+  install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/agent_body")
   install(TARGETS agent_body EXPORT agent_bodyTargets)
   install(EXPORT agent_bodyTargets NAMESPACE agent_body:: DESTINATION "${_package_dir}")
   write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/agent_bodyConfigVersion.cmake"

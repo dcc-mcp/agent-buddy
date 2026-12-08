@@ -18,7 +18,7 @@ Agent Body lets a program show what its agents are doing without embedding a ren
    agent-body status --json
    ```
 
-The CLI uses the native IPC transport. No window handle, host-specific SDK, network service or agent framework is required. To use the native renderer where supported, omit `--headless`. See the [daemon guide](docs/USING-DAEMON.md) for platform-specific behavior.
+The CLI uses the native IPC transport. No window handle, host-specific SDK, network service or agent framework is required. The native Voxy cursor overlay is currently implemented on Windows. On macOS and Linux use the same IPC API and observer feeds; do not expect the Windows cursor overlay. Omit `--headless` on Windows to request it. See the [daemon guide](docs/USING-DAEMON.md) for platform-specific behavior.
 
 ## Choose an interface
 

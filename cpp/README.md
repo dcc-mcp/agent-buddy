@@ -11,7 +11,7 @@ add_subdirectory(vendor/agent-body/cpp)
 target_link_libraries(your_tool PRIVATE agent_body::agent_body)
 ```
 
-Alternatively install with `cmake --install cpp/build --prefix <prefix>`, add `<prefix>` to `CMAKE_PREFIX_PATH`, and use `find_package(agent_body 0.3 CONFIG REQUIRED)` followed by the same `target_link_libraries`. For a non-CMake build, copy [the canonical header](include/agent_body/client.hpp) onto the include path as `agent_body/client.hpp` and enable C++17. Vendoring does not add tests, example binaries or install rules to the parent build by default.
+Alternatively install with `cmake --install cpp/build --prefix <prefix>`, add `<prefix>` to `CMAKE_PREFIX_PATH`, and use `find_package(agent_body 0.3 CONFIG REQUIRED)` followed by the same `target_link_libraries`. For a non-CMake build, copy [the canonical header](include/agent_body/client.hpp) onto the include path as `agent_body/client.hpp` and enable C++17. Keep the [MIT copyright and license notice](LICENSE) with any vendored copy, including header-only redistribution. CMake installs it under `share/licenses/agent_body/LICENSE` by default. Vendoring does not add tests, example binaries or install rules to the parent build by default.
 
 ```cpp
 #include <agent_body/client.hpp>

@@ -2223,28 +2223,27 @@ pub fn render_fold_dango_pixmap(
                     }
                 }
             }
-            "catchlights" => {
+            "catchlights"
                 if !matches!(params.mood, SwarmGoopMood::Happy | SwarmGoopMood::Blink)
-                    && !params.blink
-                {
-                    let gl_paint = paint_rgba(catchlight_rgb, op);
-                    for side in [-1.0f32, 1.0] {
-                        let ex_u = face_cx + gx + side * fold.eye_offset_r[0];
-                        let ey_u = face_cy + gy + fold.eye_offset_r[1];
-                        let cx_u = ex_u + fold.catchlight_offset_r[0] + params.look_dx * 0.022;
-                        let cy_u = ey_u + fold.catchlight_offset_r[1] + params.look_dy * 0.018;
-                        if let Some(dot) =
-                            PathBuilder::from_circle(cx_u, cy_u, fold.catchlight_radius_r)
-                            && let Some(p) = dot.transform(body_xf)
-                        {
-                            pixmap.fill_path(
-                                &p,
-                                &gl_paint,
-                                FillRule::Winding,
-                                Transform::identity(),
-                                None,
-                            );
-                        }
+                    && !params.blink =>
+            {
+                let gl_paint = paint_rgba(catchlight_rgb, op);
+                for side in [-1.0f32, 1.0] {
+                    let ex_u = face_cx + gx + side * fold.eye_offset_r[0];
+                    let ey_u = face_cy + gy + fold.eye_offset_r[1];
+                    let cx_u = ex_u + fold.catchlight_offset_r[0] + params.look_dx * 0.022;
+                    let cy_u = ey_u + fold.catchlight_offset_r[1] + params.look_dy * 0.018;
+                    if let Some(dot) =
+                        PathBuilder::from_circle(cx_u, cy_u, fold.catchlight_radius_r)
+                        && let Some(p) = dot.transform(body_xf)
+                    {
+                        pixmap.fill_path(
+                            &p,
+                            &gl_paint,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
                     }
                 }
             }
@@ -2356,31 +2355,29 @@ pub fn render_fold_dango_pixmap(
                     );
                 }
             }
-            "square_tack" => {
-                // Spec smallSize: omit the tack before losing the fold at micro icon sizes
-                if r >= 9.0 {
-                    let half = fold.tack_side_r * 0.5;
-                    if let Some(rect) = tiny_skia::Rect::from_ltrb(-half, -half, half, half) {
-                        let sq = PathBuilder::from_rect(rect);
-                        let tack_xf = tab_xf
-                            .pre_translate(fold.tack_center_r[0], fold.tack_center_r[1])
-                            .pre_rotate(fold.tack_rotation_deg);
-                        if let Some(p) = sq.transform(tack_xf) {
-                            pixmap.fill_path(
-                                &p,
-                                &paint_rgba(tack_rgb, op),
-                                FillRule::Winding,
-                                Transform::identity(),
-                                None,
-                            );
-                            pixmap.stroke_path(
-                                &p,
-                                &paint_rgba(ink_rgb, op),
-                                &round_stroke((contour_w * 0.72).max(0.85)),
-                                Transform::identity(),
-                                None,
-                            );
-                        }
+            // Spec smallSize: omit the tack before losing the fold at micro icon sizes
+            "square_tack" if r >= 9.0 => {
+                let half = fold.tack_side_r * 0.5;
+                if let Some(rect) = tiny_skia::Rect::from_ltrb(-half, -half, half, half) {
+                    let sq = PathBuilder::from_rect(rect);
+                    let tack_xf = tab_xf
+                        .pre_translate(fold.tack_center_r[0], fold.tack_center_r[1])
+                        .pre_rotate(fold.tack_rotation_deg);
+                    if let Some(p) = sq.transform(tack_xf) {
+                        pixmap.fill_path(
+                            &p,
+                            &paint_rgba(tack_rgb, op),
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                        pixmap.stroke_path(
+                            &p,
+                            &paint_rgba(ink_rgb, op),
+                            &round_stroke((contour_w * 0.72).max(0.85)),
+                            Transform::identity(),
+                            None,
+                        );
                     }
                 }
             }
