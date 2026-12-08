@@ -9,6 +9,8 @@ use agent_buddy_protocol::{
     TargetRef, TimestampedBuddyEvent, YieldOverlayRequest,
 };
 
+use crate::renderer::SESSION_ARRIVAL_NOTICE_MS;
+
 /// Default fail-safe timeout (ms) for active statuses (`Busy`/`Capture`/`Search`/`Connecting`)
 /// that never receive a terminal `Done`/`Failed`/`SessionEnd` event.
 pub const DEFAULT_ACTIVE_STATUS_TTL_MS: u64 = 12_000;
@@ -126,6 +128,13 @@ pub struct BuddyReducer {
     active_focus: Option<TargetRef>,
     active_yields: HashMap<u64, YieldLease>,
     recent_events: VecDeque<TimestampedBuddyEvent>,
+    /// Earliest pending session-start arrival-notice deadline, used to force a
+    /// replan at expiry even when no other session state changes.
+    arrival_notice_deadline_ms: Option<u64>,
+    /// Sticky until the deadline crossing has been republished to the renderer.
+    /// A read-only `snapshot()` may observe the crossing first via `tick()`; this
+    /// flag guarantees the republish path still emits exactly one fresh snapshot.
+    arrival_notice_republish_pending: bool,
 }
 
 impl Default for BuddyReducer {
@@ -145,6 +154,8 @@ impl BuddyReducer {
             active_focus: None,
             active_yields: HashMap::new(),
             recent_events: VecDeque::with_capacity(config.recent_events_capacity),
+            arrival_notice_deadline_ms: None,
+            arrival_notice_republish_pending: false,
         }
     }
 
@@ -170,11 +181,52 @@ impl BuddyReducer {
         BuddyRole::Lead
     }
 
+    /// Recompute the earliest still-live session-start arrival-notice deadline.
+    /// Called whenever the recent-event ring buffer changes; `tick` consumes the
+    /// deadline to force exactly one replan at the notice expiry boundary.
+    fn refresh_arrival_notice_deadline(&mut self, now_ms: u64) {
+        let next = self
+            .recent_events
+            .iter()
+            .filter(|entry| matches!(entry.event, BuddyEvent::SessionStart { .. }))
+            .map(|entry| entry.timestamp_ms.saturating_add(SESSION_ARRIVAL_NOTICE_MS))
+            .filter(|&deadline| deadline > now_ms)
+            .min();
+        self.arrival_notice_deadline_ms = next;
+    }
+
+    /// Whether a session-start arrival notice crossed its expiry deadline.
+    /// Returns `true` at most once per deadline; the sticky pending flag survives
+    /// read-only `snapshot()` ticks until the caller republishes with `take`.
+    pub fn arrival_notice_expired(&self) -> bool {
+        self.arrival_notice_republish_pending
+    }
+
+    /// Clear the sticky arrival-notice republish flag after the caller has
+    /// emitted a fresh snapshot to the renderer.
+    pub fn take_arrival_notice_expired(&mut self) -> bool {
+        let pending = self.arrival_notice_republish_pending;
+        self.arrival_notice_republish_pending = false;
+        pending
+    }
+
     /// Advance internal timers (spawn stagger release, status decay, stuck interaction
-    /// expiration, and yield lease TTL sweep). Returns `true` if any observable
-    /// state changed.
+    /// expiration, arrival-notice expiry, and yield lease TTL sweep). Returns
+    /// `true` if any observable state changed.
     pub fn tick(&mut self, now_ms: u64) -> bool {
         let mut changed = false;
+
+        // 0. An arrival notice expiring is observable to the renderer even when the
+        // session itself stays idle: force a replan at the deadline so the transient
+        // "Connected" presentation cannot linger past SESSION_ARRIVAL_NOTICE_MS.
+        if self
+            .arrival_notice_deadline_ms
+            .is_some_and(|deadline| now_ms >= deadline)
+        {
+            self.arrival_notice_republish_pending = true;
+            self.refresh_arrival_notice_deadline(now_ms);
+            changed = true;
+        }
 
         // 1. Release queued SessionStart spawns respecting >= spawn_stagger_ms interval.
         while let Some(front) = self.pending_spawns.front() {
@@ -275,6 +327,9 @@ impl BuddyReducer {
                 self.recent_events.pop_front();
             }
             self.recent_events.push_back(stamped.clone());
+        }
+        if matches!(event, BuddyEvent::SessionStart { .. }) {
+            self.refresh_arrival_notice_deadline(now_ms);
         }
 
         match event {
@@ -575,6 +630,38 @@ fn apply_status_update(
 mod tests {
     use super::*;
     use agent_buddy_protocol::{InteractionKind, ScreenPoint};
+
+    #[test]
+    fn arrival_notice_expiry_forces_one_republish_even_when_idle() {
+        let mut r = BuddyReducer::default();
+        r.apply_event(
+            BuddyEvent::SessionStart {
+                session: "idle-attach".into(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: "App".into(),
+                dcc_type: None,
+                target: None,
+            },
+            1_000,
+        );
+        assert!(!r.arrival_notice_expired());
+
+        let deadline = 1_000 + SESSION_ARRIVAL_NOTICE_MS;
+        assert!(!r.tick(deadline - 1));
+        assert!(!r.arrival_notice_expired());
+
+        // Crossing the deadline marks one republish pending even though the
+        // idle session's observable fields do not change.
+        assert!(r.tick(deadline));
+        assert!(r.arrival_notice_expired());
+        // A read-only snapshot tick does not clear the sticky flag.
+        let _ = r.snapshot(deadline + 100, None);
+        assert!(r.arrival_notice_expired());
+        assert!(r.take_arrival_notice_expired());
+        assert!(!r.arrival_notice_expired());
+        assert!(!r.take_arrival_notice_expired());
+    }
 
     #[test]
     fn enforces_7_status_priority_and_completion_rules() {

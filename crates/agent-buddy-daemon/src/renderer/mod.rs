@@ -32,7 +32,10 @@ pub(crate) mod theme_tokens {
 }
 
 const MAX_DISPLAY_NAME_CHARS: usize = 80;
-const SESSION_ARRIVAL_NOTICE_MS: u64 = 3_500;
+/// How long a session-start arrival notice is shown before falling back to the
+/// quiet companion. Shared with the reducer so it can schedule a replan at the
+/// deadline even when session state is otherwise idle.
+pub(crate) const SESSION_ARRIVAL_NOTICE_MS: u64 = 3_500;
 
 pub const TARGET_FRAME_THICKNESS_DIP: i32 = theme_tokens::FRAME_THICKNESS_DIP;
 pub const TARGET_FRAME_GRADIENT_STEPS: usize = theme_tokens::FRAME_GRADIENT_STEPS;
@@ -1432,7 +1435,11 @@ impl NativeOverlayRenderer {
             {
                 continue;
             }
-            if primary.status == BuddyStatus::Idle {
+            // Standby formatting must not clobber a fresh arrival notice: a recent
+            // idle child under an active parent would otherwise lose "Connected" /
+            // "Window detected" and become indistinguishable from standby. The
+            // reveal delay above still hides the child until it lands.
+            if primary.status == BuddyStatus::Idle && !arrival_notice {
                 if stationed_under_active_parent {
                     // Stationed Standby: keep its distinct role persona, color, and caller detail.
                     let standby_tag =
@@ -1442,7 +1449,7 @@ impl NativeOverlayRenderer {
                     ev.x = f64::NAN;
                     ev.y = 0.0;
                     ev.latch_anchor = None;
-                } else if !arrival_notice {
+                } else {
                     // Final quiet resting companion ("原始状态")
                     ev.name = Some("Voxy".to_owned());
                 }
@@ -2666,6 +2673,76 @@ mod tests {
             NativeOverlayRenderer::plan_overlay_events_with_resolver(&snapshot, |_| true, |_| None);
         assert_eq!(quiet[&12][0].name.as_deref(), Some("Voxy"));
         assert!(quiet[&12][0].verb.is_none());
+    }
+
+    #[test]
+    fn arriving_child_under_active_parent_keeps_connected_label() {
+        // A recently started idle child stationed under an active parent must
+        // keep its arrival "Connected" presentation; the standby formatter
+        // used to overwrite both verb and detail with the standby tag.
+        let parent = SessionSnapshot {
+            session: "lead".into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "Lead".into(),
+            dcc_type: None,
+            status: BuddyStatus::Busy,
+            detail: None,
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            target: Some(TargetRef {
+                hwnd: Some(20),
+                ..Default::default()
+            }),
+            spawned_at_ms: 0,
+            updated_at_ms: 100,
+        };
+        let child = SessionSnapshot {
+            session: "child".into(),
+            role: BuddyRole::Rig,
+            parent: Some("lead".into()),
+            label: "Child".into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: None,
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            target: Some(TargetRef {
+                hwnd: Some(21),
+                ..Default::default()
+            }),
+            spawned_at_ms: 100,
+            updated_at_ms: 100,
+        };
+        let snapshot = DaemonSnapshot {
+            protocol_version: 2,
+            seq: 1,
+            timestamp_ms: 150,
+            yielded: false,
+            aggregate_status: BuddyStatus::Busy,
+            active_focus: None,
+            sessions: vec![parent, child.clone()],
+            recent_events: vec![agent_buddy_protocol::TimestampedBuddyEvent {
+                seq: 1,
+                timestamp_ms: 100,
+                event: agent_buddy_protocol::BuddyEvent::SessionStart {
+                    session: child.session,
+                    role: child.role,
+                    parent: child.parent,
+                    label: child.label,
+                    dcc_type: None,
+                    target: child.target,
+                },
+            }],
+        };
+        let plan =
+            NativeOverlayRenderer::plan_overlay_events_with_resolver(&snapshot, |_| true, |_| None);
+        assert_eq!(plan[&21][0].verb.as_deref(), Some("Connected"));
+        assert_eq!(plan[&21][0].detail.as_deref(), Some("Window detected"));
     }
 
     #[test]

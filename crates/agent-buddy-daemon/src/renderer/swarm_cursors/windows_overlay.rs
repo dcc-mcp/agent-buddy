@@ -82,6 +82,22 @@ struct SharedQueue {
     stop: AtomicBool,
 }
 
+/// Replace the pending op queue with `replacement`, retaining only queued
+/// removals. Removals are terminal lifecycle events: rebuild-on-restore replays
+/// events/configuration but not stale removals, so dropping one here resurrects
+/// a companion whose session already ended before the capture yield.
+fn preserve_removals_and_replace_with(ops: &mut Vec<PendingOp>, replacement: PendingOp) {
+    let mut removals: Vec<PendingOp> = ops.drain(..).filter(|op| op.is_removal()).collect();
+    removals.push(replacement);
+    *ops = removals;
+}
+
+impl PendingOp {
+    fn is_removal(&self) -> bool {
+        matches!(self, PendingOp::Event(event, _) if event.remove)
+    }
+}
+
 pub(super) struct WindowsSwarmOverlay {
     hwnd_raw: usize,
     queue: Arc<SharedQueue>,
@@ -180,8 +196,11 @@ impl WindowsSwarmOverlay {
         }
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         if let Ok(mut guard) = self.queue.ops.lock() {
-            guard.clear();
-            guard.push(PendingOp::Yield(ack_tx));
+            // Preserve already-queued removals across the capture hide. Dropping
+            // them here lets a companion whose session ended before the yield
+            // reappear on restore, because the planner no longer lists its ID.
+            // Events/Configure/Clear are replayed on the next snapshot anyway.
+            preserve_removals_and_replace_with(&mut guard, PendingOp::Yield(ack_tx));
         } else {
             return None;
         }
@@ -1726,5 +1745,34 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_buddy_protocol::skin::SwarmCursorEvent;
+
+    fn event(remove: bool) -> PendingOp {
+        let mut ev: SwarmCursorEvent = serde_json::from_str(r#"{"agent_id":"ended"}"#).unwrap();
+        ev.remove = remove;
+        PendingOp::Event(Box::new(ev), true)
+    }
+
+    #[test]
+    fn begin_yield_replacement_preserves_queued_removals_only() {
+        let (ack_tx, _) = mpsc::sync_channel(1);
+        let mut ops = vec![
+            event(false), // stale event: dropped
+            event(true),  // queued removal: preserved
+            PendingOp::Clear,
+            event(true), // second removal: preserved
+        ];
+        preserve_removals_and_replace_with(&mut ops, PendingOp::Yield(ack_tx));
+
+        assert_eq!(ops.len(), 3);
+        assert!(ops[0].is_removal());
+        assert!(ops[1].is_removal());
+        assert!(matches!(ops.last().unwrap(), PendingOp::Yield(_)));
     }
 }

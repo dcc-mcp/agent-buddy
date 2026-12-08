@@ -2775,12 +2775,33 @@ fn draw_activity_effect(
             let arm = (18.0 + beat * 8.0) * scale;
             let th = (2.6 * scale).max(2.0);
             let cyan = Rgba::new(22, 185, 230, (246.0 * op) as u8);
-            let [x, y, width, height] = c.highlight_rect.unwrap_or([
+            // Clamp the rect to canvas bounds before any edge reaches draw_line:
+            // a finite but enormous rect (e.g. width = 1e20) would saturate the
+            // `f32 -> i32` conversion there and overflow `max_x + 1` in debug
+            // builds, or produce invalid dirty bounds. Normalize first so all
+            // downstream integer bounds arithmetic stays within the canvas.
+            let [raw_x, raw_y, raw_w, raw_h] = c.highlight_rect.unwrap_or([
                 gap,
                 gap,
                 (w - gap * 2.0).max(1.0),
                 (h - gap * 2.0).max(1.0),
             ]);
+            let safe_w = w.max(1.0);
+            let safe_h = h.max(1.0);
+            let clamp_edge = |value: f32, hi: f32| -> f32 {
+                if value.is_finite() {
+                    value.clamp(0.0, hi)
+                } else {
+                    0.0
+                }
+            };
+            let x0 = clamp_edge(raw_x, safe_w - 1.0);
+            let y0 = clamp_edge(raw_y, safe_h - 1.0);
+            let far_x = raw_x + raw_w;
+            let far_y = raw_y + raw_h;
+            let x1 = clamp_edge(far_x, safe_w - 1.0).max(x0);
+            let y1 = clamp_edge(far_y, safe_h - 1.0).max(y0);
+            let (x, y, width, height) = (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0));
             let corners = [
                 (x, y, 1.0f32, 1.0f32),
                 (x + width, y, -1.0, 1.0),
@@ -5864,6 +5885,34 @@ mod tests {
         let left = sd_rounded_hexagon(-12.0, 5.0, 20.0, 4.0);
         let right = sd_rounded_hexagon(12.0, 5.0, 20.0, 4.0);
         assert!((left - right).abs() < 1e-5);
+    }
+
+    #[test]
+    fn scan_effect_clamps_extreme_highlight_rect_to_canvas() {
+        // A finite but enormous highlight rect must not overflow draw_line's
+        // integer bounds arithmetic (it used to panic in debug builds).
+        let now = Instant::now();
+        let bounds = [0, 0, 500, 400];
+        let mut pixels = vec![0u8; 500 * 400 * 4];
+        let mut scene = SwarmSceneState::default();
+        let scan_ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"scan","x":200,"y":120,"space":"window_px","tool":"inspect","effect":"scan","highlight_rect":[100,100,1e20,100]}"##,
+        )
+        .unwrap();
+        scene.apply_event(scan_ev.normalized().unwrap(), bounds, now);
+        scene.step(0.016, now);
+        let cursors: Vec<_> = scene.cursors.values().collect();
+        assert_eq!(cursors[0].activity, SwarmCursorEffect::Scan);
+        let mut canvas = Canvas::new(500, 400, &mut pixels);
+        let _ = draw_goop_scene(
+            &mut canvas,
+            &cursors,
+            &scene.skin,
+            &scene.sprite_cache,
+            1.0,
+            1.0,
+            &mut |_| 64,
+        );
     }
 
     #[test]
