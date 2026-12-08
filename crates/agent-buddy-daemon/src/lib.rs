@@ -762,8 +762,6 @@ fn run_ensure(opts: EnsureOptions) -> i32 {
 fn run_guardian_supervisor(opts: DaemonOptions, bin_name: &str) -> i32 {
     const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
     const MAX_MISSED_PINGS: u32 = 3;
-    const CIRCUIT_BREAKER_WINDOW: Duration = Duration::from_secs(60);
-    const CIRCUIT_BREAKER_MAX_CRASHES: usize = 5;
 
     let Some(_guardian_lock) = try_acquire_guardian_lock(&opts.endpoint) else {
         // Another guardian is already supervising this endpoint.
@@ -771,9 +769,13 @@ fn run_guardian_supervisor(opts: DaemonOptions, bin_name: &str) -> i32 {
     };
 
     let daemon_bin = resolve_daemon_binary_path();
-    let mut crash_timestamps: std::collections::VecDeque<std::time::Instant> =
-        std::collections::VecDeque::new();
-    let mut backoff_ms: u64 = 250;
+    let mut guardian_state = sidecarkit::GuardianState::new(sidecarkit::GuardianConfig {
+        initial_backoff: Duration::from_millis(250),
+        max_backoff: Duration::from_secs(5),
+        stable_reset_duration: Duration::from_secs(15),
+        max_rapid_restarts: 5,
+        rapid_window: Duration::from_secs(60),
+    });
 
     loop {
         if env_flag_truthy(agent_buddy_protocol::ENV_DISABLE) {
@@ -785,22 +787,6 @@ fn run_guardian_supervisor(opts: DaemonOptions, bin_name: &str) -> i32 {
         if probe.is_connected() && probe.ping(Duration::from_millis(200)).is_some() {
             std::thread::sleep(HEARTBEAT_INTERVAL);
             continue;
-        }
-
-        // Circuit breaker check before spawning a new worker
-        let now = std::time::Instant::now();
-        while let Some(&front) = crash_timestamps.front() {
-            if now.saturating_duration_since(front) > CIRCUIT_BREAKER_WINDOW {
-                crash_timestamps.pop_front();
-            } else {
-                break;
-            }
-        }
-        if crash_timestamps.len() >= CIRCUIT_BREAKER_MAX_CRASHES {
-            eprintln!(
-                "{bin_name}: guardian circuit breaker tripped ({CIRCUIT_BREAKER_MAX_CRASHES} crashes in 60s); stopping supervisor"
-            );
-            return 1;
         }
 
         let mut cmd = std::process::Command::new(&daemon_bin);
@@ -822,45 +808,58 @@ fn run_guardian_supervisor(opts: DaemonOptions, bin_name: &str) -> i32 {
         configure_detached_no_window(&mut cmd);
 
         let started_at = std::time::Instant::now();
-        let Ok(mut child) = cmd.spawn() else {
-            crash_timestamps.push_back(std::time::Instant::now());
-            std::thread::sleep(Duration::from_millis(backoff_ms));
-            backoff_ms = (backoff_ms * 2).min(5_000);
-            continue;
+        let exit_code = match cmd.spawn() {
+            Ok(mut child) => {
+                // Wait briefly for worker startup before heartbeat polling
+                std::thread::sleep(Duration::from_millis(350));
+                let mut missed_pings: u32 = 0;
+
+                loop {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        break status.code();
+                    }
+
+                    let hc = BuddyClient::try_connect_to(&opts.endpoint);
+                    if hc.is_connected() && hc.ping(Duration::from_millis(250)).is_some() {
+                        missed_pings = 0;
+                    } else {
+                        missed_pings += 1;
+                        if missed_pings >= MAX_MISSED_PINGS {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break Some(1);
+                        }
+                    }
+                    std::thread::sleep(HEARTBEAT_INTERVAL);
+                }
+            }
+            Err(_) => Some(1),
         };
 
-        // Wait briefly for worker startup before heartbeat polling
-        std::thread::sleep(Duration::from_millis(350));
-        let mut missed_pings: u32 = 0;
-
-        loop {
-            if let Ok(Some(status)) = child.try_wait() {
-                if status.success() {
-                    return 0;
-                }
-                break;
+        match guardian_state.on_child_exit(
+            exit_code,
+            started_at.elapsed(),
+            std::time::Instant::now(),
+        ) {
+            sidecarkit::RestartDecision::StopClean => return 0,
+            sidecarkit::RestartDecision::StopEvicted => {
+                eprintln!(
+                    "{bin_name}: daemon evicted by a newer version (EXIT_EVICTED={}); stopping guardian",
+                    sidecarkit::EXIT_EVICTED
+                );
+                return 0;
             }
-
-            let hc = BuddyClient::try_connect_to(&opts.endpoint);
-            if hc.is_connected() && hc.ping(Duration::from_millis(250)).is_some() {
-                missed_pings = 0;
-                if started_at.elapsed() >= Duration::from_secs(15) {
-                    backoff_ms = 250;
-                }
-            } else {
-                missed_pings += 1;
-                if missed_pings >= MAX_MISSED_PINGS {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
+            sidecarkit::RestartDecision::StopConfigError => return sidecarkit::EXIT_CONFIG_ERROR,
+            sidecarkit::RestartDecision::CircuitOpen { rapid_restarts } => {
+                eprintln!(
+                    "{bin_name}: guardian circuit breaker tripped ({rapid_restarts} crashes in 60s); stopping supervisor"
+                );
+                return 1;
             }
-            std::thread::sleep(HEARTBEAT_INTERVAL);
+            sidecarkit::RestartDecision::Restart { delay, .. } => {
+                std::thread::sleep(delay);
+            }
         }
-
-        crash_timestamps.push_back(std::time::Instant::now());
-        std::thread::sleep(Duration::from_millis(backoff_ms));
-        backoff_ms = (backoff_ms * 2).min(5_000);
     }
 }
 
@@ -871,6 +870,55 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .try_init();
+
+    // Run sidecarkit single-instance election (cleans up `.old` self-update backups,
+    // yields to newer SemVer daemons, and gracefully evicts older versions).
+    let sidecar_runtime = match sidecarkit::ServiceSpec::parse(
+        "agent-buddy",
+        DAEMON_VERSION,
+        PROTOCOL_VERSION,
+    )
+    .map(|spec| {
+        spec.with_runtime_dir(agent_buddy_protocol::resolve_runtime_dir())
+            .with_endpoint(&opts.endpoint)
+    })
+    .and_then(|spec| {
+        sidecarkit::SidecarRuntime::start(spec, &sidecarkit::ElectionPolicy::default())
+    }) {
+        Ok(sidecarkit::BootstrapOutcome::Running(rt)) => {
+            if let Some(evicted) = rt.evicted_peer() {
+                tracing::info!(
+                    "evicted older agent-buddy-daemon pid={} version={}",
+                    evicted.pid,
+                    evicted.version
+                );
+            }
+            Some(rt)
+        }
+        Ok(sidecarkit::BootstrapOutcome::Adopted(peer)) => {
+            tracing::info!(
+                "adopted same-version agent-buddy-daemon pid={} version={} via sidecarkit",
+                peer.pid,
+                peer.version
+            );
+            return 0;
+        }
+        Ok(sidecarkit::BootstrapOutcome::YieldToNewer(peer)) => {
+            tracing::info!(
+                "yielding to newer agent-buddy-daemon pid={} version={} (local={DAEMON_VERSION})",
+                peer.pid,
+                peer.version
+            );
+            return sidecarkit::EXIT_EVICTED;
+        }
+        Err(err) => {
+            tracing::warn!(
+                "sidecarkit election fallback to legacy lock for {}: {err}",
+                opts.endpoint
+            );
+            None
+        }
+    };
 
     let _lock_guard = match acquire_or_adopt(&opts.endpoint) {
         Ok(LockAcquisition::Acquired(guard)) => guard,
@@ -978,9 +1026,25 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
             shutdown_rx.clone(),
         ));
 
+        let sidecar_shutdown = sidecar_runtime
+            .as_ref()
+            .map(|rt| rt.shutdown_signal());
+
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("received ctrl-c, shutting down");
+            }
+            _ = async {
+                match sidecar_shutdown {
+                    Some(sig) => {
+                        while !sig.is_triggered() {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                tracing::info!("received sidecarkit shutdown/eviction signal, draining gracefully");
             }
             res = ipc_task => {
                 if let Ok(Err(err)) = res {
@@ -996,7 +1060,9 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
 
         let _ = shutdown_tx.send(true);
         let _ = tick_task.await;
-        0
+        sidecar_runtime
+            .as_ref()
+            .map_or(0, |rt| rt.recommended_exit_code())
     })
 }
 
