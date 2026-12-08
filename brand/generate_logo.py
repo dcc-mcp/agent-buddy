@@ -1,7 +1,7 @@
-"""Generate the DCC Buddy logo family from the canonical Voxy geometry (voxy.spec.v1).
+"""Generate the Agent Body logo family from the canonical Voxy geometry (voxy.spec.v1).
 
 Outputs SVGs into brand/ and PNG/ICO exports into brand/png, brand/ico.
-Geometry follows crates/dcc-cua-indicator/src/swarm_cursors/goop.rs:
+Geometry follows crates/agent-body-daemon/src/renderer/swarm_cursors/goop.rs:
   body hx 1.02r, hy 0.96r, corner = r*subd; front face shifted by
   r*(bevel*.72 + look_x*.22); eyes at gaze_x +- .29r, sockets .35r x .44r,
   pupils .5 x .54 of socket, catchlight .28*pupil_w; hands .525r x .4625r.
@@ -137,25 +137,25 @@ def app_icon(variant: str = "dark") -> str:
     {voxy(512, edge, 262, eye=1.32)}
   </g>
   <rect x="2" y="2" width="{S - 4}" height="{S - 4}" rx="226" fill="none" stroke="#FFFFFF" stroke-opacity=".07" stroke-width="4"/>'''
-    return svg(S, S, body, "DCC Buddy")
+    return svg(S, S, body, "Agent Body")
 
 
 def mark() -> str:
     # Voxy alone, hands gripping an implied edge; square viewBox with padding
     S = 512
-    return svg(S, S, voxy(256, 372, 150, eye=1.32), "DCC Buddy mark")
+    return svg(S, S, voxy(256, 372, 150, eye=1.32), "Agent Body mark")
 
 
 def favicon() -> str:
     # 32-unit grid simplified: no hands, bigger eyes, no catchlight shadow
     S = 64
     body = voxy(32, 60, 29, look=(0.25, 0.05), hands=None, eye=1.45)
-    return svg(S, S, body, "DCC Buddy")
+    return svg(S, S, body, "Agent Body")
 
 
 def tray(color="#000000") -> str:
     S = 32
-    return svg(S, S, mono_mask_voxy(16, 28.5, 13.5, color=color, hands=False), "DCC Buddy")
+    return svg(S, S, mono_mask_voxy(16, 28.5, 13.5, color=color, hands=False), "Agent Body")
 
 
 def lockup(theme="light") -> str:
@@ -165,24 +165,24 @@ def lockup(theme="light") -> str:
     g = voxy(200, 300, 128, eye=1.32)
     edge = f'<rect x="40" y="300" width="320" height="8" rx="4" fill="{ink}" fill-opacity=".9"/>'
     txt = (f'<text x="400" y="246" font-family="Inter, Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="150" '
-           f'font-weight="800" letter-spacing="-4" fill="{ink}">DCC<tspan font-weight="500" dx="28">Buddy</tspan></text>'
+           f'font-weight="800" letter-spacing="-4" fill="{ink}">Agent<tspan font-weight="500" dx="28">Body</tspan></text>'
            f'<text x="404" y="318" font-family="JetBrains Mono, Cascadia Code, Consolas, monospace" font-size="34" fill="{sub}" '
-           f'letter-spacing="2">AI companion for creative apps</text>')
+           f'letter-spacing="2">Visual feedback for AI agents</text>')
     bg = '' if theme == "light" else f'<rect width="{W}" height="{H}" rx="40" fill="{INK}"/>'
-    return svg(W, H, bg + edge + g + txt, "DCC Buddy")
+    return svg(W, H, bg + edge + g + txt, "Agent Body")
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     files = {
-        "dcc-buddy-app-icon.svg": app_icon("dark"),
-        "dcc-buddy-app-icon-bright.svg": app_icon("bright"),
-        "dcc-buddy-mark.svg": mark(),
-        "dcc-buddy-favicon.svg": favicon(),
-        "dcc-buddy-tray-template.svg": tray("#000000"),
-        "dcc-buddy-tray-light.svg": tray("#FFFFFF"),
-        "dcc-buddy-lockup-light.svg": lockup("light"),
-        "dcc-buddy-lockup-dark.svg": lockup("dark"),
+        "agent-body-app-icon.svg": app_icon("dark"),
+        "agent-body-app-icon-bright.svg": app_icon("bright"),
+        "agent-body-mark.svg": mark(),
+        "agent-body-favicon.svg": favicon(),
+        "agent-body-tray-template.svg": tray("#000000"),
+        "agent-body-tray-light.svg": tray("#FFFFFF"),
+        "agent-body-lockup-light.svg": lockup("light"),
+        "agent-body-lockup-dark.svg": lockup("dark"),
     }
     for name, text in files.items():
         (OUT / name).write_text(text, encoding="utf-8", newline="\n")

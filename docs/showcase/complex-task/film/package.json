@@ -1,5 +1,5 @@
 {
-  "name": "agent-buddy-operation-replay",
+  "name": "agent-body-operation-replay",
   "private": true,
   "type": "module",
   "scripts": {

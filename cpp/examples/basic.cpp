@@ -1,31 +1,37 @@
-#include <agent_buddy/client.hpp>
+#include <agent_body/client.hpp>
 #include <fstream>
 #include <iostream>
 
-// A plain CLI tool, usable on its own or called by an existing agent. Only the
-// presentation hooks know about Buddy; paths and file contents never enter IPC.
+// The CLI result never depends on the daemon. No paths or file contents cross IPC.
 int main(int argc, char** argv) {
-  using namespace agent_buddy;
-  auto buddy = BuddyClient::try_connect();
-  constexpr auto agent = "native-reader";
-  constexpr auto task = "count-lines";
-  const auto total = static_cast<uint64_t>(argc - 1);
-  uint64_t files = 0, lines = 0;
-  buddy.emit_action(agent, ActionSource::Cli, ActionKind::Command, "Count text lines");
-  buddy.emit_progress(agent, task, files, total, ProgressStatus::Running, "files");
-  for (int i = 1; i < argc; ++i) {
+  using namespace agent_body;
+  auto body = BodyClient::try_connect();
+  // One CLI invocation = one session, even with multiple copies running in parallel.
+#ifdef _WIN32
+  const auto pid = ::GetCurrentProcessId();
+#else
+  const auto pid = ::getpid();
+#endif
+  const auto session = "native-reader-" + std::to_string(pid);
+  body.session_start(session, BodyRole::Code, "Count text lines");
+  body.emit_orav(session, OravPhase::Act);
+  body.emit_status(session, BodyStatus::Busy, "Reading files", 0.0);
+  const auto total = argc - 1;
+  uint64_t lines = 0;
+  for (int i = 1; i <= total; ++i) {
     std::ifstream input(argv[i]);
     std::string line;
     while (std::getline(input, line)) ++lines;
     if (input.bad() || !input.eof()) {
-      buddy.emit_progress(agent, task, files, total, ProgressStatus::Failed, "files");
+      body.emit_status(session, BodyStatus::Failed, "Could not read input", double(i - 1) / total);
+      body.session_end(session);
       std::cerr << "Could not read input " << i << '\n';
       return 1;
     }
-    ++files;
-    buddy.emit_progress(agent, task, files, total, ProgressStatus::Running, "files");
+    body.emit_status(session, BodyStatus::Busy, "Reading files", double(i) / total);
   }
-  buddy.emit_progress(agent, task, files, total, ProgressStatus::Succeeded, "files");
-  std::cout << "files=" << files << " lines=" << lines << '\n';
+  body.emit_status(session, BodyStatus::Done, "Count complete", 1.0);
+  body.session_end(session);
+  std::cout << "files=" << total << " lines=" << lines << '\n';
   return 0;
 }

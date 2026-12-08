@@ -1,6 +1,6 @@
 # Voxy Portable Agent Skills
 
-Two self-contained, host-neutral Agent Skills for reusing **agent-buddy** assets and behavior logic in any repository or agent platform without installing DCC plugins or modifying global machine config.
+Two self-contained, host-neutral Agent Skills for reusing **agent-body** assets and behavior logic in any repository or agent platform without installing DCC plugins or modifying global machine config.
 
 | Skill | What It Covers | File |
 | :--- | :--- | :--- |
@@ -17,7 +17,7 @@ Copy only the skill folder(s) you want—never install globally unless you expli
 | **Claude Code** | `.claude/skills/<skill-name>/SKILL.md` | Project-local skill directory; restart or start a new session to load |
 | **Any Other Agent / IDE** | Pass `SKILL.md` directly in context | Both skills are plain Markdown with standard `name` / `description` YAML frontmatter |
 
-Both skills expect you to point the agent at your `agent-buddy` checkout or an extracted portable kit (`node scripts/pack-voxy-kit.cjs --out ./voxy-portable-kit.zip`). They never search your home directory or write to `.dcc-mcp/` automatically.
+Both skills expect you to point the agent at your `agent-body` checkout or an extracted portable kit (`node scripts/pack-voxy-kit.cjs --out ./voxy-portable-kit.zip`). They never search your home directory or write to `.dcc-mcp/` automatically.
 
 ## Starter Prompts
 

@@ -1,4 +1,4 @@
-"""Opt-in external Qt overlay. No client SDK, screen capture, window lookup or input APIs."""
+"""Archived v1 Qt overlay experiment, not a viewer for the current Agent Body daemon."""
 from __future__ import annotations
 
 import argparse

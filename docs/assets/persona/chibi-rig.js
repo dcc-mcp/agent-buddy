@@ -1,4 +1,4 @@
-/* DCC-Buddy High-Detail Studio Artisan & Solid Tactile Hardware Engine (v2.5).
+/* Agent Body High-Detail Studio Artisan & Solid Tactile Hardware Engine (v2.5).
    Studio concept direction ("CG / VFX Modern Studio Techwear & Designer Vinyl Hardware"):
    - ZERO fantasy witch hats, ZERO MOBA/RPG robes or rune circles, ZERO twin-tails/double-buns,
      ZERO animal/whale hoodies.

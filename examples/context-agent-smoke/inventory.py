@@ -5,37 +5,32 @@ import argparse
 from collections import Counter
 from contextlib import ExitStack
 import csv
-from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
-from queue import Empty, Queue
-import re
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Thread
 
 
-AGENT = "inventory-worker"
-TASK = "inventory-check"
-ACTION = {"type": "action", "agent_id": AGENT, "source": "cli", "kind": "command",
-          "label": "Aggregate inventory"}
+SESSION = "inventory-check"
+START = {"type": "session_start", "session": SESSION, "role": "code", "label": "Aggregate inventory"}
 FIXTURE = "sku,qty\nA,4\nB,3\nA,8\nC,0\nB,5\nC,6\nA,1\nC,4\n"
 # Independent hand tally; not computed by parsing the fixture a second time.
 EXPECTED = {"A": 13, "B": 8, "C": 10}
 
 
 def progress(n, status, total=None):
-    event = {"type": "progress", "agent_id": AGENT, "task_id": TASK,
-             "completed": n, "unit": "rows", "status": status}
-    if total is not None:
-        event["total"] = total
+    # The total isn't known until the stream ends. Never guess a percentage.
+    detail = f"{n} rows" if total is None else f"{n}/{total} rows"
+    event = {"type": "status", "session": SESSION, "status": status, "detail": detail}
+    if total:
+        event["progress"] = n / total
     return event
 
 
 def run_inventory(emit):
-    """Business code: the only integration points are the action and row checkpoints."""
-    emit(ACTION)
+    """Business code: the only integration points are the session start and row checkpoints."""
+    emit(START)
     rows = 0
     quantities = Counter()
     try:
@@ -50,115 +45,83 @@ def run_inventory(emit):
                     quantities[sku] += qty
                     rows += 1  # Count only successfully validated and aggregated rows.
                     if rows % 3 == 0:
-                        emit(progress(rows, "running"))  # No up-front total from the stream.
+                        emit(progress(rows, "busy"))  # No up-front total from the stream.
         quantity = sum(quantities.values())
         if rows != 8 or dict(quantities) != EXPECTED or quantity != 31:
             raise ValueError("inventory failed independent verification")
     except Exception:
         emit(progress(rows, "failed"))
         raise  # Business failures must not be swallowed by the telemetry path.
-    emit(progress(rows, "succeeded", total=rows))
+    emit(progress(rows, "done", total=rows))
     return {"rows": rows, "distinct_skus": len(quantities), "quantity_sum": quantity,
             "matches_independent_tally": True}
 
 
 class Witness:
-    """Test instrumentation only: own the daemon, read SSE, verify its snapshot."""
+    """Bounded private stdio witness. Emits are one-way; only query returns a reply."""
     def __init__(self, stack, binary):
-        # Stdio for emits, kernel-assigned loopback port only for the observer.
-        self.process = subprocess.Popen([str(binary), "--stdio", "--http", "127.0.0.1:0"],
-                                        stdin=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        stdout=subprocess.DEVNULL)
+        self.process = subprocess.Popen([str(binary), "--stdio", "--headless"], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         stack.callback(self.close)
-        ready = Queue()
-        Thread(target=lambda: ready.put(self.process.stderr.readline(512)), daemon=True).start()
-        line = ready.get(timeout=3)
-        match = re.fullmatch(rb"agent-buddy-daemon [\w.+-]+ HTTP/SSE bridge listening on http://127\.0\.0\.1:(\d+)\s*", line)
-        if not match:
-            raise ValueError("no private observer ready")
-        self.port = int(match[1])
-        connection = HTTPConnection("127.0.0.1", self.port, timeout=3)
-        stack.callback(connection.close)
-        connection.request("GET", "/v1/events")
-        self.stream = connection.getresponse()
-        stack.callback(self.stream.close)
-        if self.stream.status != 200 or self.stream.readline(512).strip() != b": connected":
-            raise ValueError("SSE subscription not ready")
-        self.stream.readline(512)  # Blank separator after the connection comment.
 
     def close(self):
-        try:
-            self.process.stdin.close()  # EOF ends this child (no global service).
-        except OSError:
-            pass
-        try:
-            self.process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
+        if self.process.poll() is None:
             self.process.kill()
-            self.process.wait()
-        finally:
-            self.process.stderr.close()
+        self.process.communicate()
 
     def emit(self, event):
-        wire = {"cmd": "emit", "protocol_version": 1, "event": event}
+        frame = {"cmd": "emit", "protocol_version": 2, "event": event}
         try:
-            self.process.stdin.write((json.dumps(wire) + "\n").encode())
+            self.process.stdin.write((json.dumps(frame) + "\n").encode())
             self.process.stdin.flush()
         except OSError:
             pass  # Optional telemetry never changes task success.
 
     def evidence(self):
-        # Validate what the Rust daemon decoded and re-serialized, not a local send log.
-        expected = [ACTION, progress(3, "running"), progress(6, "running"),
-                    progress(8, "succeeded", 8)]
-        observed = []
-        for wanted in expected:
-            line = self.stream.readline(4096)
-            if not line.startswith(b"data: ") or self.stream.readline(8).strip():
-                raise ValueError("invalid SSE record")
-            event = json.loads(line[6:])
-            if event != wanted:
-                raise ValueError("unexpected decoded event")
-            observed.append(event)
-
-        connection = HTTPConnection("127.0.0.1", self.port, timeout=3)
-        try:
-            connection.request("GET", "/v1/snapshot")
-            response = connection.getresponse()
-            if response.status != 200:
-                raise ValueError("snapshot unavailable")
-            snapshot = json.loads(response.read(65536))
-        finally:
-            connection.close()
-        if (snapshot.get("protocol_version"), snapshot.get("events_processed")) != (1, len(observed)):
-            raise ValueError("unexpected snapshot")
-        return {"status": "observed", "transport": "stdio JSONL -> SSE",
-                "protocol_version": snapshot["protocol_version"],
-                "events_processed": snapshot["events_processed"], "observed": observed}
+        # EOF closes just this child. The ordered query observes prior emits, not
+        # a caller's log of attempted writes. No global service or network port.
+        query = {"cmd": "query", "protocol_version": 2, "token": 1, "session": SESSION}
+        out, _ = self.process.communicate((json.dumps(query) + "\n").encode(), timeout=5)
+        ack = json.loads(out)
+        snap = ack["snapshot"]
+        if self.process.returncode != 0 or ack["token"] != query["token"] or snap["protocol_version"] != 2:
+            raise ValueError("unexpected query response")
+        observed = [entry["event"] for entry in snap["recent_events"]]
+        wanted = [START, progress(3, "busy"), progress(6, "busy"), progress(8, "done", 8)]
+        if observed != wanted or len(snap["sessions"]) != 1:
+            raise ValueError("unexpected event history")
+        session = snap["sessions"][0]
+        if (session["session"], session["status"], session["detail"], session["progress"]) != (
+                SESSION, "done", "8/8 rows", 1):
+            raise ValueError("unexpected reduced session")
+        return {"status": "observed", "transport": "stdio JSONL query", "protocol_version": 2,
+                "observed": observed}
 
 
 def main():
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--daemon", type=Path, default=root / "target" / "debug" /
-                        ("agent-buddy-daemon.exe" if os.name == "nt" else "agent-buddy-daemon"))
+                        ("agent-body-daemon.exe" if os.name == "nt" else "agent-body-daemon"))
     parser.add_argument("--disabled", action="store_true", help="run only the business task")
     parser.add_argument("--evidence", type=Path, help="also save a sanitized witness report here")
     args = parser.parse_args()
-    disabled = args.disabled or os.environ.get("AGENT_BUDDY_DISABLE", "").strip().lower() in {"1", "true", "yes"}
+    setting = (os.getenv("AGENT_BODY_DISABLE", "").strip() or os.getenv("AGENT_BUDDY_DISABLE", "").strip()
+               or os.getenv("DCC_BUDDY_DISABLE", "").strip())
+    disabled = args.disabled or setting.lower() in {"1", "true", "yes", "on"}
     telemetry = {"status": "disabled" if disabled else "unavailable"}
     with ExitStack() as stack:
         witness = None
         if not disabled:
             try:
                 witness = Witness(stack, args.daemon.resolve())
-            except (OSError, HTTPException, Empty, ValueError):
+            except OSError:
                 pass
         task = run_inventory(witness.emit if witness else lambda event: None)
         if witness:
             try:
                 telemetry = witness.evidence()
-            except (OSError, HTTPException, ValueError):
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                 telemetry = {"status": "not_verified"}  # Never print private data on mismatch.
     # Keep the model-facing command result identical with telemetry on or off.
     print(json.dumps(task, separators=(",", ":")))

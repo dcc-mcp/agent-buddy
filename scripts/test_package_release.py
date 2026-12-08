@@ -1,0 +1,67 @@
+"""Check both native archive formats from a downstream installer's perspective."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+from check_release import check
+
+
+PACKAGER = Path(__file__).with_name('package_release.py').resolve()
+
+
+class ReleaseContract(unittest.TestCase):
+    def test_reject_mismatched_tag(self):
+        with self.assertRaisesRegex(ValueError, 'tag'):
+            check('v0.0.0-wrong')
+
+    def test_archives_match_install_manifests(self):
+        version = check()
+        tag = 'v' + version
+        for target, ext, archive in [('x86_64-pc-windows-msvc', '.exe', 'zip'),
+                                     ('x86_64-unknown-linux-gnu', '', 'tar.gz')]:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                binaries = root / 'build-output' / target / 'release'
+                binaries.mkdir(parents=True)
+                for name in ('agent-body', 'agent-body-daemon'):
+                    (binaries / (name + ext)).write_bytes(name.encode())
+                (root / 'assets/skins').mkdir(parents=True)
+                (root / 'assets/skins/example.json').write_text('{}')
+                for name in ('README.md', 'LICENSE'):
+                    (root / name).write_text(name)
+                env = dict(os.environ, INPUT_TAG=tag, CARGO_TARGET_DIR=str(root / 'build-output'),
+                           TARGET=target, BIN_EXT=ext, ARCHIVE_EXT=archive, REPO='dcc-mcp/agent-buddy',
+                           CLI_ASSET='agent-body-test' + ext, DAEMON_ASSET='agent-body-daemon-test' + ext)
+                subprocess.run([sys.executable, str(PACKAGER)], cwd=root, env=env, check=True)
+                dist = root / 'dist'
+                manifest = json.loads((dist / f'agent-body-install-manifest-{target}.json').read_bytes())
+                self.assertEqual((manifest['name'], manifest['version'], manifest['target']),
+                                 ('agent-body', version, target))
+                filename = f'agent-body-{version}-{target}.{archive}'
+                asset = manifest['asset']
+                self.assertEqual(asset['name'], filename)
+                self.assertEqual(asset['url'], f'https://github.com/dcc-mcp/agent-buddy/releases/download/{tag}/{filename}')
+                self.assertEqual(asset['sha256'], hashlib.sha256((dist / filename).read_bytes()).hexdigest())
+                if archive == 'zip':
+                    with zipfile.ZipFile(dist / filename) as packed:
+                        names = packed.namelist()
+                        hashes = {n: hashlib.sha256(packed.read(n)).hexdigest() for n in names}
+                else:
+                    with tarfile.open(dist / filename) as packed:
+                        names = [m.name for m in packed if m.isfile()]
+                        hashes = {n: hashlib.sha256(packed.extractfile(n).read()).hexdigest() for n in names}
+                self.assertCountEqual(names, ['agent-body' + ext, 'agent-body-daemon' + ext,
+                                              'README.md', 'LICENSE', 'assets/skins/example.json'])
+                self.assertEqual(hashes, {f['path']: f['sha256'] for f in manifest['install']['files']})
+
+
+if __name__ == '__main__':
+    unittest.main()

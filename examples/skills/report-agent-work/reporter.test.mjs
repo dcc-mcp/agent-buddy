@@ -1,50 +1,80 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import http from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { isAbsolute } from 'node:path';
 import test from 'node:test';
 import { connectReporter } from './reporter.mjs';
 
-test('one opt-in probe; use advertised actions only; stop reporting after a rejected POST', async () => {
-  const requests = [], seen = [];
-  const server = http.createServer(async (req, res) => {
-    requests.push(req.url);
-    if (req.url === '/v1/health') return res.end(JSON.stringify({service:'agent-buddy', protocol_version:1, ok:true, event_types:['progress']}));
-    let body=''; for await (const chunk of req) body+=chunk;
-    seen.push(JSON.parse(body)); res.writeHead(seen.length===1 ? 200 : 400).end();
-  });
-  server.listen(0, '127.0.0.1'); await once(server,'listening');
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const event = {type:'progress',agent_id:'batch',task_id:'inventory',completed:1,unit:'rows',status:'running'};
-  try {
-    for (const env of [{},{AGENT_BUDDY_HTTP_URL:base,AGENT_BUDDY_DISABLE:'true'},{AGENT_BUDDY_HTTP_URL:base+'/other'}]) {
-      assert.equal(await (await connectReporter(env))(event), false);
-    }
-    assert.deepEqual(requests, []);
-    const report = await connectReporter({AGENT_BUDDY_HTTP_URL:base});
-    assert.equal(await report({type:'action'}), false); // not advertised
-    assert.equal(await report(event),true);
-    assert.equal(await report(event),false);
-    assert.equal(await report(event),false);
-    assert.deepEqual(requests,['/v1/health','/v1/emit','/v1/emit']);
-    assert.deepEqual(seen,[event,event]);
-  } finally { server.closeAllConnections(); await new Promise(resolve=>server.close(resolve)); }
+const session = 'batch-01'; // Opaque job ID, not a user, project or path.
+const busy = { type: 'status', status: 'busy', progress: 0.5 };
+const verify = { type: 'orav', phase: 'verify', ok: true };
+const done = { type: 'status', status: 'done', progress: 1 };
+
+function capture(env = {}) {
+  const lines = [];
+  const report = connectReporter({ session, env, writeLine: line => { lines.push(line); } });
+  return { lines, report };
+}
+
+test('missing sink, disabled host or invalid session does nothing', async () => {
+  assert.equal(await connectReporter()(busy), false);
+  const disabled = capture({ AGENT_BODY_DISABLE: '1' });
+  assert.equal(await disabled.report(busy), false);
+  assert.equal(disabled.lines.length, 0);
+  let calls = 0;
+  const badSession = connectReporter({ writeLine: () => calls++, session: 'private/path' });
+  assert.equal(await badSession(busy), false);
+  assert.equal(calls, 0);
 });
 
-test('skill helper discovers and submits to the actual daemon', { skip: !process.env.AGENT_BUDDY_TEST_DAEMON, timeout: 12000 }, async () => {
-  const {spawn} = await import('node:child_process');
-  const {createInterface} = await import('node:readline');
-  const child = spawn(process.env.AGENT_BUDDY_TEST_DAEMON, ['--stdio','--http','127.0.0.1:0'],
-    {stdio:['pipe','ignore','pipe'],windowsHide:true});
-  const closed = once(child, 'close');
-  const lines = createInterface({input:child.stderr});
-  try {
-    const [line] = await once(lines, 'line', {signal:AbortSignal.timeout(5000)});
-    const base = line.match(/listening on (http:\/\/127\.0\.0\.1:\d+)$/)?.[1];
-    assert.ok(base);
-    const report = await connectReporter({AGENT_BUDDY_HTTP_URL:base});
-    assert.equal(await report({type:'action',agent_id:'exporter',source:'cli',kind:'command',label:'Verify fixture'}),true);
-    assert.equal(await report({type:'progress',agent_id:'exporter',task_id:'fixture',completed:1,total:1,status:'succeeded'}),true);
-    const snapshot = await (await fetch(base+'/v1/snapshot', {redirect:'error',signal:AbortSignal.timeout(1500)})).json();
-    assert.equal(snapshot.events_processed,2);
-  } finally { lines.close(); child.stdin.end(); child.kill(); await closed; }
+test('emits only allowlisted v2 fields on its own private writer', async () => {
+  const { lines, report } = capture();
+  for (const bad of [null, { type: 'progress' }, { ...busy, status: 'bogus' },
+    { ...busy, progress: NaN }, { ...busy, progress: 1.3 }, { ...verify, ok: 'true' }]) {
+    assert.equal(await report(bad), false);
+  }
+  assert.equal(lines.length, 0);
+  for (const update of [busy, verify, done]) {
+    assert.equal(await report({ ...update, rawArgs: 'PRIVATE', session: 'other' }), true);
+  }
+  assert.deepEqual(lines.map(line => {
+    assert.match(line, /^[^\r\n]+\n$/);
+    return JSON.parse(line);
+  }), [busy, verify, done].map(update => ({
+    cmd: 'emit', protocol_version: 2, event: { ...update, session },
+  })));
+});
+
+for (const [reason, write] of [
+  ['exception', () => { throw Error('closed'); }],
+  ['rejection', async () => { throw Error('closed'); }],
+  ['stalled write', () => new Promise(() => {})],
+]) {
+  test(`stop on ${reason}; no retry`, { timeout: 2500 }, async () => {
+    let calls = 0;
+    const report = connectReporter({ session, env: {}, writeLine: () => { calls++; return write(); } });
+    assert.equal(await report(busy), false);
+    assert.equal(await report(done), false);
+    assert.equal(calls, 1);
+  });
+}
+
+const daemon = process.env.AGENT_BODY_TEST_DAEMON;
+test('private daemon reduces status and verify frames', { skip: !daemon }, async () => {
+  assert.ok(isAbsolute(daemon), 'supply an absolute executable path');
+  const { lines, report } = capture();
+  for (const event of [busy, verify, done]) assert.ok(await report(event));
+  lines.push(JSON.stringify({ cmd: 'query', protocol_version: 2, token: 7, session }) + '\n');
+  const result = spawnSync(daemon, ['--stdio', '--headless'], {
+    input: lines.join(''), encoding: 'utf8', timeout: 5000, windowsHide: true,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const { token, snapshot } = JSON.parse(result.stdout);
+  assert.equal(token, 7);
+  assert.equal(snapshot.protocol_version, 2);
+  assert.deepEqual(snapshot.recent_events.map(({ event }) => event), lines.slice(0, -1).map(l => JSON.parse(l).event));
+  assert.equal(snapshot.sessions[0].session, session);
+  assert.equal(snapshot.sessions[0].status, 'done');
+  assert.equal(snapshot.sessions[0].progress, 1);
+  assert.equal(snapshot.sessions[0].orav_ok, true);
 });

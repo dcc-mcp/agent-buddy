@@ -1,33 +1,44 @@
-// Optional host-side helper for this skill. Node 18+ / built-in fetch; no npm install.
-// Returns an async event writer (or a no-op) without starting/discovering a service.
-export async function connectReporter(env = process.env) {
-  const noop = async () => false;
-  if (['1', 'true', 'yes'].includes((env.AGENT_BUDDY_DISABLE ?? '').trim().toLowerCase())) return noop;
-  // Only trust an operator-supplied local origin. No paths, userinfo, query, redirects or host lookup.
-  const raw = env.AGENT_BUDDY_HTTP_URL ?? '';
-  if (!/^http:\/\/(?:127\.0\.0\.1|\[::1\]):[1-9]\d{0,4}$/.test(raw)) return noop;
+// Optional emitter for Node hosts. No dependency, discovery, network, or child process.
+const statuses = new Set(['idle', 'done', 'search', 'busy', 'capture', 'connecting', 'failed']);
+const phases = new Set(['observe', 'reflect', 'act', 'verify']);
+
+// The trusted host owns the non-blocking writeLine callback and the session ID.
+// Reuse one reporter per attempt; await reports serially. No reply is expected for emit.
+export function connectReporter({ writeLine, session, env = process.env } = {}) {
+  if (/^(1|true|yes|on)$/i.test(env.AGENT_BODY_DISABLE ?? '') ||
+      typeof writeLine !== 'function' || typeof session !== 'string' ||
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(session)) return async () => false;
+
   let enabled = true;
-  try {
-    const { origin } = new URL(raw); // also validates port range
-    const request = (path, opts) => fetch(origin + path, {
-      ...opts, redirect: 'error', signal: AbortSignal.timeout(750),
-    });
-    const health = await request('/v1/health');
-    if (!health.ok) { await health.body?.cancel(); return noop; }
-    const h = await health.json();
-    if (h.ok !== true || h.service !== 'agent-buddy' || h.protocol_version !== 1 || !Array.isArray(h.event_types)) return noop;
-    const supports = new Set(h.event_types);
-    return async event => {
-      if (!enabled || !['action', 'progress'].includes(event?.type) || !supports.has(event.type)) return false;
-      try {
-        const response = await request('/v1/emit', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(event),
-        });
-        await response.body?.cancel();
-        if (response.ok) return true;
-      } catch { /* Reporting failure is not a business failure. */ }
-      enabled = false;
+  return async update => {
+    if (!enabled || !update) return false;
+    // Construct the wire event; never spread arbitrary command arguments, labels or results.
+    let event;
+    if (update.type === 'status' && statuses.has(update.status)) {
+      event = { type: 'status', session, status: update.status };
+      if (update.progress !== undefined) {
+        if (!Number.isFinite(update.progress) || update.progress < 0 || update.progress > 1) return false;
+        event.progress = update.progress;
+      }
+    } else if (update.type === 'orav' && phases.has(update.phase)) {
+      event = { type: 'orav', session, phase: update.phase };
+      if (update.ok !== undefined) {
+        if (typeof update.ok !== 'boolean') return false;
+        event.ok = update.ok;
+      }
+    } else return false;
+
+    let timer;
+    try {
+      const line = JSON.stringify({ cmd: 'emit', protocol_version: 2, event }) + '\n';
+      await Promise.race([
+        writeLine(line),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(Error('write timed out')), 250); }),
+      ]);
+      return true; // Local handoff, not daemon acceptance or proof of rendering.
+    } catch {
+      enabled = false; // Never retry an ambiguous write or repeat the real operation.
       return false;
-    };
-  } catch { return noop; }
+    } finally { clearTimeout(timer); }
+  };
 }

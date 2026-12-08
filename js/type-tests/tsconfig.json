@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "module": "NodeNext", "strict": true, "noEmit": true, "target": "ES2022" },
+  "files": ["consumer.cts", "consumer.mts"]
+}

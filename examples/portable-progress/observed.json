@@ -1,5 +1,4 @@
 {
-  "mode": "live",
   "plain": {
     "bytes": 200000,
     "sha256": "d04b6a6dbc9aa3feac5833f0cbabc5102bee61c1908e13a505ff0a60130f843a"
@@ -31,126 +30,118 @@
       }
     ]
   },
+  "mode": "live",
+  "protocol_version": 2,
   "observed": [
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "plain-copy",
-      "completed": 0,
-      "total": 200000,
-      "status": "running",
-      "unit": "bytes"
+      "type": "session_start",
+      "session": "plain-copy",
+      "role": "code",
+      "label": "plain-copy"
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "plain-copy",
-      "completed": 65536,
-      "total": 200000,
-      "status": "running",
-      "unit": "bytes"
+      "type": "status",
+      "session": "plain-copy",
+      "status": "busy",
+      "detail": "0/200000 bytes",
+      "progress": 0
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "plain-copy",
-      "completed": 131072,
-      "total": 200000,
-      "status": "running",
-      "unit": "bytes"
+      "type": "status",
+      "session": "plain-copy",
+      "status": "busy",
+      "detail": "65536/200000 bytes",
+      "progress": 0.32768
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "plain-copy",
-      "completed": 196608,
-      "total": 200000,
-      "status": "running",
-      "unit": "bytes"
+      "type": "status",
+      "session": "plain-copy",
+      "status": "busy",
+      "detail": "131072/200000 bytes",
+      "progress": 0.65536
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "plain-copy",
-      "completed": 200000,
-      "total": 200000,
-      "status": "running",
-      "unit": "bytes"
+      "type": "status",
+      "session": "plain-copy",
+      "status": "busy",
+      "detail": "196608/200000 bytes",
+      "progress": 0.98304
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "plain-copy",
-      "completed": 200000,
-      "total": 200000,
-      "status": "succeeded",
-      "unit": "bytes"
+      "type": "status",
+      "session": "plain-copy",
+      "status": "busy",
+      "detail": "200000/200000 bytes",
+      "progress": 1
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "mcp-copy",
-      "completed": 0,
-      "total": 3,
-      "status": "running",
-      "unit": "calls"
+      "type": "status",
+      "session": "plain-copy",
+      "status": "done",
+      "detail": "200000/200000 bytes",
+      "progress": 1
     },
     {
-      "type": "action",
-      "agent_id": "copy-worker",
-      "source": "mcp",
-      "kind": "tool_call",
-      "label": "read_text_file"
+      "type": "session_start",
+      "session": "mcp-copy",
+      "role": "code",
+      "label": "mcp-copy"
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "mcp-copy",
-      "completed": 1,
-      "total": 3,
-      "status": "running",
-      "unit": "calls"
+      "type": "status",
+      "session": "mcp-copy",
+      "status": "busy",
+      "detail": "0/3 calls",
+      "progress": 0
     },
     {
-      "type": "action",
-      "agent_id": "copy-worker",
-      "source": "mcp",
-      "kind": "tool_call",
-      "label": "write_file"
+      "type": "orav",
+      "session": "mcp-copy",
+      "phase": "act",
+      "ok": true,
+      "detail": "read_text_file"
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "mcp-copy",
-      "completed": 2,
-      "total": 3,
-      "status": "running",
-      "unit": "calls"
+      "type": "status",
+      "session": "mcp-copy",
+      "status": "busy",
+      "detail": "1/3 calls",
+      "progress": 0.33333334
     },
     {
-      "type": "action",
-      "agent_id": "copy-worker",
-      "source": "mcp",
-      "kind": "tool_call",
-      "label": "get_file_info"
+      "type": "orav",
+      "session": "mcp-copy",
+      "phase": "act",
+      "ok": true,
+      "detail": "write_file"
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "mcp-copy",
-      "completed": 3,
-      "total": 3,
-      "status": "running",
-      "unit": "calls"
+      "type": "status",
+      "session": "mcp-copy",
+      "status": "busy",
+      "detail": "2/3 calls",
+      "progress": 0.6666667
     },
     {
-      "type": "progress",
-      "agent_id": "copy-worker",
-      "task_id": "mcp-copy",
-      "completed": 3,
-      "total": 3,
-      "status": "succeeded",
-      "unit": "calls"
+      "type": "orav",
+      "session": "mcp-copy",
+      "phase": "act",
+      "ok": true,
+      "detail": "get_file_info"
+    },
+    {
+      "type": "status",
+      "session": "mcp-copy",
+      "status": "busy",
+      "detail": "3/3 calls",
+      "progress": 1
+    },
+    {
+      "type": "status",
+      "session": "mcp-copy",
+      "status": "done",
+      "detail": "3/3 calls",
+      "progress": 1
     }
   ]
 }

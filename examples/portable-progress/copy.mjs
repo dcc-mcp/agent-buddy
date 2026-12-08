@@ -6,19 +6,24 @@ export const CHUNK = 65_536;
 export const fixture = () => Buffer.from('0123456789abcdef'.repeat(12_500));
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-// The operation owns the facts. Buddy receives only ids, counts and units:
-// never a file body, full path, prompt or tool argument. Emits are best effort.
-export async function tracked(buddy, taskId, total, unit, operation) {
+// The caller owns the count. V2 status.progress is a fraction, not a byte
+// counter: keep the exact count and unit in sanitized, application-owned detail.
+export async function tracked(emit, session, total, unit, operation) {
   let completed = 0;
-  const report = status => buddy.emitProgress('copy-worker', taskId, completed, status, { total, unit });
-  report('running');
+  const report = status => emit({
+    type: 'status', session, status, detail: `${completed}/${total} ${unit}`,
+    // Empty work has no meaningful running fraction. It is complete only once verified.
+    ...(total > 0 ? { progress: completed / total } : status === 'done' ? { progress: 1 } : {}),
+  });
+  emit({ type: 'session_start', session, label: session, role: 'code' });
+  report('busy');
   try {
-    const result = await operation(delta => { completed += delta; report('running'); });
+    const result = await operation(delta => { completed += delta; report('busy'); });
     assert.equal(completed, total, 'operation did not complete its declared units');
-    report('succeeded');
+    report('done');
     return result;
   } catch (error) {
-    report('failed'); // actual last completed count, including on partial failure
+    report('failed'); // last measured count, without publishing the error or any path
     throw error;
   }
 }
@@ -31,9 +36,9 @@ export async function verifyCopy(source, destination) {
   return { bytes: b.length, sha256: digest };
 }
 
-export async function plainCopy(buddy, source, destination) {
+export async function plainCopy(emit, source, destination) {
   const { size } = await stat(source);
-  return tracked(buddy, 'plain-copy', size, 'bytes', async advance => {
+  return tracked(emit, 'plain-copy', size, 'bytes', async advance => {
     const input = await open(source, 'r');
     try {
       const output = await open(destination, 'wx');

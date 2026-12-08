@@ -1,16 +1,23 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=61; python_version < '3.8'", "setuptools>=68; python_version >= '3.8'"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-buddy"
-version = "0.2.2"
-description = "Zero-dependency thin IPC client SDK for agent-buddy"
-readme = "../README.md"
-license = { text = "MIT" }
+name = "agent-body"
+version = "0.3.0"
+description = "Dependency-free local IPC client for Agent Body"
+readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.7"
 dependencies = []
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["agent_buddy*"]
+[project.urls]
+Repository = "https://github.com/dcc-mcp/agent-buddy"
+Issues = "https://github.com/dcc-mcp/agent-buddy/issues"
+
+[tool.setuptools]
+packages = ["agent_body", "agent_buddy"]
+
+[tool.setuptools.package-data]
+agent_body = ["py.typed"]
+agent_buddy = ["py.typed"]

@@ -4,7 +4,7 @@ An IPC message is bytes crossing a local boundary. A model token is a unit of co
 
 | Design | Additional model input | Additional model output |
 |---|---|---|
-| An existing tool privately emits Buddy events; no new prompt, schema or output | None from the instrumentation itself | None from the instrumentation itself |
+| An existing tool privately emits Agent Body events; no new prompt, schema or output | None from the instrumentation itself | None from the instrumentation itself |
 | Initial instructions + preinstalled reporter; executor emits 100 private ticks | Instruction tokens each time included in model context; any model-visible schema changes | Any extra code/calls the model produces to use the reporter; **not** 100 messages from the loop |
 | The model calls a dedicated reporting tool for every tick | Tool schema and prior turns when resent, tool responses, optional screenshots | Each generated tool name and its arguments; potentially additional inference turns |
 | Trace copied into chat, or an overlay included in images sent to the model | The trace text or provider-specific image units; retention/replay can charge again | Any resulting additional replies |
@@ -17,11 +17,9 @@ An overlay can cost CPU, memory, draw time and transport bandwidth even when its
 uv run --with tiktoken python docs/integration/count_context.py
 ```
 
-Using `o200k_base`, the [English policy](agent-context.md) is **86 tokens** including the trailing newline. The compact business result from the [observed CSV check](../../examples/context-agent-smoke/observed-run.json) is **24 tokens** (79 UTF-8 bytes without its newline). That identical business result was produced with Buddy on, off and absent. The three progress snapshots plus one action went to the local observer, not to the model's tool result. This counts exact text, *not* chat-message wrappers, tool schemas, hidden/provider-side usage or the subagent session bill. The example tokenizer is an optional developer dependency and may download its vocabulary the first time.
+The script counts the current [English policy](agent-context.md) including its trailing newline, then compactly serializes the four business fields from the inventory example and counts the resulting text. It measures neither chat wrappers, tool schemas nor a provider bill. The optional tokenizer may download its vocabulary the first time.
 
-As an illustration, adding this same 86-token block to ten requests is roughly 860 raw input tokens before message framing, tokenizer-boundary and cache effects; adding 100 private IPC updates inside one of those requests adds **no model text**. Different tokenizers, prompt caching, tool serialization and generated code produce different totals. No claim about GPT, Claude or Gemini pricing follows from this example.
-
-In the [second-host A/B check](../../examples/second-host/observed-run.json), Pydantic AI generated **two local test-model requests, one tool call and the same result** in both modes. Both requests carried the policy (the framework trims surrounding whitespace); enabling telemetry produced four local events without creating a new conversation turn. TestModel is not a paid model, so this verifies message shape rather than a provider bill.
+A policy of *N* tokens included in ten requests contributes roughly *10 × N* raw input tokens before message framing, tokenizer boundaries and cache effects. A hundred executor-local IPC updates that never enter those requests contribute **no model text**. If a viewer sends a screenshot or trace back to the model, count that payload separately. The [second-host A/B example](../../examples/second-host/README.md) illustrates how to inspect model requests and tool returns with an offline test model, not a paid-provider benchmark.
 
 ## Measure your own integration
 

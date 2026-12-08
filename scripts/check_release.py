@@ -1,0 +1,50 @@
+"""Reject a release if the public package names or versions disagree (Python 3.11+)."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import tomllib
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check(tag=None):
+    def toml(path):
+        with (ROOT / path).open('rb') as stream:
+            return tomllib.load(stream)
+
+    workspace = toml('Cargo.toml')['workspace']
+    version = workspace['package']['version']
+    py = toml('python/pyproject.toml')['project']
+    js = json.loads((ROOT / 'js/package.json').read_text(encoding='utf-8'))
+    cpp = (ROOT / 'cpp/CMakeLists.txt').read_text(encoding='utf-8')
+    errors = []
+    if tag is not None and tag != f'v{version}':
+        errors.append(f'tag {tag!r} does not match v{version}')
+    for directory, package in [('python', py), ('js', js)]:
+        if (package['name'], package['version']) != ('agent-body', version):
+            errors.append(f'{directory}: expected agent-body {version}')
+    if not re.search(r'project\(agent_body\s+VERSION\s+' + re.escape(version) + r'\s', cpp):
+        errors.append(f'cpp: expected agent_body {version}')
+    for name in ['agent-body-protocol', 'agent-body-client', 'agent-body-daemon']:
+        member = f'crates/{name}'
+        crate = toml(f'{member}/Cargo.toml')
+        if (member not in workspace['members'] or crate['package']['name'] != name
+                or crate['package']['version'] != {'workspace': True}):
+            errors.append(f'{name}: does not use workspace name/version')
+        if name != 'agent-body-daemon' and workspace['dependencies'][name]['version'] != version:
+            errors.append(f'{name}: workspace dependency version is stale')
+    if errors:
+        raise ValueError('; '.join(errors))
+    return version
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tag', help='expected Git tag, e.g. v0.3.0')
+    try:
+        print(f'Agent Body {check(parser.parse_args().tag)}: release identities agree')
+    except ValueError as error:
+        parser.exit(1, f'{error}\n')

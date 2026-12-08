@@ -7,13 +7,58 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.2.0)"
+        description: "Existing release tag (e.g. v0.3.0)"
         required: true
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+  portable-sdks:
+    name: Package installable Python and Node SDKs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build and install the packed SDKs as a downstream consumer
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python scripts/check_release.py --tag "$TAG"
+          mkdir -p dist
+          python -m pip wheel --no-deps --wheel-dir dist ./python
+          (cd js && npm pack --pack-destination ../dist)
+          python -m venv "$RUNNER_TEMP/consumer"
+          "$RUNNER_TEMP/consumer/bin/pip" install --no-deps dist/*.whl
+          mkdir -p "$RUNNER_TEMP/node-consumer"
+          npm install --prefix "$RUNNER_TEMP/node-consumer" --ignore-scripts "$PWD"/dist/*.tgz
+          cd "$RUNNER_TEMP/node-consumer"
+          "$RUNNER_TEMP/consumer/bin/python" -I -c 'from agent_body import BodyClient, BodyStatus'
+          node --input-type=module -e "import {BodyClient} from 'agent-body'; import 'agent-body/web'; if (!BodyClient.tryConnect) process.exit(1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-portable-sdks
+          path: dist/*
+          if-no-files-found: error
+
   build-targets:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -23,33 +68,33 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            daemon_asset: agent-buddy-daemon-windows-x86_64.exe
-            cli_asset: agent-buddy-windows-x86_64.exe
+            daemon_asset: agent-body-daemon-windows-x86_64.exe
+            cli_asset: agent-body-windows-x86_64.exe
             ext: .exe
             archive_ext: zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            daemon_asset: agent-buddy-daemon-linux-x86_64
-            cli_asset: agent-buddy-linux-x86_64
+            daemon_asset: agent-body-daemon-linux-x86_64
+            cli_asset: agent-body-linux-x86_64
             ext: ""
             archive_ext: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            daemon_asset: agent-buddy-daemon-darwin-aarch64
-            cli_asset: agent-buddy-darwin-aarch64
+            daemon_asset: agent-body-daemon-darwin-aarch64
+            cli_asset: agent-body-darwin-aarch64
             ext: ""
             archive_ext: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
-            daemon_asset: agent-buddy-daemon-darwin-x86_64
-            cli_asset: agent-buddy-darwin-x86_64
+            daemon_asset: agent-body-daemon-darwin-x86_64
+            cli_asset: agent-body-darwin-x86_64
             ext: ""
             archive_ext: tar.gz
 
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -91,14 +136,14 @@ jobs:
       - name: Create universal2 binaries via lipo
         run: |
           mkdir -p dist-universal2
-          chmod +x raw-darwin/agent-buddy-daemon-darwin-aarch64 raw-darwin/agent-buddy-daemon-darwin-x86_64
-          chmod +x raw-darwin/agent-buddy-darwin-aarch64 raw-darwin/agent-buddy-darwin-x86_64
-          lipo -create -output dist-universal2/agent-buddy-daemon-macos-universal2 \
-            raw-darwin/agent-buddy-daemon-darwin-aarch64 \
-            raw-darwin/agent-buddy-daemon-darwin-x86_64
-          lipo -create -output dist-universal2/agent-buddy-macos-universal2 \
-            raw-darwin/agent-buddy-darwin-aarch64 \
-            raw-darwin/agent-buddy-darwin-x86_64
+          chmod +x raw-darwin/agent-body-daemon-darwin-aarch64 raw-darwin/agent-body-daemon-darwin-x86_64
+          chmod +x raw-darwin/agent-body-darwin-aarch64 raw-darwin/agent-body-darwin-x86_64
+          lipo -create -output dist-universal2/agent-body-daemon-macos-universal2 \
+            raw-darwin/agent-body-daemon-darwin-aarch64 \
+            raw-darwin/agent-body-daemon-darwin-x86_64
+          lipo -create -output dist-universal2/agent-body-macos-universal2 \
+            raw-darwin/agent-body-darwin-aarch64 \
+            raw-darwin/agent-body-darwin-x86_64
           chmod +x dist-universal2/*
       - uses: actions/upload-artifact@v4
         with:
@@ -107,13 +152,14 @@ jobs:
 
   crates-publish:
     name: Publish SDK & Daemon to crates.io
+    needs: [verify, macos-universal2, portable-sdks]
     runs-on: ubuntu-latest
     env:
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -154,13 +200,13 @@ jobs:
             echo "::error::Failed to publish ${pkg} after 6 attempts"
             return 1
           }
-          publish_crate agent-buddy-protocol
-          publish_crate agent-buddy-client
-          publish_crate agent-buddy-daemon
+          publish_crate agent-body-protocol
+          publish_crate agent-body-client
+          publish_crate agent-body-daemon
 
   publish:
     name: Checksums, Minisign & GitHub Release
-    needs: [build-targets, macos-universal2, crates-publish]
+    needs: crates-publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -189,11 +235,11 @@ jobs:
             echo "MINISIGN_PRIVATE_KEY not configured; skipping minisign signatures"
             exit 0
           fi
-          sudo apt-get update && sudo apt-get install -y minisign || true
+          sudo apt-get update && sudo apt-get install -y minisign
           if command -v minisign >/dev/null 2>&1; then
             printf '%s\n' "$MINISIGN_PRIVATE_KEY" > /tmp/minisign.key
             chmod 600 /tmp/minisign.key
-            for f in artifacts/SHA256SUMS.txt artifacts/*.zip artifacts/*.tar.gz artifacts/agent-buddy-daemon-*; do
+            for f in artifacts/SHA256SUMS.txt artifacts/*.zip artifacts/*.tar.gz artifacts/agent-body-daemon-*; do
               [ -f "$f" ] || continue
               case "$f" in
                 *.sha256|*.minisig) continue ;;
@@ -206,6 +252,15 @@ jobs:
       - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: Agent Body ${{ inputs.tag || github.ref_name }}
           files: artifacts/*
+          fail_on_unmatched_files: true
           draft: false
+          body: |
+            Agent Body speaks protocol v2. Download the archive for your OS, verify its SHA-256, then run `agent-body daemon --headless` and `agent-body status --json` from a second terminal.
+
+            The Python wheel and npm tarball below install directly with `pip` and `npm`. Rust packages are `agent-body-client`, `agent-body-protocol`, and `agent-body-daemon`; C++ headers are in the source tag.
+
+            See the [installation and migration guide](https://github.com/${{ github.repository }}/blob/${{ inputs.tag || github.ref_name }}/README.md) for old Windows pipe names and the distinction between native IPC writes and read-only HTTP.
           generate_release_notes: true

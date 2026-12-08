@@ -7,41 +7,33 @@
   },
   "telemetry": {
     "status": "observed",
-    "transport": "stdio JSONL -> SSE",
-    "protocol_version": 1,
-    "events_processed": 4,
+    "transport": "stdio JSONL query",
+    "protocol_version": 2,
     "observed": [
       {
-        "type": "action",
-        "agent_id": "inventory-worker",
-        "source": "cli",
-        "kind": "command",
+        "type": "session_start",
+        "session": "inventory-check",
+        "role": "code",
         "label": "Aggregate inventory"
       },
       {
-        "type": "progress",
-        "agent_id": "inventory-worker",
-        "task_id": "inventory-check",
-        "completed": 3,
-        "status": "running",
-        "unit": "rows"
+        "type": "status",
+        "session": "inventory-check",
+        "status": "busy",
+        "detail": "3 rows"
       },
       {
-        "type": "progress",
-        "agent_id": "inventory-worker",
-        "task_id": "inventory-check",
-        "completed": 6,
-        "status": "running",
-        "unit": "rows"
+        "type": "status",
+        "session": "inventory-check",
+        "status": "busy",
+        "detail": "6 rows"
       },
       {
-        "type": "progress",
-        "agent_id": "inventory-worker",
-        "task_id": "inventory-check",
-        "completed": 8,
-        "total": 8,
-        "status": "succeeded",
-        "unit": "rows"
+        "type": "status",
+        "session": "inventory-check",
+        "status": "done",
+        "detail": "8/8 rows",
+        "progress": 1.0
       }
     ]
   }

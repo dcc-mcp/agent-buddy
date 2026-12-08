@@ -1,0 +1,135 @@
+"""Smoke-test the source SDKs against an isolated, already-built v2 daemon.
+
+    python scripts/test_downstream.py --daemon target/debug/agent-body-daemon
+
+Requires Python 3.8+ and Node 18+; no pip/npm installation, GUI or external services.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "scripts" / "downstream"
+WAIT = 10
+
+
+@contextmanager
+def child(*args, **kwargs):
+    process = subprocess.Popen(*args, **kwargs)
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        if process.stdin:
+            process.stdin.close()
+
+
+def check_running(process):
+    if process.poll() is not None:
+        raise RuntimeError(f"{process.args[0]} exited early (code {process.returncode})")
+
+
+def discover(home, daemon, endpoint):
+    # Custom endpoints may use endpoint-specific filenames. Only trust the daemon
+    # we created: never read global discovery, follow arbitrary URLs, or guess a port.
+    deadline = time.monotonic() + WAIT
+    while time.monotonic() < deadline:
+        check_running(daemon)
+        for path in (home / ".dcc-mcp").glob("buddy-daemon*.json"):
+            info = json.loads(path.read_text(encoding="utf-8"))
+            if info.get("pid") != daemon.pid or info.get("endpoint") != endpoint:
+                continue
+            address = re.fullmatch(r"127\.0\.0\.1:(\d+)", info["http_addr"])
+            if not address or not 1 <= int(address[1]) <= 65535 or info["protocol_version"] != 2:
+                raise RuntimeError(f"invalid v2 loopback discovery: {info}")
+            return int(address[1])
+        time.sleep(0.025)
+    raise RuntimeError(f"no discovery for child pid={daemon.pid} endpoint={endpoint}")
+
+
+def get_json(port, path):
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as conn:
+        conn.request("GET", path)
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise RuntimeError(f"GET {path}: HTTP {response.status}")
+            return json.load(response)
+
+
+def witness(cmd, env, cwd, port, daemon, expected):
+    # Closing stdin releases the SDK only after the independent HTTP observer has
+    # seen both events. No sleep-based flush or assumptions about async write timing.
+    with child(cmd, env=env, cwd=cwd, stdin=subprocess.PIPE) as producer:
+        deadline = time.monotonic() + WAIT
+        while True:
+            check_running(daemon)
+            check_running(producer)
+            snapshot = get_json(port, "/v1/snapshot")
+            if snapshot["protocol_version"] != 2:
+                raise RuntimeError(f"unexpected snapshot version {snapshot['protocol_version']}")
+            sessions = snapshot["sessions"]
+            if any(all(s.get(k) == v for k, v in expected.items()) for s in sessions):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"expected {expected}; observed sessions: {sessions}")
+            time.sleep(0.025)
+        producer.stdin.close()
+        if producer.wait(timeout=WAIT) != 0:
+            raise RuntimeError(f"{expected['session']} failed after delivery")
+        print(f"observed {expected['session']}: {expected['role']}/{expected['status']}", flush=True)
+
+
+def run(daemon, node, home):
+    # A short, private directory also fits the short AF_UNIX paths on macOS.
+    endpoint = (rf"\\.\pipe\agent-body-test-{uuid.uuid4().hex}" if os.name == "nt"
+                else str(home / "ipc.sock"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_BUDDY_", "DCC_BUDDY_", "AGENT_BODY_"))}
+    env.update(HOME=str(home), USERPROFILE=str(home), XDG_RUNTIME_DIR=str(home),
+               AGENT_BODY_ENDPOINT=endpoint, AGENT_BODY_AUTO_ENSURE="0", AGENT_BODY_DISABLE="0")
+    # Stage a downstream package layout (bare imports exercise both public exports).
+    shutil.copytree(ROOT / "js", home / "node_modules" / "agent-body",
+                    ignore=shutil.ignore_patterns("node_modules", "test"))
+    node_script = shutil.copy2(FIXTURES / "producer.mjs", home)
+    with child([daemon, "daemon", "--headless", "--no-guardian", "--endpoint", endpoint,
+                "--http-addr", "127.0.0.1:0"], env=env, cwd=home, stdin=subprocess.DEVNULL) as proc:
+        port = discover(home, proc, endpoint)
+        health = get_json(port, "/health")
+        if health.get("pid") != proc.pid or health.get("protocol_version") != 2:
+            raise RuntimeError(f"unexpected daemon health: {health}")
+        witness([sys.executable, "-I", "-B", "-S", FIXTURES / "producer.py"], env, home, port, proc,
+                dict(session="python-worker", role="code", label="Python worker", status="busy", progress=0.5))
+        witness([node, node_script, f"http://127.0.0.1:{port}"], env, home, port, proc,
+                dict(session="node-worker", role="rig", label="Node worker", status="search", progress=0.25))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--daemon", required=True, type=Path, help="built agent-body-daemon executable")
+    args = parser.parse_args()
+    if not args.daemon.is_file():
+        parser.error(f"not a file: {args.daemon}")
+    node = shutil.which("node")
+    if not node:
+        parser.error("Node 18+ must be on PATH")
+    with tempfile.TemporaryDirectory(prefix="body-", dir=None if os.name == "nt" else "/tmp") as tmp:
+        run(args.daemon.resolve(), node, Path(tmp))
+
+
+if __name__ == "__main__":
+    main()

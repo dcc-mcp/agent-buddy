@@ -1,145 +1,58 @@
-# Using `agent-buddy-daemon`
+# Using Agent Body
 
-`agent-buddy-daemon` is the standalone, machine-wide status bridge and visual companion daemon for the DCC-MCP ecosystem. Any producer (`dcc-mcp` Gateway, `dcc-cua` Host, `dccmcp` CLI, or a Python DCC adapter) can emit structured status and interaction events to it, and any consumer (the Voxy overlay, `dcc-mcp-desktop` / **DCC Buddy**, or web panels) can read the reduced live state.
+Agent Body reports what a local executor is doing. A shell command, background worker, editor extension or MCP tool can all be producers; none requires a DCC host, plugin, gateway, API key or desktop. The optional native overlay and read-only viewers consume the same per-session state. They do not run the underlying task.
 
-When the daemon is not running (CI, render farms, or `AGENT_BUDDY_DISABLE=1`), all client SDK calls degrade to a `< 2 ns` in-memory no-op and never block or raise.
+## First run: a private headless session
 
----
+Use the [installation guide](../README.md) for the CLI and daemon. From source, build with `cargo build -p agent-body-daemon`; the binaries are `agent-body` and `agent-body-daemon`. Start a private process:
 
-## 1. Starting the daemon
-
-| Platform | Default IPC endpoint |
-|---|---|
-| Windows | `\\.\pipe\agent-buddy-v1` |
-| macOS / Linux | `~/.dcc-mcp/buddy.sock` |
-
-```bash
-# Ensure the daemon is running in the background with Guardian keepalive (recommended)
-agent-buddy ensure --json
-
-# Start directly on the platform default endpoint (zero console window on Windows)
-agent-buddy-daemon
-
-# Start with Guardian watchdog supervisor (2 s Ping health checks + crash-loop circuit breaker)
-agent-buddy-daemon --guardian
-
-# Allow screen recorders (e.g. OBS Display Capture) to record the companion overlay
-agent-buddy-daemon --guardian --capture-visible --skin voxy
-
-# Override the endpoint (also honored by clients via AGENT_BUDDY_ENDPOINT)
-agent-buddy-daemon --endpoint /tmp/my-buddy.sock
-
-# Run in line-delimited JSONL stdio mode (useful for tests or embedded supervisors)
-agent-buddy-daemon --stdio
-
-# Check live status or version
-agent-buddy status --json
-agent-buddy-daemon --version
+```sh
+agent-body daemon --headless --stdio
 ```
 
-Environment variables:
+Paste these four lines into its standard input, one JSON object per line:
 
-- `AGENT_BUDDY_ENDPOINT` — custom pipe/socket path for both daemon and clients.
-- `AGENT_BUDDY_DISABLE=1` — disable all client emission and guardian supervision (immediate no-op).
-- `AGENT_BUDDY_HEADLESS=1` — force zero-GUI `HeadlessRenderer` mode (automatic in headless Linux CI and Windows Session 0).
-- `AGENT_BUDDY_AUTO_ENSURE=0` — opt out of `BuddyClient::global()` / `try_connect()` automatic background daemon startup on interactive desktops.
-- `AGENT_BUDDY_CAPTURE_VISIBLE=1` — disable `WDA_EXCLUDEFROMCAPTURE` so OBS / screen recording captures the overlay (`YieldOverlay` still hides it synchronously before `dcc-cua` `pixels_only` screenshots).
-
-Only one daemon owns the endpoint at a time. When **DCC Buddy** (`dcc-mcp-desktop`) is running, it hosts or adopts the same endpoint; standalone producers connect automatically without extra configuration.
-
----
-
-## 2. Core event model
-
-Producers send fire-and-forget JSONL events (`BuddyEvent`); the daemon reduces them per session, enforces priority and decay timers, and staggers sub-agent spawns (`>= 220 ms` apart).
-
-### Seven core statuses
-
-| Status | Meaning | Default visual signature |
-|---|---|---|
-| `idle` | Window focused, nothing queued | Slow breath, 4.2 s blink, hands grip edge |
-| `capture` | Window/viewport snapshot (`pixels_only` / Observe) | Laser scan line + viewfinder corners + shutter flash |
-| `search` | Searching nodes, controls, tools, or text | Sweeping lens + highlighted hits + hit count |
-| `busy` | Active work / background job running | Fast typing paws, SubD corner churn, stripe progress |
-| `connecting` | Gateway or DCC adapter unreachable | 60% opacity, dashed tether to pulsing plug + retry timer |
-| `done` | All verification gates passed | `^ ^` cheer, green check badge, auto-decays to `idle` after 2.4 s |
-| `failed` | Action error or verification mismatch | `× ×` eyes, single shake, red badge, auto-decays after 6 s |
-
-Priority order enforced by the reducer: `failed > connecting > capture > busy > search > done > idle`.
-
-### Agent-attributed interactions
-
-Every UI or text action carries the acting `session` and `role` (`lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`), so users can always tell which agent is acting:
-
-- `type` — ghost preview → paw keystrokes → role-hue ink fade → read-back tick
-- `click` — paw travels to control, presses, stamps `<role> · click`
-- `long_press` — radial hold ring with elapsed duration (`hold_ms`)
-- `drag` / `scrub` — continuous paw scrub across numeric or viewport targets
-
----
-
-## 3. Integrating from Rust (`agent-buddy-client`)
-
-Add `agent-buddy-client` and `agent-buddy-protocol` to `Cargo.toml`, then emit non-blocking events from your gateway, CLI, or CUA host:
-
-```rust
-use agent_buddy_client::BuddyClient;
-use agent_buddy_protocol::{BuddyRole, BuddyStatus, OravPhase};
-
-let client = BuddyClient::global();
-
-// Fire-and-forget (< 5 us send, < 2 ns no-op when daemon is absent)
-client.session_start("rig-01", BuddyRole::Rig, Some("lead"), "Rig Helper", Some("maya"), None);
-client.status("rig-01", BuddyStatus::Capture, Some("Capturing viewport"), None, None);
-client.orav("rig-01", OravPhase::Observe, None, None, None);
-
-// Synchronous occlusion handoff before a pixels_only capture (15 ms budget)
-let ack = client.yield_overlay_default(Some(hwnd));
+```jsonl
+{"cmd":"ping","token":1}
+{"cmd":"emit","protocol_version":2,"event":{"type":"session_start","session":"check","role":"code","label":"Inventory check"}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"check","status":"busy","detail":"Checked 2 of 5 records","progress":0.4}}
+{"cmd":"query","protocol_version":2,"session":"check","token":2}
 ```
 
----
+Ping returns `pong: 1` with the daemon version. The two `emit` frames have no replies. The query returns `token: 2` and a snapshot; look for session `check` with `status: "busy"` and `progress: 0.4`. This demonstrates receipt, not verification of any inventory. Closing stdin ends the private daemon. Stdio mode does not start HTTP or listen for other SDK clients.
 
-## 4. Integrating from Python (`agent_buddy`, zero dependencies)
+## Share state with other local processes
 
-The Python client has zero third-party runtime dependencies and is safe to import inside Maya, Blender, Houdini, Unreal, or standalone scripts:
+```sh
+# Terminal A: listen for local clients, without drawing any windows.
+agent-body daemon --headless
 
-```python
-from agent_buddy import BuddyClient, BuddyStatus, OravPhase
-
-client = BuddyClient.try_connect()
-
-# Report status & ORAV progress from a DCC adapter or script
-client.emit_status("rig-01", BuddyStatus.BUSY, detail="Posing forearm.L at frame 42", progress=0.5)
-client.emit_orav("rig-01", OravPhase.ACT)
-
-# Before taking a zero-trust window screenshot, ask the overlay to hide
-ack = client.yield_overlay(hwnd=0x001A0B2C, timeout_ms=15)
+# Terminal B: sample an observed milestone, then inspect the reduced state.
+agent-body emit --session check --role code --label "Inventory check" --status busy --detail "Checked 2 of 5 records" --progress 0.4
+agent-body status --json
 ```
 
----
+On a graphical workstation, omit `--headless` to request a native companion. `agent-body ensure --json` is an explicit request to start or adopt the local service on an interactive desktop; it is not required to use the SDK, passive design assets, or stdio. For a private explicit instance, run `agent-body-daemon` directly. An emitter can exit successfully even when its optional daemon is absent. Use a snapshot to verify receipt if that matters to a test.
 
-## 5. Raw JSONL wire protocol (`--stdio` or IPC)
+| Connection | Default / use |
+| --- | --- |
+| Native IPC, Windows | `\\.\pipe\agent-buddy-v1` (existing pipe name) |
+| Native IPC, macOS/Linux | `~/.dcc-mcp/buddy.sock` (existing Unix socket name) |
+| Read-only HTTP | `http://127.0.0.1:9770` in normal daemon mode; `GET /health`, `GET /v1/snapshot`, `GET /v1/events` (SSE) and `/v1/ws` (WebSocket) |
 
-Any language or shell script can talk directly to the daemon with one JSON object per line:
+The historical endpoint names are wire compatibility identifiers, not prerequisites or version selectors. The previous public DCC Buddy release used `\\.\pipe\dcc-buddy-v1` on Windows, whereas the later Agent Buddy source used `\\.\pipe\agent-buddy-v1`. When mixing versions, explicitly configure both clients and daemon to use the same native endpoint; do not assume that different default Windows pipes meet. `--endpoint` / `AGENT_BODY_ENDPOINT` sets a pipe or socket **path**; it is not an HTTP base or a TCP URI. Keep the observer on loopback (`--http-addr` / `AGENT_BODY_HTTP_ADDR`). The SSE stream starts with a `snapshot`; the named `buddy_event` carries a sequenced event. HTTP is not an event submission API.
 
-```json
-{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"lead","status":"capture","detail":"Scanning Houdini viewport"}}
-{"cmd":"yield_overlay","protocol_version":2,"hwnd":1706796,"token":42,"ttl_ms":500}
-```
+### Optional settings
 
-The daemon replies to `yield_overlay` with a matching `token` after hiding the overlay surface:
+Use the `AGENT_BODY_*` spelling for new configuration. For supported environment settings the first nonblank spelling wins: `AGENT_BODY_*`, then the earlier `AGENT_BUDDY_*`, then the public v0.2.2 `DCC_BUDDY_*` spelling, then the default. These are aliases for configuration, not extra listeners.
 
-```json
-{"token":42,"yielded":true,"elapsed_ms":1}
-```
+- `AGENT_BODY_DISABLE=1` disables SDK reporting. Offline or disabled reporting must not fail the business task.
+- `--headless` / `AGENT_BODY_HEADLESS=1` suppresses the daemon's GUI. This is separate from disabling emission.
+- `AGENT_BODY_AUTO_ENSURE=1` opts eligible Rust/Python default-endpoint clients into trying to start the daemon on an interactive desktop. Leave it unset for an attach-only integration.
+- `--capture-visible` allows recording the native overlay when supported. A daemon `yield_overlay` acknowledgement is not proof that an unrelated viewer disappeared or that a screenshot is clean; verify the intended surface independently.
 
-If the caller crashes before restoring the overlay, the daemon automatically restores it after `ttl_ms` (default `500 ms`).
+## Choose the reporting boundary
 
----
+Use a distinct `session` per worker or independent operation. `role` selects an appearance; `code` and `lead` are suitable without a creative host. `parent`, `dcc_type` and `target` are optional; do not invent a DCC type, window handle or coordinate. Send `status` for work milestones (`idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`) and optionally `orav` for observe/reflect/act/verify phases. A phase is not evidence of success. Omit `progress` when the total is unknown; otherwise use a measured fraction from 0 to 1. Only report `done` after checking the actual output. Close the session with `session_end` when it is no longer needed.
 
-## 6. Reusing the design spec & brand assets in docs pipelines
-
-This repository publishes two reusable static assets for documentation sites and automated release pipelines:
-
-- **Interactive visual spec**: [`docs/agent-buddy-spec.html`](agent-buddy-spec.html) together with its real DCC capture assets in [`docs/assets/dcc/`](assets/dcc/). Copy both the HTML file and the `assets/dcc/` directory as siblings into any static docs target (VitePress `public/`, GitHub Pages, or internal portals) — all asset links are relative.
-- **Deterministic brand kit**: [`brand/`](../brand/README.md) generates the full SVG/PNG/ICO set (`brand/generate_logo.py` + `brand/export_png.py`) mirrored into `dcc-mcp-desktop` (`src-tauri/icons/` and `public/branding/`).
+See the [integration guide](integration/skill-and-transports.md) for Python, Node, browser, Rust and C++ entry points and the [Rust protocol](../crates/agent-body-protocol/src/lib.rs) for the wire types. To reuse only the mascot, start with the [offline Voxy kit](PORTABILITY.md) or [brand kit](../brand/README.md); neither uses a live daemon.

@@ -1,34 +1,17 @@
 #!/bin/sh
-# POSIX sh. curl is optional; the checksum job never needs the network.
+# POSIX sh. The host may lend a private writable FD 3; stdout is the task result.
 set -eu
+report=0
+if [ "${1:-}" = --report-fd3 ]; then report=1; shift; fi
+case ${AGENT_BODY_DISABLE:-} in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) report=0;; esac
 input=${1:-"$(dirname "$0")/sample.ean13"}
-base=${AGENT_BUDDY_HTTP_URL:-}; base=${base%/}
-request() { curl -q -gs --noproxy '127.0.0.1,::1' --max-time 1 --max-filesize 8192 "$@"; }
 
-probe() {
-    case ${AGENT_BUDDY_DISABLE:-} in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) return 1;; esac
-    case $base in http://127.0.0.1:*|'http://[::1]:'*) port=${base##*:};; *) return 1;; esac
-    # Reject userinfo, paths, extra colons, etc. before making any request.
-    case $base in "http://127.0.0.1:$port"|"http://[::1]:$port") ;; *) return 1;; esac
-    case $port in ''|0*|*[!0-9]*|??????*) return 1;; esac
-    [ "$port" -le 65535 ] && command -v curl >/dev/null 2>&1 || return 1
-    health=$(request -w '%{http_code}' "$base/v1/health") || return 1
-    # Recognize this daemon's compact v1 health response (not a general JSON parser).
-    case $health in '{'*'}200') ;; *) return 1;; esac
-    case $health in *'"service":"agent-buddy"'*) ;; *) return 1;; esac
-    case $health in *'"ok":true,'*|*'"ok":true}'*) ;; *) return 1;; esac
-    case $health in *'"protocol_version":1,'*|*'"protocol_version":1}'*) ;; *) return 1;; esac
-    printf '%s\n' "$health" | grep -Eq '"event_types":\[("[a-z_]+",)*"progress"(,"[a-z_]+")*\]'
-}
-probe || base=''
-
-progress() {
-    [ -n "$base" ] || return 0
-    total=''; if [ "$2" = succeeded ]; then total=",\"total\":$1"; fi
-    # Only integer counters and a fixed status from this script are interpolated.
-    json="{\"type\":\"progress\",\"agent_id\":\"example-sh\",\"task_id\":\"ean13\",\"unit\":\"records\",\"completed\":$1,\"status\":\"$2\"$total}"
-    ack=$(request -w '%{http_code}' -H 'Content-Type: application/json' -d "$json" "$base/v1/emit") &&
-        [ "$ack" = '{"ok":true}200' ] || base='' # No further sends or retries.
+send_status() {
+    [ "$report" -eq 1 ] || return 0
+    progress=''; [ "$1" != done ] || progress=',"progress":1'
+    # Only fixed statuses and a local integer count enter the wire frame.
+    # Isolate redirection errors and SIGPIPE from the business task.
+    (trap '' PIPE; printf '{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"ean13","status":"%s","detail":"%d records checked"%s}}\n' "$1" "$checked" "$progress" >&3) 2>/dev/null || report=0
 }
 
 valid_ean() {
@@ -42,9 +25,13 @@ valid_ean() {
     [ $((sum % 10)) -eq 0 ]
 }
 checked=0; valid=0
+if [ ! -f "$input" ] || [ ! -r "$input" ]; then
+    send_status failed
+    printf '%s\n' 'Cannot open input file' >&2; exit 1
+fi
 while IFS= read -r line || [ -n "$line" ]; do
     if valid_ean "$line"; then valid=$((valid + 1)); fi
-    checked=$((checked + 1)); if [ "$checked" -eq 2 ]; then progress "$checked" running; fi
+    checked=$((checked + 1)); if [ "$checked" -eq 2 ]; then send_status busy; fi
 done < "$input"
-progress "$checked" succeeded
+send_status done
 printf 'checked=%d valid=%d invalid=%d\n' "$checked" "$valid" "$((checked - valid))"

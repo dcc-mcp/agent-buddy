@@ -32,7 +32,7 @@ mkdirSync(assets,{recursive:true});for(const a of acts){const n=a.movie??a.image
 const paths=acts.map((a,i)=>({id:a.id,at:a.at,d:a.duration,p:a.p,steps:motion(a,i)}));
 const css=read(join(dir,'layout.css'),'utf8');
 write(join(dir,'index.html'),`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Following an Action</title><meta name="viewport" content="width=1280,height=720"><script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script><style>${css}</style></head><body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="${length}" data-width="1280" data-height="720"><div id="mast">agent-buddy <span>FIELD NOTES / 01</span></div><div class="stamp">ILLUSTRATIVE REPLAY &nbsp;/&nbsp; OBSERVED RESULTS</div><div class="mast-rule"></div><div class="caption-rule"></div>${clips}${movies}<div id="progress" class="progress"></div></div>
+<div id="root" data-composition-id="main" data-start="0" data-duration="${length}" data-width="1280" data-height="720"><div id="mast">Agent Body <span>FIELD NOTES / 01</span></div><div class="stamp">ILLUSTRATIVE REPLAY &nbsp;/&nbsp; OBSERVED RESULTS</div><div class="mast-rule"></div><div class="caption-rule"></div>${clips}${movies}<div id="progress" class="progress"></div></div>
 <script>const tl=gsap.timeline({paused:true});const paths=${JSON.stringify(paths)};
 for(const a of paths){const ptr='#ptr-'+a.id,pet='#pet-'+a.id,ring='#ring-'+a.id;for(const [i,s] of a.steps.entries()){
  const v={x:s.x-3,y:s.y-4},u={x:s.px,y:s.py};if(!i){tl.set(ptr,v,a.at);tl.set(pet,u,a.at);}else{tl.to(ptr,{...v,duration:1/24,ease:'none'},a.at+(i-1)/24);tl.to(pet,{...u,duration:1/24,ease:'none'},a.at+(i-1)/24);}}

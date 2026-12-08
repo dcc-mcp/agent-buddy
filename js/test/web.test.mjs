@@ -1,69 +1,62 @@
-import assert from "node:assert/strict";
-import http from "node:http";
-import test from "node:test";
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
+import test from 'node:test';
+import WebBodyClient, { WebBodyClient as Named, WebBuddyClient } from 'agent-body/web';
 
-import { BuddyMood, BuddyPhase, WebBuddyClient } from "../web.mjs";
-
-test("WebBuddyClient emits, yields, restores, and checks health over HTTP", async () => {
+test('web observer performs only the daemon GET requests', async t => {
+  assert.equal(WebBodyClient, Named);
+  assert.equal(WebBuddyClient, Named);
+  assert.equal(new Named().baseUrl, 'http://127.0.0.1:9770');
   const seen = [];
+  const snapshot = { protocol_version: 2, seq: 0, timestamp_ms: 1, yielded: false, aggregate_status: 'idle', sessions: [], recent_events: [] };
+  const health = { ok: true, service: 'agent-body-daemon', version: '0.3.0', protocol_version: 2, pid: 1, http_addr: null };
   const server = http.createServer((req, res) => {
-    let raw = "";
-    req.on("data", (chunk) => {
-      raw += chunk;
-    });
-    req.on("end", () => {
-      const body = raw ? JSON.parse(raw) : null;
-      seen.push({ method: req.method, url: req.url, body });
-      res.setHeader("Content-Type", "application/json");
-      if (req.url === "/v1/health") {
-        res.end(JSON.stringify({ ok: true, version: "0.1.0", phase: "act", events_processed: 1 }));
-      } else if (req.url === "/v1/yield") {
-        res.end(JSON.stringify({ token: body.token, yielded: true, elapsed_ms: 2 }));
-      } else {
-        res.end(JSON.stringify({ ok: true }));
-      }
-    });
+    seen.push([req.method, req.url]);
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/health') res.end(JSON.stringify(health));
+    else if (req.url === '/v1/snapshot') res.end(JSON.stringify(snapshot));
+    else res.writeHead(404).end();
   });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeIdleConnections?.(); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const web = new Named(base + '/');
+  assert.deepEqual(await web.health(), health);
+  assert.deepEqual(await web.snapshot(), snapshot);
+  assert.equal(await new Named(base + '/missing').health(), null);
+  assert.deepEqual(seen, [['GET', '/health'], ['GET', '/v1/snapshot'], ['GET', '/missing/health']]);
+  for (const method of ['emit', 'emitStatus', 'emitPhase', 'yieldOverlay', 'restoreOverlay']) assert.equal(web[method], undefined);
+});
 
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
-
-  try {
-    const client = new WebBuddyClient(`http://127.0.0.1:${port}`);
-    assert.equal(
-      await client.emitPhase(BuddyPhase.ACT, {
-        mood: BuddyMood.FOCUSED,
-        agentId: "web-1",
-        appType: "browser",
-        summary: "Filling checkout",
-      }),
-      true
-    );
-    const target = { x: 0.25, y: 0.75 };
-    assert.equal(await client.emitAction("web-1", "cua", "scroll", { target }), true);
-    assert.deepEqual(seen[1], {
-      method: "POST", url: "/v1/emit",
-      body: { type: "action", agent_id: "web-1", source: "cua", kind: "scroll", target },
-    });
-    assert.equal(await client.emitAction("web-1", "cua", "scroll", { target: { x: NaN, y: 0 } }), false);
-    assert.equal(await client.emitProgress("web-1", "pages", 2, "running"), true);
-    assert.deepEqual(seen[2].body, {
-      type: "progress", agent_id: "web-1", task_id: "pages", completed: 2, status: "running",
-    });
-    assert.equal(await client.emitProgress("web-1", "pages", -1, "running"), false);
-    assert.equal(await client.emitAction("é".repeat(65), "cua", "click"), false);
-    assert.equal(await client.emitAction("web", "cua", "click", { label: "é".repeat(129) }), false);
-    assert.equal(await client.emitProgress("web", " ", 1, "running"), false);
-    assert.equal(await client.emitProgress("web", "task", 1, "running", { unit: "é".repeat(33) }), false);
-    const health = await client.health();
-    assert.equal(health.ok, true);
-    assert.equal(health.phase, "act");
-
-    const ack = await client.yieldOverlay({ windowId: 10 });
-    assert.equal(ack.yielded, true);
-    assert.equal(await client.restoreOverlay(ack.token), true);
-    assert.equal(seen.length, 6);
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
+test('SSE subscriptions select named frames, pass stamped data, and close', t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'EventSource');
+  const streams = [];
+  class Source extends EventTarget {
+    constructor(url) { super(); this.url = url; streams.push(this); }
+    send(type, data) { this.dispatchEvent(Object.assign(new Event(type), { data })); }
+    close() { this.closed = true; }
   }
+  Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: Source });
+  t.after(() => { if (original) Object.defineProperty(globalThis, 'EventSource', original); else delete globalThis.EventSource; });
+  const web = new Named();
+  const events = [], snapshots = [], errors = [];
+  const stopEvents = web.subscribe(e => events.push(e), e => errors.push(e.type));
+  const stopSnapshots = web.subscribeSnapshots(s => snapshots.push(s));
+  const event = { seq: 42, timestamp_ms: 100, event: { type: 'session_end', session: 'one' } };
+  const snapshot = { seq: 42, aggregate_status: 'idle', sessions: [] };
+  for (const source of streams) {
+    assert.equal(source.url, 'http://127.0.0.1:9770/v1/events');
+    source.send('message', '{}');
+    source.send('buddy_event', 'bad json');
+    source.send('snapshot', JSON.stringify(snapshot));
+    source.send('buddy_event', JSON.stringify(event));
+    source.send('error', undefined);
+  }
+  assert.deepEqual(events, [event]);
+  assert.deepEqual(snapshots, [snapshot]);
+  assert.deepEqual(errors, ['error']);
+  stopEvents(); stopSnapshots();
+  assert.ok(streams.every(source => source.closed));
 });

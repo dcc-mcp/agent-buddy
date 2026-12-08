@@ -1,4 +1,4 @@
-"""Package release archive and verified install manifest for agent-buddy."""
+"""Package release archive and verified install manifest for agent-body."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import shutil
 import tarfile
 import zipfile
 from pathlib import Path
+
+from check_release import check
 
 
 def sha256(path: Path) -> str:
@@ -21,19 +23,19 @@ def sha256(path: Path) -> str:
 
 def main() -> None:
     tag = os.environ.get("INPUT_TAG") or os.environ["GITHUB_REF_NAME"]
-    version = tag.lstrip("v")
+    version = check(tag)
     target = os.environ["TARGET"]
     ext = os.environ.get("BIN_EXT", "")
     archive_ext = os.environ["ARCHIVE_EXT"]
-    bin_dir = Path("target") / target / "release"
+    bin_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / target / "release"
     dist = Path("dist")
     stage = dist / "stage"
     if stage.exists():
         shutil.rmtree(stage)
     stage.mkdir(parents=True, exist_ok=True)
 
-    daemon_bin = f"agent-buddy-daemon{ext}"
-    cli_bin = f"agent-buddy{ext}"
+    daemon_bin = f"agent-body-daemon{ext}"
+    cli_bin = f"agent-body{ext}"
     shutil.copy2(bin_dir / daemon_bin, stage / daemon_bin)
     shutil.copy2(bin_dir / cli_bin, stage / cli_bin)
     shutil.copy2(bin_dir / daemon_bin, dist / os.environ["DAEMON_ASSET"])
@@ -42,7 +44,7 @@ def main() -> None:
         shutil.copy2(doc, stage / doc)
     shutil.copytree("assets", stage / "assets", dirs_exist_ok=True)
 
-    archive_name = f"agent-buddy-{version}-{target}.{archive_ext}"
+    archive_name = f"agent-body-{version}-{target}.{archive_ext}"
     archive_path = dist / archive_name
     if archive_ext == "zip":
         with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -52,7 +54,7 @@ def main() -> None:
     else:
         with tarfile.open(archive_path, "w:gz") as tf:
             for item in sorted(stage.rglob("*")):
-                tf.add(item, arcname=item.relative_to(stage).as_posix())
+                tf.add(item, arcname=item.relative_to(stage).as_posix(), recursive=False)
 
     install_dirs = sorted(
         item.relative_to(stage).as_posix() for item in stage.rglob("*") if item.is_dir()
@@ -66,7 +68,7 @@ def main() -> None:
     url = f"https://github.com/{repo}/releases/download/{tag}/{archive_name}"
     manifest = {
         "schema_version": 1,
-        "name": "agent-buddy",
+        "name": "agent-body",
         "version": version,
         "target": target,
         "asset": {
@@ -79,7 +81,7 @@ def main() -> None:
             "files": install_files,
         },
     }
-    manifest_path = dist / f"agent-buddy-install-manifest-{target}.json"
+    manifest_path = dist / f"agent-body-install-manifest-{target}.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     shutil.rmtree(stage)
 

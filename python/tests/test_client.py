@@ -1,4 +1,4 @@
-"""Unit tests for the zero-dependency Python agent_buddy thin client (v2)."""
+"""Unit tests for the zero-dependency Python agent_body thin client (v2)."""
 
 from __future__ import annotations
 
@@ -12,11 +12,11 @@ from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import agent_buddy  # noqa: E402
-from agent_buddy import (  # noqa: E402
-    BuddyClient,
-    BuddyRole,
-    BuddyStatus,
+import agent_body  # noqa: E402
+from agent_body import (  # noqa: E402
+    BodyClient,
+    BodyRole,
+    BodyStatus,
     DEFAULT_ENDPOINT,
     DaemonSnapshot,
     ENV_DISABLE,
@@ -52,9 +52,9 @@ class _MockTransport(_BaseTransport):
         return self._replies.pop(0)
 
 
-class TestBuddyClientV2(unittest.TestCase):
+class TestBodyClientV2(unittest.TestCase):
     def tearDown(self) -> None:
-        agent_buddy.reset_client()
+        agent_body.reset_client()
 
     def test_protocol_version_and_default_endpoint(self) -> None:
         self.assertEqual(PROTOCOL_VERSION, 2)
@@ -65,11 +65,11 @@ class TestBuddyClientV2(unittest.TestCase):
 
     def test_seven_core_statuses_and_eight_roles(self) -> None:
         self.assertEqual(
-            [s.value for s in BuddyStatus],
+            [s.value for s in BodyStatus],
             ["idle", "capture", "search", "busy", "connecting", "done", "failed"],
         )
         self.assertEqual(
-            [r.value for r in BuddyRole],
+            [r.value for r in BodyRole],
             ["lead", "model", "rig", "skin", "anim", "param", "lookdev", "code"],
         )
         self.assertEqual(
@@ -82,11 +82,11 @@ class TestBuddyClientV2(unittest.TestCase):
         )
 
     def test_noop_client_is_headless_safe(self) -> None:
-        client = BuddyClient.noop()
+        client = BodyClient.noop()
         self.assertFalse(client.is_connected)
         self.assertIsNone(client.endpoint)
         self.assertFalse(client.session_start("s1", label="Lead"))
-        self.assertFalse(client.emit_status("s1", BuddyStatus.BUSY, detail="work"))
+        self.assertFalse(client.emit_status("s1", BodyStatus.BUSY, detail="work"))
         self.assertFalse(
             client.emit_interaction(
                 "s1",
@@ -105,7 +105,7 @@ class TestBuddyClientV2(unittest.TestCase):
         self.assertEqual(ack, YieldOverlayAck(token=1, yielded=True, elapsed_ms=0))
 
     def test_try_connect_falls_back_to_noop_when_missing(self) -> None:
-        client = BuddyClient.try_connect(r"\\.\pipe\agent-buddy-missing-test-9999")
+        client = BodyClient.try_connect(r"\\.\pipe\agent-buddy-missing-test-9999")
         self.assertFalse(client.is_connected)
         self.assertTrue(client.yield_overlay().yielded)
 
@@ -113,10 +113,10 @@ class TestBuddyClientV2(unittest.TestCase):
         prev = os.environ.get(ENV_DISABLE)
         try:
             os.environ[ENV_DISABLE] = "1"
-            client = BuddyClient.try_connect()
+            client = BodyClient.try_connect()
             self.assertFalse(client.is_connected)
-            agent_buddy.reset_client()
-            self.assertFalse(agent_buddy.emit_status("lead", BuddyStatus.SEARCH))
+            agent_body.reset_client()
+            self.assertFalse(agent_body.emit_status("lead", BodyStatus.SEARCH))
         finally:
             if prev is None:
                 os.environ.pop(ENV_DISABLE, None)
@@ -193,7 +193,7 @@ class TestBuddyClientV2(unittest.TestCase):
             ]
         )
 
-        client = BuddyClient(
+        client = BodyClient(
             endpoint="mock://buddy",
             emit_transport=emit_t,
             sync_transport=sync_t,
@@ -211,14 +211,14 @@ class TestBuddyClientV2(unittest.TestCase):
         self.assertTrue(
             client.session_start(
                 "rig-1",
-                role=BuddyRole.RIG,
+                role=BodyRole.RIG,
                 parent="lead",
                 label="Rigging Agent",
                 dcc_type="maya",
                 target=tgt,
             )
         )
-        for status in BuddyStatus:
+        for status in BodyStatus:
             self.assertTrue(
                 client.emit_status(
                     "rig-1", status, detail="step", progress=0.5, target=tgt
@@ -249,8 +249,8 @@ class TestBuddyClientV2(unittest.TestCase):
         assert snap is not None
         self.assertEqual(snap.seq, 4)
         self.assertEqual(len(snap.sessions), 1)
-        self.assertEqual(snap.sessions[0].role, BuddyRole.RIG)
-        self.assertEqual(snap.sessions[0].status, BuddyStatus.BUSY)
+        self.assertEqual(snap.sessions[0].role, BodyRole.RIG)
+        self.assertEqual(snap.sessions[0].status, BodyStatus.BUSY)
         self.assertEqual(snap.sessions[0].orav_phase, OravPhase.ACT)
         self.assertIsNotNone(snap.sessions[0].active_interaction)
 
@@ -281,7 +281,7 @@ class TestBuddyClientV2(unittest.TestCase):
     def test_non_finite_progress_is_omitted_and_invalid_nan_emit_is_rejected(self) -> None:
         emit_t = _MockTransport()
         sync_t = _MockTransport()
-        client = BuddyClient(
+        client = BodyClient(
             endpoint="mock://buddy",
             emit_transport=emit_t,
             sync_transport=sync_t,
@@ -291,7 +291,7 @@ class TestBuddyClientV2(unittest.TestCase):
             self.assertTrue(
                 client.emit_status(
                     "s1",
-                    BuddyStatus.BUSY,
+                    BodyStatus.BUSY,
                     detail="cooking",
                     progress=bad_val,
                 )
@@ -367,7 +367,7 @@ class TestBuddyClientV2(unittest.TestCase):
             t = threading.Thread(target=accept_all, daemon=True)
             t.start()
 
-            client = BuddyClient.try_connect(pipe_name)
+            client = BodyClient.try_connect(pipe_name)
             self.assertTrue(client.is_connected)
 
             start = time.monotonic()
@@ -392,11 +392,11 @@ class TestBuddyClientV2(unittest.TestCase):
                 os.environ.pop(k, None)
             os.environ["AGENT_BUDDY_ENDPOINT"] = "~/.dcc-mcp/buddy.sock"
             with mock.patch("os.path.expanduser", side_effect=RuntimeError("no passwd entry")):
-                resolved = agent_buddy.resolve_endpoint()
+                resolved = agent_body.resolve_endpoint()
                 self.assertFalse(resolved.startswith("~"))
-                client = BuddyClient.try_connect()
+                client = BodyClient.try_connect()
                 self.assertFalse(client.is_connected)
-                self.assertFalse(client.emit_status("cloud-agent", BuddyStatus.BUSY))
+                self.assertFalse(client.emit_status("cloud-agent", BodyStatus.BUSY))
                 self.assertTrue(client.yield_overlay().yielded)
         finally:
             for k, v in saved_env.items():
@@ -414,14 +414,14 @@ class TestBuddyClientV2(unittest.TestCase):
             "threading.Thread.start",
             side_effect=RuntimeError("can't start new thread"),
         ):
-            client = BuddyClient(
+            client = BodyClient(
                 endpoint="mock://pids-limit",
                 emit_transport=emit_t,
                 sync_transport=sync_t,
             )
         self.assertFalse(client.is_connected)
         self.assertIsNone(client.endpoint)
-        self.assertFalse(client.emit_status("cloud-agent", BuddyStatus.BUSY))
+        self.assertFalse(client.emit_status("cloud-agent", BodyStatus.BUSY))
         self.assertTrue(client.yield_overlay().yielded)
 
     def test_stale_timed_out_reply_is_drained_and_context_manager_closes(self) -> None:
@@ -442,7 +442,7 @@ class TestBuddyClientV2(unittest.TestCase):
                 + "\n",
             ]
         )
-        with BuddyClient(
+        with BodyClient(
             endpoint="mock://drain",
             emit_transport=emit_t,
             sync_transport=sync_t,
@@ -466,7 +466,7 @@ class TestBuddyClientV2(unittest.TestCase):
                 json.dumps({"token": 2, "yielded": True, "elapsed_ms": 1}) + "\n",
             ]
         )
-        with BuddyClient(
+        with BodyClient(
             endpoint="mock://drain2",
             emit_transport=emit_t2,
             sync_transport=sync_t2,

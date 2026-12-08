@@ -1,0 +1,55 @@
+[package]
+name = "agent-body-daemon"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+description = "Local agent telemetry daemon and CLI for desktop companions, streaming observers and headless tools"
+build = "build.rs"
+default-run = "agent-body-daemon"
+
+[[bin]]
+name = "agent-body-daemon"
+path = "src/main.rs"
+
+[[bin]]
+name = "agent-body"
+path = "src/bin/agent-body.rs"
+
+[dependencies]
+axum = { workspace = true }
+base64 = { workspace = true }
+agent-body-client = { workspace = true }
+agent-body-protocol = { workspace = true }
+futures-util = { workspace = true }
+png = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tiny-skia = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Globalization",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+cc = "1"
+serde_json = "1"

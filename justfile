@@ -1,4 +1,4 @@
-# agent-buddy unified VX + just development & CI entry point
+# agent-body unified VX + just development & CI entry point
 # Usage: vx just <recipe>  (or: vx just --list)
 
 set shell := ["sh", "-cu"]
@@ -38,20 +38,20 @@ test-python:
 
 # Run headless no-op latency benchmark (< 2 ns target)
 bench:
-    vx cargo bench -p agent-buddy-client --bench noop_emit
+    vx cargo bench -p agent-body-client --bench noop_emit
 
 # Smoke-check daemon version & install manifest JSON
 smoke:
-    vx cargo run -p agent-buddy-daemon -- --version
-    vx cargo run -p agent-buddy-daemon --bin agent-buddy -- manifest
+    vx cargo run -p agent-body-daemon -- --version
+    vx cargo run -p agent-body-daemon --bin agent-body -- manifest
 
 # Run full CI verification suite locally
 test: fmt-check clippy test-rust test-python smoke
 
 # Build release binaries (pass target triple for cross-builds)
 build-release target="":
-    {{ if target == "" { "vx cargo build --release -p agent-buddy-daemon --bins" } else { "vx rustup target add " + target } }}
-    {{ if target == "" { "" } else { "vx cargo build --release --target " + target + " -p agent-buddy-daemon --bins" } }}
+    {{ if target == "" { "vx cargo build --release -p agent-body-daemon --bins" } else { "vx rustup target add " + target } }}
+    {{ if target == "" { "" } else { "vx cargo build --release --target " + target + " -p agent-body-daemon --bins" } }}
 
 # Package built release binaries and verified install manifest
 package-release:
