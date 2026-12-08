@@ -115,15 +115,22 @@ impl BuddyClient {
         }
     }
 
-    /// Attempts to connect to the default platform endpoint (`AGENT_BUDDY_ENDPOINT`
-    /// or `DEFAULT_ENDPOINT`). If no daemon is listening yet on an interactive
-    /// desktop, retains a self-healing reconnect handle (with `AGENT_BUDDY_AUTO_ENSURE=1` spawns
-    /// `agent-buddy-daemon --guardian` asynchronously without blocking the caller).
+    /// Attaches to the configured native pipe or socket if sidecarkit permits it.
+    /// A missing daemon is retried, not launched. Set `AGENT_BUDDY_AUTO_ENSURE=1`
+    /// to allow guardian startup on an eligible interactive desktop. A headless
+    /// client can attach to a running daemon without starting one.
     pub fn try_connect() -> Self {
-        if is_disabled_by_env() {
-            return Self::noop();
+        let policy = default_connect_policy(
+            &sidecarkit::ProcessEnv,
+            is_disabled_by_env(),
+            agent_buddy_protocol::config_flag(agent_buddy_protocol::ENV_HEADLESS),
+            agent_buddy_protocol::config_flag("AGENT_BUDDY_AUTO_ENSURE"),
+        );
+        match policy {
+            ConnectPolicy::Disabled => Self::noop(),
+            ConnectPolicy::AttachOnly => Self::connect_with_policy(resolve_endpoint(), false),
+            ConnectPolicy::EnsureGuardian => Self::connect_with_policy(resolve_endpoint(), true),
         }
-        Self::connect_with_policy(resolve_endpoint(), should_auto_ensure_daemon())
     }
 
     /// Attempts to connect to a specific IPC endpoint. Returns a self-healing
@@ -137,6 +144,11 @@ impl BuddyClient {
     }
 
     fn connect_with_policy(endpoint: String, auto_ensure: bool) -> Self {
+        // The observer HTTP address is not an IPC path. Don't retry or launch
+        // a guardian for a misconfigured URL that the daemon itself rejects.
+        if endpoint.trim().is_empty() || endpoint.contains("://") {
+            return Self::noop();
+        }
         let reconnect = Arc::new(ReconnectState {
             endpoint: endpoint.clone(),
             auto_ensure,
@@ -895,31 +907,61 @@ fn is_disabled_by_env() -> bool {
     agent_buddy_protocol::config_flag(ENV_DISABLE)
 }
 
-fn should_auto_ensure_daemon() -> bool {
-    if is_disabled_by_env() || !agent_buddy_protocol::config_flag("AGENT_BUDDY_AUTO_ENSURE") {
-        return false;
-    }
-    let not_headless = !agent_buddy_protocol::config_flag(agent_buddy_protocol::ENV_HEADLESS);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if not_headless {
-        let has_display = std::env::var("DISPLAY")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-            || std::env::var("WAYLAND_DISPLAY")
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false);
-        return has_display;
-    }
-    #[cfg(windows)]
-    if not_headless {
-        unsafe extern "system" {
-            fn ProcessIdToSessionId(dwProcessId: u32, pSessionId: *mut u32) -> i32;
+#[derive(Debug, PartialEq, Eq)]
+enum ConnectPolicy {
+    Disabled,
+    AttachOnly,
+    EnsureGuardian,
+}
+
+// Sidecarkit reads the canonical HEADLESS flag before it checks CI/test hosts.
+// Supply the protocol-resolved flag so its legacy spelling (and `on`) gets
+// exactly the same attach-only behavior. Leave every other host check to it.
+struct BuddyHost<'a> {
+    env: &'a dyn sidecarkit::EnvSource,
+    headless: bool,
+}
+
+impl sidecarkit::EnvSource for BuddyHost<'_> {
+    fn get(&self, key: &str) -> Option<String> {
+        if key == agent_buddy_protocol::ENV_HEADLESS {
+            self.headless.then(|| "1".into())
+        } else {
+            self.env.get(key)
         }
-        let mut session_id = u32::MAX;
-        let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session_id) != 0 };
-        return !(ok && session_id == 0);
     }
-    not_headless
+
+    fn current_exe_str(&self) -> Option<String> {
+        self.env.current_exe_str()
+    }
+
+    fn is_headless_os_session(&self) -> Option<String> {
+        self.env.is_headless_os_session()
+    }
+}
+
+fn default_connect_policy(
+    env: &dyn sidecarkit::EnvSource,
+    disabled: bool,
+    headless: bool,
+    auto_ensure: bool,
+) -> ConnectPolicy {
+    if disabled {
+        return ConnectPolicy::Disabled;
+    }
+    let report =
+        sidecarkit::evaluate_suppression_with(Some("AGENT_BUDDY"), &BuddyHost { env, headless });
+    if !report.allow_connect {
+        ConnectPolicy::Disabled
+    } else if auto_ensure
+        && !headless
+        && report.allow_auto_spawn
+        && env.is_headless_os_session().is_none()
+    {
+        ConnectPolicy::EnsureGuardian
+    } else {
+        ConnectPolicy::AttachOnly
+    }
 }
 
 fn find_daemon_executable() -> Option<std::path::PathBuf> {
@@ -990,6 +1032,61 @@ mod tests {
 
         fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
             Ok(self.replies.pop_front())
+        }
+    }
+
+    #[test]
+    fn guardian_requires_both_an_opt_in_and_an_eligible_host() {
+        use ConnectPolicy::{AttachOnly, Disabled, EnsureGuardian};
+        let desktop = sidecarkit::MapEnv::default();
+        let ci = desktop.clone().with_var("CI", "1");
+        let forced = ci.clone().with_var("SIDECARKIT_MODE", "force");
+        let session_zero = forced.clone().with_headless_session("noninteractive OS");
+        assert_eq!(
+            default_connect_policy(&desktop, false, false, false),
+            AttachOnly
+        );
+        assert_eq!(
+            default_connect_policy(&desktop, false, false, true),
+            EnsureGuardian
+        );
+        assert_eq!(default_connect_policy(&ci, false, false, true), Disabled);
+        assert_eq!(
+            default_connect_policy(&forced, false, false, false),
+            AttachOnly
+        );
+        assert_eq!(
+            default_connect_policy(&forced, false, false, true),
+            EnsureGuardian
+        );
+        assert_eq!(
+            default_connect_policy(&session_zero, false, false, true),
+            AttachOnly
+        );
+        assert_eq!(default_connect_policy(&forced, true, false, true), Disabled);
+    }
+
+    #[test]
+    fn resolved_headless_setting_allows_only_attachment_even_under_force() {
+        use ConnectPolicy::{AttachOnly, Disabled};
+        // Emulate a resolved legacy HEADLESS=1 without changing the test process.
+        let ci = sidecarkit::MapEnv::default().with_var("CI", "true");
+        assert_eq!(default_connect_policy(&ci, false, true, true), AttachOnly);
+        let forced = ci.clone().with_var("AGENT_BUDDY_MODE", "force");
+        assert_eq!(
+            default_connect_policy(&forced, false, true, true),
+            AttachOnly
+        );
+        let off = ci.with_var("AGENT_BUDDY_MODE", "off");
+        assert_eq!(default_connect_policy(&off, false, true, true), Disabled);
+    }
+
+    #[test]
+    fn urls_and_empty_endpoints_are_permanent_noops() {
+        for endpoint in ["http://127.0.0.1:9770", "tcp://localhost:9000", "  "] {
+            let client = BuddyClient::connect_with_policy(endpoint.into(), false);
+            assert!(!client.is_connected());
+            assert!(client.reconnect.is_none());
         }
     }
 

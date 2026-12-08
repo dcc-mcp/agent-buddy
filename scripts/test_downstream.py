@@ -52,7 +52,15 @@ def discover(home, daemon, endpoint):
     while time.monotonic() < deadline:
         check_running(daemon)
         for path in (home / ".dcc-mcp").glob("buddy-daemon*.json"):
-            info = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                info = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue  # Atomic publication can race the directory listing.
+            except PermissionError as err:
+                # Windows file opens can report a sharing violation as bare EACCES.
+                if os.name != "nt" or getattr(err, "winerror", None) not in (None, 32, 33):
+                    raise
+                continue  # Retry the normal read; do not change file permissions.
             if info.get("pid") != daemon.pid or info.get("endpoint") != endpoint:
                 continue
             address = re.fullmatch(r"127\.0\.0\.1:(\d+)", info["http_addr"])
@@ -95,14 +103,26 @@ def witness(cmd, env, cwd, port, daemon, expected):
         print(f"observed {expected['session']}: {expected['role']}/{expected['status']}", flush=True)
 
 
+@contextmanager
+def live_daemon(daemon, env, home, endpoint):
+    with child([daemon, "daemon", "--headless", "--no-guardian", "--endpoint", endpoint,
+                "--http-addr", "127.0.0.1:0"], env=env, cwd=home, stdin=subprocess.DEVNULL) as proc:
+        port = discover(home, proc, endpoint)
+        health = get_json(port, "/health")
+        if (health.get("pid") != proc.pid or health.get("protocol_version") != 2
+                or health.get("service") != "agent-buddy-daemon"):
+            raise RuntimeError(f"unexpected daemon health: {health}")
+        yield proc, port
+
+
 def run(daemon, node, home):
-    # A short, private directory also fits the short AF_UNIX paths on macOS.
-    endpoint = (rf"\\.\pipe\agent-buddy-test-{uuid.uuid4().hex}" if os.name == "nt"
-                else str(home / "ipc.sock"))
+    # Short private socket paths also fit macOS; pipe names are globally unique on Windows.
+    prefix = rf"\\.\pipe\agent-buddy-test-{uuid.uuid4().hex}-" if os.name == "nt" else str(home / "ipc-")
+    first, second = prefix + "a", prefix + "b"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_BUDDY_", "DCC_BUDDY_"))}
     # A conflicting legacy value also checks that canonical settings win.
     env.update(HOME=str(home), USERPROFILE=str(home), XDG_RUNTIME_DIR=str(home),
-               AGENT_BUDDY_ENDPOINT=endpoint, AGENT_BUDDY_AUTO_ENSURE="0",
+               AGENT_BUDDY_ENDPOINT=prefix + "unused", AGENT_BUDDY_AUTO_ENSURE="0",
                AGENT_BUDDY_DISABLE="0", DCC_BUDDY_DISABLE="1")
     # Stage a downstream package layout under its declared name, not a test alias.
     package_name = json.loads((ROOT / "js" / "package.json").read_text(encoding="utf-8"))["name"]
@@ -111,17 +131,26 @@ def run(daemon, node, home):
     shutil.copytree(ROOT / "js", home / "node_modules" / package_name,
                     ignore=shutil.ignore_patterns("node_modules", "test"))
     node_script = shutil.copy2(FIXTURES / "producer.mjs", home)
-    with child([daemon, "daemon", "--headless", "--no-guardian", "--endpoint", endpoint,
-                "--http-addr", "127.0.0.1:0"], env=env, cwd=home, stdin=subprocess.DEVNULL) as proc:
-        port = discover(home, proc, endpoint)
-        health = get_json(port, "/health")
-        if (health.get("pid") != proc.pid or health.get("protocol_version") != 2
-                or health.get("service") != "agent-buddy-daemon"):
-            raise RuntimeError(f"unexpected daemon health: {health}")
-        witness([sys.executable, "-I", "-B", "-S", FIXTURES / "producer.py"], env, home, port, proc,
-                dict(session="python-worker", role="code", label="Python worker", status="busy", progress=0.5))
-        witness([node, node_script, f"http://127.0.0.1:{port}"], env, home, port, proc,
-                dict(session="node-worker", role="rig", label="Node worker", status="search", progress=0.25))
+    # Same home and inherited endpoint, but distinct explicit --endpoint values.
+    # A global sidecar identity would incorrectly adopt or evict the first daemon.
+    with live_daemon(daemon, env, home, first) as (a, a_port):
+        with live_daemon(daemon, env, home, second) as (b, b_port):
+            if a.pid == b.pid or a_port == b_port:
+                raise RuntimeError("explicit endpoints must own distinct processes and HTTP ports")
+            witness([sys.executable, "-I", "-B", "-S", FIXTURES / "producer.py"],
+                    {**env, "AGENT_BUDDY_ENDPOINT": first}, home, a_port, a,
+                    dict(session="python-worker", role="code", label="Python worker", status="busy", progress=0.5))
+            witness([node, node_script, f"http://127.0.0.1:{b_port}"],
+                    {**env, "AGENT_BUDDY_ENDPOINT": second}, home, b_port, b,
+                    dict(session="node-worker", role="rig", label="Node worker", status="search", progress=0.25))
+            for port, session in ((a_port, "python-worker"), (b_port, "node-worker")):
+                sessions = [s["session"] for s in get_json(port, "/v1/snapshot")["sessions"]]
+                if sessions != [session]:
+                    raise RuntimeError(f"expected only {session} at port {port}, saw {sessions}")
+        check_running(a)
+        if discover(home, a, first) != a_port or get_json(a_port, "/health")["pid"] != a.pid:
+            raise RuntimeError("first daemon lost ownership after second daemon stopped")
+        print(f"verified independent custom endpoints: pids {a.pid}, {b.pid}", flush=True)
 
 
 def main():

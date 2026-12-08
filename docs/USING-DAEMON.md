@@ -49,6 +49,7 @@ Use the `AGENT_BUDDY_*` spelling for new configuration. For supported environmen
 - `AGENT_BUDDY_DISABLE=1` disables SDK reporting. Offline or disabled reporting must not fail the business task.
 - `--headless` / `AGENT_BUDDY_HEADLESS=1` suppresses the daemon's GUI. This is separate from disabling emission.
 - `AGENT_BUDDY_AUTO_ENSURE=1` opts eligible Rust/Python default-endpoint clients into trying to start the daemon on an interactive desktop. Leave it unset for an attach-only integration.
+- In Rust, `BuddyClient::try_connect()` can return a no-op in CI and test processes. To exercise a daemon you started explicitly, pass its native endpoint to `BuddyClient::try_connect_to(endpoint)`; this never starts a guardian. Overriding sidecarkit's host detection does not override `AGENT_BUDDY_DISABLE`, the `AUTO_ENSURE` opt-in, or the interactive-desktop requirement for automatic startup.
 - `--capture-visible` allows recording the native overlay when supported. A daemon `yield_overlay` acknowledgement is not proof that an unrelated viewer disappeared or that a screenshot is clean; verify the intended surface independently.
 
 ## Choose the reporting boundary
