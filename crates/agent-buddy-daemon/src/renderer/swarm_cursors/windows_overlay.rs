@@ -82,19 +82,25 @@ struct SharedQueue {
     stop: AtomicBool,
 }
 
-/// Replace the pending op queue with `replacement`, retaining only queued
-/// removals. Removals are terminal lifecycle events: rebuild-on-restore replays
-/// events/configuration but not stale removals, so dropping one here resurrects
-/// a companion whose session already ended before the capture yield.
-fn preserve_removals_and_replace_with(ops: &mut Vec<PendingOp>, replacement: PendingOp) {
-    let mut removals: Vec<PendingOp> = ops.drain(..).filter(|op| op.is_removal()).collect();
-    removals.push(replacement);
-    *ops = removals;
+/// Replace the pending op queue with `replacement`, retaining terminal
+/// lifecycle ops (whole-window clears and per-agent removals). When the last
+/// companion leaves a window the planner queues a `Clear` and drops its
+/// `active_by_hwnd` record, so restore cannot replay it; dropping such an op
+/// here leaves an ended companion visible after the capture yield. Ordinary
+/// events/configuration are replayed by the next snapshot and can be discarded.
+fn preserve_terminal_ops_and_replace_with(ops: &mut Vec<PendingOp>, replacement: PendingOp) {
+    let mut terminal: Vec<PendingOp> = ops.drain(..).filter(|op| op.is_terminal()).collect();
+    terminal.push(replacement);
+    *ops = terminal;
 }
 
 impl PendingOp {
-    fn is_removal(&self) -> bool {
-        matches!(self, PendingOp::Event(event, _) if event.remove)
+    fn is_terminal(&self) -> bool {
+        match self {
+            PendingOp::Clear => true,
+            PendingOp::Event(event, _) => event.remove,
+            _ => false,
+        }
     }
 }
 
@@ -196,11 +202,12 @@ impl WindowsSwarmOverlay {
         }
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         if let Ok(mut guard) = self.queue.ops.lock() {
-            // Preserve already-queued removals across the capture hide. Dropping
-            // them here lets a companion whose session ended before the yield
-            // reappear on restore, because the planner no longer lists its ID.
-            // Events/Configure/Clear are replayed on the next snapshot anyway.
-            preserve_removals_and_replace_with(&mut guard, PendingOp::Yield(ack_tx));
+            // Preserve pending clears/removals across the capture hide. The
+            // planner will not replay a whole-window clear after the last
+            // companion leaves (it drops that window's tracking record), and
+            // per-agent removals are not resent on restore either. Ordinary
+            // events/configuration are replayed on the next snapshot.
+            preserve_terminal_ops_and_replace_with(&mut guard, PendingOp::Yield(ack_tx));
         } else {
             return None;
         }
@@ -1760,19 +1767,39 @@ mod tests {
     }
 
     #[test]
-    fn begin_yield_replacement_preserves_queued_removals_only() {
+    fn begin_yield_preserves_terminal_ops_and_drops_transient_ops() {
         let (ack_tx, _) = mpsc::sync_channel(1);
         let mut ops = vec![
-            event(false), // stale event: dropped
-            event(true),  // queued removal: preserved
-            PendingOp::Clear,
-            event(true), // second removal: preserved
+            event(false),                         // stale event: dropped
+            event(true),                          // queued removal: preserved
+            PendingOp::Clear,                     // last companion left: preserved
+            PendingOp::Configure(Box::default()), // replayed next snapshot: dropped
+            event(true),                          // second removal: preserved
+            PendingOp::Clear,                     // second clear: preserved
         ];
-        preserve_removals_and_replace_with(&mut ops, PendingOp::Yield(ack_tx));
+        preserve_terminal_ops_and_replace_with(&mut ops, PendingOp::Yield(ack_tx));
 
-        assert_eq!(ops.len(), 3);
-        assert!(ops[0].is_removal());
-        assert!(ops[1].is_removal());
+        // Terminal ops survive in original order; transient ops do not.
+        assert_eq!(ops.len(), 5);
+        assert!(ops[0].is_terminal());
+        assert!(matches!(ops[1], PendingOp::Clear));
+        assert!(ops[2].is_terminal());
+        assert!(matches!(ops[3], PendingOp::Clear));
         assert!(matches!(ops.last().unwrap(), PendingOp::Yield(_)));
+    }
+
+    #[test]
+    fn begin_yield_preserves_last_companion_clear() {
+        // Reproduces the reviewer's case: the only companion on a window leaves
+        // while a capture yield starts. The planner queues a single Clear and
+        // drops its tracking record, so restore cannot replay it. The Clear
+        // must survive begin_yield or the ended companion stays visible.
+        let (ack_tx, _) = mpsc::sync_channel(1);
+        let mut ops = vec![PendingOp::Clear];
+        preserve_terminal_ops_and_replace_with(&mut ops, PendingOp::Yield(ack_tx));
+
+        assert_eq!(ops.len(), 2);
+        assert!(matches!(ops[0], PendingOp::Clear));
+        assert!(matches!(ops[1], PendingOp::Yield(_)));
     }
 }
