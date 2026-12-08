@@ -881,7 +881,7 @@ const DESKTOP_CENTER_STAGE_X: f64 = 0.50;
 const DESKTOP_CENTER_STAGE_Y: f64 = 0.42;
 const DESKTOP_CONDUCTOR_PERCH_Y: f64 = 0.048;
 const DISPATCH_TRAVEL_WINDOW_MS: u64 = 700;
-const CHILD_REVEAL_DELAY_MS: u64 = 560;
+pub(crate) const CHILD_REVEAL_DELAY_MS: u64 = 560;
 const ARRIVAL_HANDOFF_WINDOW_MS: u64 = 1_500;
 /// Window-normalized landing point where a dispatched child agent enters its target window.
 const ARRIVAL_POINT: [f64; 2] = [0.50, 0.22];
