@@ -31,7 +31,7 @@ tiny-skia = "0.11"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ipckit = "0.1.14"
-sidecarkit = "0.2.3"
+sidecarkit = "0.3"
 agent-buddy-protocol = { version = "0.2.2", path = "crates/agent-buddy-protocol" }
 agent-buddy-client = { version = "0.2.2", path = "crates/agent-buddy-client" }
 

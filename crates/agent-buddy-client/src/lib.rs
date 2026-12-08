@@ -113,9 +113,7 @@ impl BuddyClient {
     /// desktop, retains a self-healing reconnect handle (and optionally spawns
     /// `agent-buddy-daemon --guardian` asynchronously without blocking the caller).
     pub fn try_connect() -> Self {
-        if is_disabled_by_env()
-            || sidecarkit::evaluate_suppression(Some("AGENT_BUDDY")).is_suppressed()
-        {
+        if is_disabled_by_env() || sidecarkit::is_suppressed("AGENT_BUDDY") {
             return Self::noop();
         }
         Self::connect_with_policy(resolve_endpoint(), should_auto_ensure_daemon())
@@ -916,7 +914,7 @@ fn should_auto_ensure_daemon() -> bool {
     {
         return false;
     }
-    sidecarkit::evaluate_suppression(Some("AGENT_BUDDY")).allow_auto_spawn
+    sidecarkit::can_auto_spawn("AGENT_BUDDY")
 }
 
 fn find_daemon_executable() -> Option<std::path::PathBuf> {
