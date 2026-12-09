@@ -126,7 +126,7 @@ fn verify_binding(
                 observed_target: None,
             };
         };
-        return match observe_target(entry, snapshot) {
+        return match observe_target(entry) {
             Some(observed) => match compare_target(requested, observed) {
                 Ok(()) => BindingVerification::Matched {
                     observed_target: observed.clone(),
@@ -160,19 +160,20 @@ fn verify_binding(
     }
 }
 
-/// Collect the daemon-reported target for a session from the state tracked by
-/// the reducer, preferring the active interaction, then the session's own
-/// target, then the daemon-wide active focus.
-fn observe_target<'a>(
-    entry: &'a SessionSnapshot,
-    snapshot: &'a DaemonSnapshot,
-) -> Option<&'a TargetRef> {
+/// Collect the daemon-reported target owned by this specific session,
+/// preferring the active interaction over the session's last reported target.
+///
+/// The daemon-wide `active_focus` is deliberately NOT used here: it can reflect
+/// a different session's focus, so comparing it against a named session would
+/// report a false match across sessions. When a named session has no target of
+/// its own there is no evidence to verify, and the caller reports
+/// `unverifiable`.
+fn observe_target(entry: &SessionSnapshot) -> Option<&TargetRef> {
     entry
         .active_interaction
         .as_ref()
         .map(|i| &i.target)
         .or(entry.target.as_ref())
-        .or(snapshot.active_focus.as_ref())
 }
 
 /// Strictly compare every field the caller supplied with the daemon-reported
@@ -1605,6 +1606,25 @@ mod tests {
         assert_eq!(opts.session_binding.unwrap().pid, Some(u32::MAX));
     }
 
+    fn session_snapshot(session: &str, target: Option<TargetRef>) -> SessionSnapshot {
+        SessionSnapshot {
+            session: session.to_owned(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: String::new(),
+            dcc_type: None,
+            status: BuddyStatus::Busy,
+            detail: None,
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            target,
+            spawned_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
     fn snapshot_with_target(session: &str, target: TargetRef) -> DaemonSnapshot {
         DaemonSnapshot {
             protocol_version: PROTOCOL_VERSION,
@@ -1613,22 +1633,7 @@ mod tests {
             yielded: false,
             aggregate_status: BuddyStatus::Busy,
             active_focus: None,
-            sessions: vec![SessionSnapshot {
-                session: session.to_owned(),
-                role: BuddyRole::Lead,
-                parent: None,
-                label: String::new(),
-                dcc_type: None,
-                status: BuddyStatus::Busy,
-                detail: None,
-                progress: None,
-                orav_phase: None,
-                orav_ok: None,
-                active_interaction: None,
-                target: Some(target),
-                spawned_at_ms: 0,
-                updated_at_ms: 0,
-            }],
+            sessions: vec![session_snapshot(session, Some(target))],
             recent_events: Vec::new(),
         }
     }
@@ -1699,6 +1704,50 @@ mod tests {
         assert_eq!(
             verify_binding(Some(&SessionBinding::default()), Some(&snapshot)),
             BindingVerification::NotRequested
+        );
+    }
+
+    #[test]
+    fn binding_verification_never_borrows_another_sessions_focus() {
+        // Session B owns the daemon-wide focus and its own target. Session A
+        // is present but has no target of its own.
+        let b_target = TargetRef {
+            pid: Some(5678),
+            hwnd: Some(0xBEEF),
+            app: Some("maya".to_owned()),
+            ..Default::default()
+        };
+        let mut snapshot = snapshot_with_target("cua-B", b_target.clone());
+        snapshot.sessions.insert(0, session_snapshot("cua-A", None));
+        snapshot.active_focus = Some(b_target.clone());
+
+        // Passing B's pid/window while asking about A must NOT be reported as
+        // matched: A has no daemon-reported target, so there is no evidence.
+        let cross_session = SessionBinding {
+            session: Some("cua-A".to_owned()),
+            pid: Some(5678),
+            hwnd: Some(0xBEEF),
+            ..Default::default()
+        };
+        let verification = verify_binding(Some(&cross_session), Some(&snapshot));
+        assert!(
+            matches!(verification, BindingVerification::Unverifiable { .. }),
+            "cross-session evidence must not match: {verification:?}"
+        );
+
+        // Asking about B itself still matches against B's own target, proving
+        // the session-scoped path remains functional with multiple sessions.
+        let own_session = SessionBinding {
+            session: Some("cua-B".to_owned()),
+            pid: Some(5678),
+            hwnd: Some(0xBEEF),
+            ..Default::default()
+        };
+        assert_eq!(
+            verify_binding(Some(&own_session), Some(&snapshot)),
+            BindingVerification::Matched {
+                observed_target: b_target
+            }
         );
     }
 
