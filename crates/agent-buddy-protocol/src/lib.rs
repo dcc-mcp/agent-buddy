@@ -260,6 +260,20 @@ impl BuddyStatus {
             Self::Failed => "failed",
         }
     }
+
+    /// Canonical wire names for all statuses, in declaration order.
+    #[must_use]
+    pub fn value_names() -> &'static [&'static str] {
+        &[
+            "idle",
+            "capture",
+            "search",
+            "busy",
+            "connecting",
+            "done",
+            "failed",
+        ]
+    }
 }
 
 impl std::str::FromStr for BuddyStatus {
@@ -274,7 +288,10 @@ impl std::str::FromStr for BuddyStatus {
             "connecting" => Ok(Self::Connecting),
             "done" => Ok(Self::Done),
             "failed" => Ok(Self::Failed),
-            other => Err(format!("unknown BuddyStatus: {other}")),
+            other => Err(format!(
+                "unknown BuddyStatus: {other}; valid values: {}",
+                Self::value_names().join(", ")
+            )),
         }
     }
 }
@@ -759,6 +776,18 @@ mod tests {
         for s in BuddyStatus::ALL {
             assert_eq!(s.as_str().parse::<BuddyStatus>().unwrap(), s);
         }
+    }
+
+    #[test]
+    fn status_parse_error_lists_valid_candidates() {
+        for invalid in ["running", "succeeded", "busy!"] {
+            let err = invalid.parse::<BuddyStatus>().unwrap_err();
+            assert!(err.contains("unknown BuddyStatus"), "{err}");
+            for name in BuddyStatus::value_names() {
+                assert!(err.contains(name), "missing {name} in {err}");
+            }
+        }
+        assert_eq!(BuddyStatus::value_names().len(), BuddyStatus::ALL.len());
     }
 
     #[test]

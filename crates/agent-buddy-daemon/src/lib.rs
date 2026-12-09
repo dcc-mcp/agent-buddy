@@ -15,6 +15,7 @@ use agent_buddy_protocol::{
     ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, PongAck,
     config_flag as env_flag_truthy, resolve_endpoint, resolve_endpoint_with_source,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::watch;
 
@@ -49,6 +50,21 @@ pub struct EnsureOptions {
     pub json: bool,
 }
 
+/// Optional CUA host binding echoed in `status --json` so a caller can verify
+/// the companion observes the same bounded session target it is driving.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionBinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// Window handle / id; accepts a decimal or `0x`-prefixed hex value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hwnd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusOptions {
     pub endpoint: String,
@@ -57,6 +73,7 @@ pub struct StatusOptions {
     pub endpoint_explicit: bool,
     pub http_addr: Option<String>,
     pub json: bool,
+    pub session_binding: Option<SessionBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -288,6 +305,39 @@ fn parse_ensure_opts_from(
     Ok(CliCommand::Ensure(opts))
 }
 
+/// Parse an unsigned id given as a decimal or `0x`-prefixed hexadecimal value.
+fn parse_id(value: &str, flag: &str) -> Result<u64, String> {
+    let trimmed = value.trim();
+    let parsed = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16)
+    } else {
+        trimmed.parse::<u64>()
+    };
+    parsed.map_err(|_| format!("invalid {flag} id: {value}"))
+}
+
+/// Accumulate `--target` key=value pairs into a [`SessionBinding`].
+fn apply_binding_pair(binding: &mut SessionBinding, pair: &str) -> Result<(), String> {
+    let (key, value) = pair
+        .split_once('=')
+        .ok_or_else(|| format!("invalid --target pair: {pair} (expected key=value)"))?;
+    match key {
+        "session" => binding.session = Some(value.to_owned()),
+        "pid" => binding.pid = Some(parse_id(value, "pid")? as u32),
+        "hwnd" | "window_id" => binding.hwnd = Some(parse_id(value, "hwnd")?),
+        "app" => binding.app = Some(value.to_owned()),
+        other => {
+            return Err(format!(
+                "unknown --target key: {other}; valid keys: session, pid, hwnd, app"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn parse_status_opts(args: &[String]) -> Result<CliCommand, String> {
     let (endpoint, explicit) = resolve_endpoint_with_source();
     parse_status_opts_from(args, endpoint, explicit)
@@ -307,6 +357,7 @@ fn parse_status_opts_from(
         endpoint_explicit: endpoint_from_env,
         http_addr: None,
         json: false,
+        session_binding: None,
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -319,12 +370,26 @@ fn parse_status_opts_from(
                 opts.endpoint_explicit = true;
             }
             "--http-addr" => opts.http_addr = Some(take_opt_val(&mut iter, "--http-addr")?),
+            "--target" => {
+                let spec = take_opt_val(&mut iter, "--target")?;
+                let mut binding = SessionBinding::default();
+                for pair in spec.split(',') {
+                    apply_binding_pair(&mut binding, pair)?;
+                }
+                opts.session_binding = Some(binding);
+            }
             other => {
                 if let Some(v) = other.strip_prefix("--endpoint=") {
                     opts.endpoint = agent_buddy_protocol::expand_tilde(v);
                     opts.endpoint_explicit = true;
                 } else if let Some(v) = other.strip_prefix("--http-addr=") {
                     opts.http_addr = Some(v.to_owned());
+                } else if let Some(v) = other.strip_prefix("--target=") {
+                    let mut binding = SessionBinding::default();
+                    for pair in v.split(',') {
+                        apply_binding_pair(&mut binding, pair)?;
+                    }
+                    opts.session_binding = Some(binding);
                 } else {
                     return Err(format!("unknown argument for status: {other}"));
                 }
@@ -415,6 +480,15 @@ pub fn manifest_json() -> serde_json::Value {
         "daemon": {
             "binary": "agent-buddy-daemon",
             "default_endpoint": DEFAULT_ENDPOINT,
+        },
+        "enums": {
+            "status": BuddyStatus::value_names(),
+            "role": BuddyRole::value_names(),
+        },
+        "session_binding": {
+            "status_flag": "--target",
+            "json_field": "session_binding",
+            "target_fields": ["session", "pid", "hwnd", "app"],
         }
     })
 }
@@ -489,14 +563,23 @@ fn print_help(bin_name: &str) {
         USAGE:\n    \
         {bin_name} daemon [--endpoint <PATH>] [--http-addr <ADDR>] [--stdio] [--headless] [--capture-visible] [--guardian] [--skin <SPEC>]\n    \
         {bin_name} ensure [--endpoint <PATH>] [--http-addr <ADDR>] [--capture-visible] [--no-guardian] [--skin <SPEC>] [--json]\n    \
-        {bin_name} status [--endpoint <PATH>] [--http-addr <ADDR>] [--json]\n    \
+        {bin_name} status [--endpoint <PATH>] [--http-addr <ADDR>] [--target <KEY=VALUE,...>] [--json]\n    \
         {bin_name} emit [--endpoint <PATH>] (--json <FRAME> | --status <STATUS> --session <ID> [--role <ROLE>] [--detail <TEXT>] [--progress <0..1>] [--label <LABEL>])\n    \
         {bin_name} manifest\n    \
         {bin_name} --version\n\n\
+        ENUMS (also available via `{bin_name} manifest`):\n    \
+        --status <STATUS>: {statuses}\n    \
+        --role <ROLE>:    {roles}\n\n\
+        SESSION BINDING:\n    \
+        status --target session=<ID>,pid=<PID>,hwnd=<HEX_OR_DEC>,app=<NAME> binds the reported\n    \
+        companion state to the CUA host target; echoed in `status --json` as session_binding.\n    \
+        hwnd accepts `0x`-prefixed hex or decimal. Invalid enum values list these candidates.\n\n\
         CONFIGURATION:\n    \
         AGENT_BUDDY_ENDPOINT (native pipe or Unix socket), AGENT_BUDDY_HTTP_ADDR (read-only HTTP),\n    \
         AGENT_BUDDY_HEADLESS, AGENT_BUDDY_DISABLE, AGENT_BUDDY_SKIN. Nonempty AGENT_BUDDY_* values\n    \
-        take precedence over legacy DCC_BUDDY_* values. Wire protocol v2 is unchanged."
+        take precedence over legacy DCC_BUDDY_* values. Wire protocol v2 is unchanged.",
+        statuses = BuddyStatus::value_names().join(", "),
+        roles = BuddyRole::value_names().join(", "),
     );
 }
 
@@ -603,6 +686,7 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
                 "endpoint": endpoint,
                 "protocol_version": PROTOCOL_VERSION,
                 "version": DAEMON_VERSION,
+                "session_binding": opts.session_binding,
             });
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         } else {
@@ -623,6 +707,7 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
             "version": pong.as_ref().map_or(DAEMON_VERSION, |p| p.version.as_str()),
             "pid": pong.as_ref().map(|p| p.pid),
             "http_addr": pong.as_ref().and_then(|p| p.http_addr.clone()).or(opts.http_addr),
+            "session_binding": opts.session_binding,
             "snapshot": snapshot,
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -1203,6 +1288,132 @@ mod tests {
         assert_eq!(m["name"], "agent-buddy");
         assert_eq!(m["protocol_version"], 2);
         assert_eq!(m["daemon"]["binary"], "agent-buddy-daemon");
+        assert_eq!(m["enums"]["status"], json!(BuddyStatus::value_names()));
+        assert_eq!(m["enums"]["role"], json!(BuddyRole::value_names()));
+        assert_eq!(m["session_binding"]["status_flag"], "--target");
+        assert_eq!(m["session_binding"]["json_field"], "session_binding");
+    }
+
+    #[test]
+    fn status_target_binding_parses_decimal_and_hex_window_ids() {
+        assert_eq!(
+            parse_cli_args(
+                [
+                    "agent-buddy".into(),
+                    "status".into(),
+                    "--json".into(),
+                    "--target".into(),
+                    "session=cua-42,pid=1234,hwnd=0x1A2B,app=maya".into(),
+                ],
+                false
+            )
+            .unwrap(),
+            CliCommand::Status(StatusOptions {
+                endpoint: resolve_endpoint(),
+                http_addr: None,
+                json: true,
+                session_binding: Some(SessionBinding {
+                    session: Some("cua-42".into()),
+                    pid: Some(1234),
+                    hwnd: Some(0x1A2B),
+                    app: Some("maya".into()),
+                }),
+            })
+        );
+        // Decimal hwnd and the `window_id` alias are accepted.
+        let CliCommand::Status(opts) = parse_cli_args(
+            [
+                "agent-buddy".into(),
+                "status".into(),
+                "--target=window_id=6699".into(),
+            ],
+            false,
+        )
+        .unwrap() else {
+            panic!("expected status");
+        };
+        assert_eq!(opts.session_binding.unwrap().hwnd, Some(6699));
+    }
+
+    #[test]
+    fn status_target_binding_rejects_invalid_input() {
+        assert!(
+            parse_cli_args(
+                [
+                    "agent-buddy".into(),
+                    "status".into(),
+                    "--target".into(),
+                    "session".into()
+                ],
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(
+                [
+                    "agent-buddy".into(),
+                    "status".into(),
+                    "--target".into(),
+                    "pid=not-a-number".into(),
+                ],
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(
+                [
+                    "agent-buddy".into(),
+                    "status".into(),
+                    "--target".into(),
+                    "unknown=x".into(),
+                ],
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn emit_parse_errors_list_enum_candidates() {
+        for (status, expected) in [("running", "BuddyStatus"), ("succeeded", "BuddyStatus")] {
+            let err = parse_cli_args(
+                [
+                    "agent-buddy".into(),
+                    "emit".into(),
+                    "--status".into(),
+                    status.into(),
+                    "--session".into(),
+                    "s".into(),
+                ],
+                false,
+            )
+            .unwrap_err();
+            assert!(err.contains(expected), "{err}");
+            assert!(err.contains("valid values"), "{err}");
+            for name in BuddyStatus::value_names() {
+                assert!(err.contains(name), "missing {name} in {err}");
+            }
+        }
+        let err = parse_cli_args(
+            [
+                "agent-buddy".into(),
+                "emit".into(),
+                "--status".into(),
+                "busy".into(),
+                "--session".into(),
+                "s".into(),
+                "--role".into(),
+                "qa".into(),
+            ],
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("BuddyRole"), "{err}");
+        for name in BuddyRole::value_names() {
+            assert!(err.contains(name), "missing {name} in {err}");
+        }
     }
 
     #[test]

@@ -32,6 +32,10 @@ agent-buddy emit --session check --role code --label "Inventory check" --status 
 agent-buddy status --json
 ```
 
+`--status` accepts `idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`; `--role` accepts `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code` (default `lead`). Invalid values print the candidate list. `agent-buddy manifest` exposes both enum lists under `enums`.
+
+To bind a query to a specific CUA host target, pass `status --target session=<ID>,pid=<PID>,hwnd=<HEX_OR_DEC>,app=<NAME>`; the values are echoed in `status --json` as `session_binding`. This is query-only metadata: it does not change daemon state or the wire protocol, and an agent can compare it with its own observed target.
+
 On a graphical workstation, omit `--headless` to request a native companion. `agent-buddy ensure --json` is an explicit request to start or adopt the local service on an interactive desktop; it is not required to use the SDK, passive design assets, or stdio. For a private explicit instance, run `agent-buddy-daemon` directly. An emitter can exit successfully even when its optional daemon is absent. Use a snapshot to verify receipt if that matters to a test.
 
 | Connection | Default / use |
