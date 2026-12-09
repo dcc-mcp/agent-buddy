@@ -27,7 +27,7 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 - **Status** (`--status`): `idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`
 - **Role** (`--role`, optional, defaults to `lead`): `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`
 
-Bind a companion observation to the exact CUA host session you are driving with `status --target`; the values are echoed in `status --json` as `session_binding` so an agent can confirm it is reading the same bounded target. `hwnd` accepts a `0x`-prefixed hex or decimal value.
+Verify that the companion observes the exact CUA host session you are driving with `status --target`. The request is echoed in `status --json` as `session_binding`, but the authoritative result is `binding_verification`: the daemon compares every supplied field against the session target it reports, and only `matched` confirms the link. There are four results — `not_requested`, `matched`, `mismatch`, and `unverifiable`. Echoing the query flags alone is never reported as a match, and an unreachable daemon yields `unverifiable`. `hwnd` accepts a `0x`-prefixed hex or decimal value; `pid` must fit in `u32` (out-of-range values are rejected).
 
 ```sh
 agent-buddy status --json --target session=cua-42,pid=1234,hwnd=0x1A2B,app=maya
@@ -41,11 +41,15 @@ agent-buddy status --json --target session=cua-42,pid=1234,hwnd=0x1A2B,app=maya
     "pid": 1234,
     "hwnd": 6699,
     "app": "maya"
+  },
+  "binding_verification": {
+    "result": "matched",
+    "observed_target": { "pid": 1234, "hwnd": 6699, "app": "maya" }
   }
 }
 ```
 
-The binding is metadata echoed back from the query flags; it does not alter the daemon state or the wire protocol. Omit `--target` to leave `session_binding` as `null`.
+The reported `observed_target` comes from the daemon snapshot, not the query flags. Omit `--target` to leave `session_binding` as `null` and `binding_verification` as `not_requested`. This is query-only metadata: it does not alter daemon state or the wire protocol.
 
 ## Choose an interface
 
