@@ -12,8 +12,8 @@ use std::time::Duration;
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT, DEFAULT_HTTP_ADDR,
-    ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, config_flag as env_flag_truthy,
-    resolve_endpoint,
+    ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, PongAck,
+    config_flag as env_flag_truthy, resolve_endpoint,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -484,33 +484,88 @@ fn run_stdio_loop(core: Arc<DaemonCore>) -> io::Result<()> {
     Ok(())
 }
 
-fn run_status(opts: StatusOptions) -> i32 {
-    let client = BuddyClient::try_connect_to(&opts.endpoint);
+/// A live companion found through the local discovery files.
+struct DiscoveredDaemon {
+    endpoint: String,
+    pong: PongAck,
+}
+
+/// Probe a single endpoint and return its v2 `Ping` acknowledgement only when a
+/// real daemon answers. A successful local pipe/socket connect is not enough:
+/// stale or captured endpoints must not be reported as a running companion.
+fn probe_daemon(endpoint: &str) -> Option<PongAck> {
+    let client = BuddyClient::try_connect_to(endpoint);
     if !client.is_connected() {
+        return None;
+    }
+    client.ping(Duration::from_millis(200))
+}
+
+/// Locate a reachable companion daemon for `configured_endpoint`.
+///
+/// The configured endpoint is authoritative and checked first. Only if it has no
+/// live daemon do we consult the local discovery files written by daemons; every
+/// discovered endpoint is verified with a v2 `Ping` before being returned. This
+/// lets `ensure`/`status` adopt a companion that was started on a different pipe
+/// or socket (for example by `dcc-cua`) while never trusting file contents alone.
+fn discover_reachable_daemon(configured_endpoint: &str) -> Option<DiscoveredDaemon> {
+    discover_reachable_daemon_in(
+        &agent_buddy_protocol::resolve_runtime_dir(),
+        configured_endpoint,
+    )
+}
+
+/// Directory-parametrized form of [`discover_reachable_daemon`] (also used by tests).
+fn discover_reachable_daemon_in(
+    discovery_dir: &std::path::Path,
+    configured_endpoint: &str,
+) -> Option<DiscoveredDaemon> {
+    if let Some(pong) = probe_daemon(configured_endpoint) {
+        return Some(DiscoveredDaemon {
+            endpoint: configured_endpoint.to_owned(),
+            pong,
+        });
+    }
+    for endpoint in crate::http::discovered_endpoints_in(discovery_dir, configured_endpoint) {
+        if let Some(pong) = probe_daemon(&endpoint) {
+            return Some(DiscoveredDaemon { endpoint, pong });
+        }
+    }
+    None
+}
+
+fn run_status(opts: StatusOptions) -> i32 {
+    // Resolve the endpoint that actually hosts a live companion. The configured
+    // endpoint is authoritative; discovery files are a verified fallback so a
+    // daemon started on a different pipe/socket is not reported as absent.
+    let discovered = discover_reachable_daemon(&opts.endpoint);
+    let (endpoint, pong) = match discovered {
+        Some(d) => (d.endpoint, Some(d.pong)),
+        None => (opts.endpoint.clone(), None),
+    };
+
+    if pong.is_none() {
         if opts.json {
             let out = json!({
                 "running": false,
-                "endpoint": opts.endpoint,
+                "endpoint": endpoint,
                 "protocol_version": PROTOCOL_VERSION,
                 "version": DAEMON_VERSION,
             });
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         } else {
-            println!(
-                "agent-buddy-daemon: not running (endpoint: {})",
-                opts.endpoint
-            );
+            println!("agent-buddy-daemon: not running (endpoint: {endpoint})");
         }
         return 1;
     }
 
-    let pong = client.ping_default();
+    let client = BuddyClient::try_connect_to(&endpoint);
     let snapshot = client.query_default(None);
 
     if opts.json {
         let out = json!({
-            "running": pong.is_some(),
-            "endpoint": opts.endpoint,
+            "running": true,
+            "endpoint": endpoint,
             "protocol_version": pong.as_ref().map_or(PROTOCOL_VERSION, |p| p.protocol_version),
             "version": pong.as_ref().map_or(DAEMON_VERSION, |p| p.version.as_str()),
             "pid": pong.as_ref().map(|p| p.pid),
@@ -526,7 +581,7 @@ fn run_status(opts: StatusOptions) -> i32 {
                     p.version,
                     p.protocol_version,
                     p.pid,
-                    opts.endpoint,
+                    endpoint,
                     p.http_addr,
                     s.sessions.len(),
                     s.seq
@@ -535,13 +590,10 @@ fn run_status(opts: StatusOptions) -> i32 {
             (Some(p), None) => {
                 println!(
                     "agent-buddy-daemon v{} (protocol v{}, pid {}, endpoint {})",
-                    p.version, p.protocol_version, p.pid, opts.endpoint
+                    p.version, p.protocol_version, p.pid, endpoint
                 );
             }
-            _ => {
-                println!("agent-buddy-daemon: unreachable at {}", opts.endpoint);
-                return 1;
-            }
+            _ => unreachable!("pong was verified above"),
         }
     }
     0
@@ -669,6 +721,32 @@ fn background_launch_suppressed() -> bool {
 }
 
 fn run_ensure(opts: EnsureOptions) -> i32 {
+    // Adoption comes first: a companion that is already reachable must be
+    // reported as running even in a headless/suppressed environment (the same
+    // policy the SDK uses — a headless client can attach without starting one).
+    // Discovery files are consulted so a daemon on a non-default pipe/socket is
+    // found instead of being mistaken for an absent service.
+    if let Some(found) = discover_reachable_daemon(&opts.endpoint) {
+        if opts.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "running": true,
+                    "adopted": true,
+                    "discovered": found.endpoint != opts.endpoint,
+                    "pid": found.pong.pid,
+                    "version": found.pong.version,
+                    "http_addr": found.pong.http_addr,
+                    "endpoint": found.endpoint,
+                }))
+                .unwrap()
+            );
+        }
+        return 0;
+    }
+
+    // No live companion anywhere we can see. Only now does auto-start policy
+    // apply: a suppressed/headless host is a no-op, never a spawn.
     if background_launch_suppressed() {
         if opts.json {
             println!(
@@ -677,27 +755,6 @@ fn run_ensure(opts: EnsureOptions) -> i32 {
                     "running": false,
                     "skipped_headless": should_use_headless_renderer(false),
                     "launch_suppressed": true,
-                    "endpoint": opts.endpoint,
-                }))
-                .unwrap()
-            );
-        }
-        return 0;
-    }
-
-    let existing = BuddyClient::try_connect_to(&opts.endpoint);
-    if existing.is_connected()
-        && let Some(pong) = existing.ping_default()
-    {
-        if opts.json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "running": true,
-                    "adopted": true,
-                    "pid": pong.pid,
-                    "version": pong.version,
-                    "http_addr": pong.http_addr,
                     "endpoint": opts.endpoint,
                 }))
                 .unwrap()
@@ -1409,5 +1466,126 @@ mod tests {
         assert!(!detect_headless_environment(
             false, false, false, false, false
         ));
+    }
+
+    #[tokio::test]
+    async fn ensure_status_discover_daemon_on_nondefault_endpoint() {
+        // A companion daemon running on a non-default endpoint publishes a
+        // discovery file. ensure/status configured for a different endpoint must
+        // still find it via Ping-verified discovery, matching what dcc-cua sees.
+        #[cfg(windows)]
+        let live_endpoint = format!(r"\\.\pipe\agent-buddy-discover-e2e-{}", std::process::id());
+        #[cfg(not(windows))]
+        let live_endpoint = std::env::temp_dir()
+            .join(format!(
+                "agent-buddy-discover-e2e-{}.sock",
+                std::process::id()
+            ))
+            .to_string_lossy()
+            .into_owned();
+        #[cfg(windows)]
+        let configured_endpoint = format!(
+            r"\\.\pipe\agent-buddy-configured-absent-{}",
+            std::process::id()
+        );
+        #[cfg(not(windows))]
+        let configured_endpoint = std::env::temp_dir()
+            .join(format!(
+                "agent-buddy-configured-absent-{}.sock",
+                std::process::id()
+            ))
+            .to_string_lossy()
+            .into_owned();
+
+        let _lock = match acquire_or_adopt(&live_endpoint).expect("acquire lock") {
+            LockAcquisition::Acquired(g) => g,
+            LockAcquisition::Adopted(_) => panic!("expected fresh lock acquisition"),
+        };
+
+        let core = DaemonCore::new(Arc::new(HeadlessRenderer::new()));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let ipc_task = tokio::spawn(serve_ipc(
+            live_endpoint.clone(),
+            Arc::clone(&core),
+            shutdown_rx.clone(),
+        ));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Publish a v2 discovery record in an isolated directory.
+        let disc_dir =
+            std::env::temp_dir().join(format!("agent-buddy-discover-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&disc_dir);
+        std::fs::create_dir_all(&disc_dir).unwrap();
+        let disc = serde_json::json!({
+            "pid": std::process::id(),
+            "endpoint": live_endpoint,
+            "http_addr": "127.0.0.1:9770",
+            "ws_url": "ws://127.0.0.1:9770/v1/ws",
+            "sse_url": "http://127.0.0.1:9770/v1/events",
+            "snapshot_url": "http://127.0.0.1:9770/v1/snapshot",
+            "version": DAEMON_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+        });
+        std::fs::write(
+            disc_dir.join("buddy-daemon-test.json"),
+            serde_json::to_string(&disc).unwrap(),
+        )
+        .unwrap();
+
+        // With a different configured endpoint, raw connect fails but discovery
+        // finds and Ping-verifies the live daemon. Probe on a blocking thread so
+        // the single-threaded test runtime can still drive the IPC listener.
+        let configured_probe = configured_endpoint.clone();
+        let live_probe = live_endpoint.clone();
+        let (configured_probe, live_probe) = tokio::task::spawn_blocking(move || {
+            (probe_daemon(&configured_probe), probe_daemon(&live_probe))
+        })
+        .await
+        .unwrap();
+        assert!(configured_probe.is_none());
+        assert!(live_probe.map(|p| p.pid) == Some(std::process::id()));
+
+        let disc_dir_probe = disc_dir.clone();
+        let cfg_probe = configured_endpoint.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            discover_reachable_daemon_in(&disc_dir_probe, &cfg_probe)
+        })
+        .await
+        .unwrap()
+        .expect("must discover the live daemon");
+        assert_eq!(found.endpoint, live_endpoint);
+        assert_eq!(found.pong.protocol_version, PROTOCOL_VERSION);
+
+        // A stale discovery record pointing at a dead endpoint is not adopted.
+        let disc_stale = serde_json::json!({
+            "pid": 1,
+            "endpoint": r"\\.\pipe\agent-buddy-discover-absent-9999",
+            "http_addr": "127.0.0.1:9770",
+            "ws_url": "ws://127.0.0.1:9770/v1/ws",
+            "sse_url": "http://127.0.0.1:9770/v1/events",
+            "snapshot_url": "http://127.0.0.1:9770/v1/snapshot",
+            "version": DAEMON_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+        });
+        std::fs::write(
+            disc_dir.join("buddy-daemon-stale.json"),
+            serde_json::to_string(&disc_stale).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(disc_dir.join("buddy-daemon-test.json")).unwrap();
+        let disc_dir_stale = disc_dir.clone();
+        let cfg_stale = configured_endpoint.clone();
+        assert!(
+            tokio::task::spawn_blocking(move || {
+                discover_reachable_daemon_in(&disc_dir_stale, &cfg_stale)
+            })
+            .await
+            .unwrap()
+            .is_none()
+        );
+
+        let _ = shutdown_tx.send(true);
+        let _ = ipc_task.await;
+        std::fs::remove_dir_all(&disc_dir).unwrap();
     }
 }
