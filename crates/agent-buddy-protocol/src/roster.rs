@@ -79,6 +79,29 @@ impl BuddyRole {
         Self::Code,
     ];
 
+    /// Canonical wire name for this role (matches the `snake_case` serde tag).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lead => "lead",
+            Self::Model => "model",
+            Self::Rig => "rig",
+            Self::Skin => "skin",
+            Self::Anim => "anim",
+            Self::Param => "param",
+            Self::Lookdev => "lookdev",
+            Self::Code => "code",
+        }
+    }
+
+    /// Canonical wire names for all roles, in declaration order.
+    #[must_use]
+    pub fn value_names() -> &'static [&'static str] {
+        &[
+            "lead", "model", "rig", "skin", "anim", "param", "lookdev", "code",
+        ]
+    }
+
     /// Resolve the canonical visual specification for this role.
     #[must_use]
     pub const fn spec(self) -> BuddyRoleSpec {
@@ -196,7 +219,10 @@ impl std::str::FromStr for BuddyRole {
             "param" | "channel" => Ok(Self::Param),
             "lookdev" | "light" | "render" => Ok(Self::Lookdev),
             "code" | "script" | "docs" => Ok(Self::Code),
-            other => Err(format!("unknown BuddyRole: {other}")),
+            other => Err(format!(
+                "unknown BuddyRole: {other}; valid values: {}",
+                Self::value_names().join(", ")
+            )),
         }
     }
 }
@@ -232,5 +258,20 @@ mod tests {
             .collect();
         assert_eq!(colors.len(), BuddyRole::ALL.len());
         assert_eq!(props.len(), BuddyRole::ALL.len());
+    }
+
+    #[test]
+    fn role_parse_error_lists_valid_candidates() {
+        for invalid in ["qa", "manager", "lead!"] {
+            let err = invalid.parse::<BuddyRole>().unwrap_err();
+            assert!(err.contains("unknown BuddyRole"), "{err}");
+            for name in BuddyRole::value_names() {
+                assert!(err.contains(name), "missing {name} in {err}");
+            }
+        }
+        assert_eq!(BuddyRole::value_names().len(), BuddyRole::ALL.len());
+        for role in BuddyRole::ALL {
+            assert_eq!(role.as_str().parse::<BuddyRole>().unwrap(), role);
+        }
     }
 }

@@ -20,6 +20,33 @@ Agent Buddy lets a program show what its agents are doing without embedding a re
 
 The CLI uses the native IPC transport. No window handle, host-specific SDK, network service or agent framework is required. The native Voxy cursor overlay is currently implemented on Windows. On macOS and Linux use the same IPC API and observer feeds; do not expect the Windows cursor overlay. Omit `--headless` on Windows to request it. See the [daemon guide](docs/USING-DAEMON.md) for platform-specific behavior.
 
+### Emitter CLI: status, role and session binding
+
+`emit --status` and `emit --role` accept only the following canonical values. An invalid value exits with code 2 and prints the full candidate list. The same lists are available from `agent-buddy manifest` under `enums` and from `agent-buddy --help`.
+
+- **Status** (`--status`): `idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`
+- **Role** (`--role`, optional, defaults to `lead`): `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`
+
+Bind a companion observation to the exact CUA host session you are driving with `status --target`; the values are echoed in `status --json` as `session_binding` so an agent can confirm it is reading the same bounded target. `hwnd` accepts a `0x`-prefixed hex or decimal value.
+
+```sh
+agent-buddy status --json --target session=cua-42,pid=1234,hwnd=0x1A2B,app=maya
+```
+
+```json
+{
+  "running": true,
+  "session_binding": {
+    "session": "cua-42",
+    "pid": 1234,
+    "hwnd": 6699,
+    "app": "maya"
+  }
+}
+```
+
+The binding is metadata echoed back from the query flags; it does not alter the daemon state or the wire protocol. Omit `--target` to leave `session_binding` as `null`.
+
 ## Choose an interface
 
 | Caller | Install / entry point | What it does |
