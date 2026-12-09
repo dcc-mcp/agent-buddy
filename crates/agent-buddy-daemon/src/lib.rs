@@ -13,7 +13,7 @@ use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT, DEFAULT_HTTP_ADDR,
     ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, PongAck,
-    config_flag as env_flag_truthy, resolve_endpoint,
+    config_flag as env_flag_truthy, resolve_endpoint, resolve_endpoint_with_source,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -234,9 +234,22 @@ fn parse_daemon_opts(args: &[String]) -> Result<CliCommand, String> {
 }
 
 fn parse_ensure_opts(args: &[String]) -> Result<CliCommand, String> {
+    let (endpoint, explicit) = resolve_endpoint_with_source();
+    parse_ensure_opts_from(args, endpoint, explicit)
+}
+
+/// Core of [`parse_ensure_opts`] with an injected endpoint source so tests can
+/// exercise env-configured endpoints without mutating process environment.
+fn parse_ensure_opts_from(
+    args: &[String],
+    resolved_endpoint: String,
+    endpoint_from_env: bool,
+) -> Result<CliCommand, String> {
+    // An endpoint set through AGENT_BUDDY_ENDPOINT (or its legacy spelling) is
+    // authoritative, just like --endpoint: no cross-endpoint discovery fallback.
     let mut opts = EnsureOptions {
-        endpoint: resolve_endpoint(),
-        endpoint_explicit: false,
+        endpoint: resolved_endpoint,
+        endpoint_explicit: endpoint_from_env,
         http_addr: default_http_addr(),
         skin: None,
         capture_visible: env_flag_truthy("AGENT_BUDDY_CAPTURE_VISIBLE"),
@@ -276,9 +289,22 @@ fn parse_ensure_opts(args: &[String]) -> Result<CliCommand, String> {
 }
 
 fn parse_status_opts(args: &[String]) -> Result<CliCommand, String> {
+    let (endpoint, explicit) = resolve_endpoint_with_source();
+    parse_status_opts_from(args, endpoint, explicit)
+}
+
+/// Core of [`parse_status_opts`] with an injected endpoint source so tests can
+/// exercise env-configured endpoints without mutating process environment.
+fn parse_status_opts_from(
+    args: &[String],
+    resolved_endpoint: String,
+    endpoint_from_env: bool,
+) -> Result<CliCommand, String> {
+    // An endpoint set through AGENT_BUDDY_ENDPOINT (or its legacy spelling) is
+    // authoritative, just like --endpoint: no cross-endpoint discovery fallback.
     let mut opts = StatusOptions {
-        endpoint: resolve_endpoint(),
-        endpoint_explicit: false,
+        endpoint: resolved_endpoint,
+        endpoint_explicit: endpoint_from_env,
         http_addr: None,
         json: false,
     };
@@ -502,37 +528,36 @@ struct DiscoveredDaemon {
     pong: PongAck,
 }
 
-/// Probe a single endpoint and return its v2 `Ping` acknowledgement only when a
-/// real daemon answers. A successful local pipe/socket connect is not enough:
-/// stale or captured endpoints must not be reported as a running companion.
+/// Probe a single endpoint and return its `Ping` acknowledgement only when a
+/// real, protocol-compatible daemon answers. A successful local pipe/socket
+/// connect is not enough, and `BuddyClient::ping` does not check the version:
+/// stale or captured endpoints and incompatible processes must not be reported
+/// as a running companion.
 fn probe_daemon(endpoint: &str) -> Option<PongAck> {
     let client = BuddyClient::try_connect_to(endpoint);
     if !client.is_connected() {
         return None;
     }
-    client.ping(Duration::from_millis(200))
+    client
+        .ping(Duration::from_millis(200))
+        .filter(is_compatible_pong)
 }
 
-/// Locate a reachable companion daemon for `configured_endpoint`.
+/// A `Pong` counts only when the responder speaks our wire protocol version.
+fn is_compatible_pong(pong: &PongAck) -> bool {
+    pong.protocol_version == PROTOCOL_VERSION
+}
+
+/// Locate a reachable companion daemon for `configured_endpoint` in a given
+/// discovery directory.
 ///
 /// The configured endpoint is always probed first. Discovery files are consulted
 /// only when `allow_discovery` is true: that is the case for the default
 /// endpoint (where `dcc-cua` may have started the companion on a different pipe
-/// or socket) and never for an explicit `--endpoint`, which must keep its
-/// original connect/start semantics. Every discovered endpoint is verified with
-/// a v2 `Ping` before being returned, so file contents alone are never trusted.
-fn discover_reachable_daemon(
-    configured_endpoint: &str,
-    allow_discovery: bool,
-) -> Option<DiscoveredDaemon> {
-    discover_reachable_daemon_in(
-        &agent_buddy_protocol::resolve_runtime_dir(),
-        configured_endpoint,
-        allow_discovery,
-    )
-}
-
-/// Directory-parametrized form of [`discover_reachable_daemon`] (also used by tests).
+/// or socket) and never for an explicit `--endpoint` or an endpoint set through
+/// the environment, which keep their original connect/start semantics. Every
+/// discovered endpoint is verified with a compatible v2 `Ping` before being
+/// returned, so file contents alone are never trusted.
 fn discover_reachable_daemon_in(
     discovery_dir: &std::path::Path,
     configured_endpoint: &str,
@@ -593,6 +618,7 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
         let out = json!({
             "running": true,
             "endpoint": endpoint,
+            "discovered": endpoint != opts.endpoint,
             "protocol_version": pong.as_ref().map_or(PROTOCOL_VERSION, |p| p.protocol_version),
             "version": pong.as_ref().map_or(DAEMON_VERSION, |p| p.version.as_str()),
             "pid": pong.as_ref().map(|p| p.pid),
@@ -748,13 +774,21 @@ fn background_launch_suppressed() -> bool {
 }
 
 fn run_ensure(opts: EnsureOptions) -> i32 {
+    run_ensure_in(&agent_buddy_protocol::resolve_runtime_dir(), opts)
+}
+
+/// Directory-parametrized form of [`run_ensure`] so two-endpoint regressions
+/// can supply an isolated discovery directory (also exercised by tests).
+fn run_ensure_in(discovery_dir: &std::path::Path, opts: EnsureOptions) -> i32 {
     // Adoption comes first: a companion already reachable at the target endpoint
     // must be reported as running even in a headless/suppressed environment (the
     // same policy the SDK uses — a headless client can attach without starting
     // one). For the default endpoint, discovery files find a companion started
     // on a different pipe/socket. An explicit `--endpoint` is authoritative and
     // keeps its original connect/start semantics: no cross-endpoint adoption.
-    if let Some(found) = discover_reachable_daemon(&opts.endpoint, !opts.endpoint_explicit) {
+    if let Some(found) =
+        discover_reachable_daemon_in(discovery_dir, &opts.endpoint, !opts.endpoint_explicit)
+    {
         if opts.json {
             println!(
                 "{}",
@@ -1236,6 +1270,56 @@ mod tests {
     }
 
     #[test]
+    fn env_configured_endpoint_locks_status_and_ensure_target() {
+        // Both env spellings, when they set the endpoint, mark the target
+        // authoritative exactly like --endpoint (no discovery fallback).
+        for env_value in [
+            ("AGENT_BUDDY_ENDPOINT", "/env/b.sock"),
+            ("DCC_BUDDY_ENDPOINT", "/legacy/b.sock"),
+        ] {
+            let (endpoint, explicit) =
+                agent_buddy_protocol::resolve_endpoint_with_source_in(|key| {
+                    (key == env_value.0).then(|| env_value.1.to_owned())
+                });
+            assert_eq!(endpoint, env_value.1);
+            assert!(explicit, "{} must mark the endpoint explicit", env_value.0);
+
+            let status =
+                parse_status_opts_from(&["--json".into()], endpoint.clone(), explicit).unwrap();
+            match status {
+                CliCommand::Status(opts) => {
+                    assert_eq!(opts.endpoint, env_value.1);
+                    assert!(opts.endpoint_explicit);
+                }
+                _ => panic!("expected status command"),
+            }
+
+            let ensure = parse_ensure_opts_from(&[], endpoint.clone(), explicit).unwrap();
+            match ensure {
+                CliCommand::Ensure(opts) => {
+                    assert_eq!(opts.endpoint, env_value.1);
+                    assert!(opts.endpoint_explicit);
+                }
+                _ => panic!("expected ensure command"),
+            }
+        }
+    }
+
+    #[test]
+    fn pong_probe_accepts_only_current_protocol_version() {
+        let mut pong = PongAck {
+            pong: 1,
+            version: DAEMON_VERSION.to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            pid: std::process::id(),
+            http_addr: None,
+        };
+        assert!(is_compatible_pong(&pong));
+        pong.protocol_version = PROTOCOL_VERSION - 1;
+        assert!(!is_compatible_pong(&pong));
+    }
+
+    #[test]
     fn daemon_core_handles_v2_emit_yield_restore_query_and_ping() {
         let renderer = Arc::new(HeadlessRenderer::new());
         let core = DaemonCore::new(renderer.clone());
@@ -1688,6 +1772,57 @@ mod tests {
             explicit_status, 1,
             "explicit endpoint must not report the other daemon as running"
         );
+
+        // Env-var regression: an endpoint locked through AGENT_BUDDY_ENDPOINT
+        // or DCC_BUDDY_ENDPOINT behaves exactly like an explicit --endpoint.
+        // Both subcommands must refuse to adopt the daemon on the other endpoint.
+        for env_name in ["AGENT_BUDDY_ENDPOINT", "DCC_BUDDY_ENDPOINT"] {
+            let (env_endpoint, env_explicit) =
+                agent_buddy_protocol::resolve_endpoint_with_source_in(|key| {
+                    (key == env_name).then(|| configured_endpoint.clone())
+                });
+            assert!(env_explicit);
+            assert_eq!(env_endpoint, configured_endpoint);
+
+            let disc_dir_env_status = disc_dir.clone();
+            let env_status_endpoint = env_endpoint.clone();
+            let env_status = tokio::task::spawn_blocking(move || {
+                run_status_in(
+                    &disc_dir_env_status,
+                    StatusOptions {
+                        endpoint: env_status_endpoint,
+                        endpoint_explicit: env_explicit,
+                        http_addr: None,
+                        json: false,
+                    },
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                env_status, 1,
+                "{env_name} must not report the other daemon as running"
+            );
+
+            // `ensure` with the env-locked endpoint must likewise not adopt A.
+            // Call the pure adoption decision through the injected resolver to
+            // avoid spawning any process in the test.
+            let disc_dir_env_ensure = disc_dir.clone();
+            let env_ensure_endpoint = env_endpoint.clone();
+            let adopted = tokio::task::spawn_blocking(move || {
+                discover_reachable_daemon_in(
+                    &disc_dir_env_ensure,
+                    &env_ensure_endpoint,
+                    !env_explicit,
+                )
+            })
+            .await
+            .unwrap();
+            assert!(
+                adopted.is_none(),
+                "{env_name} must not adopt the other daemon"
+            );
+        }
 
         // An explicit --endpoint is authoritative: discovery must not redirect
         // it to the live daemon on the other endpoint.

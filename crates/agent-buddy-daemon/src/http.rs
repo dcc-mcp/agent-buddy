@@ -96,7 +96,7 @@ fn read_discovery_file(path: &Path) -> Option<DiscoveryFile> {
 /// files, deduplicated and with the already-configured endpoint skipped.
 ///
 /// Discovery files are a hint only: every candidate must still answer a v2 Ping
-/// before it is adopted (see [`super::discover_reachable_endpoint`]). This lets
+/// before it is adopted (see [`super::discover_reachable_daemon_in`]). This lets
 /// `ensure`/`status` attach to a companion running on a non-default pipe or
 /// socket without trusting arbitrary file contents or contacting a remote host.
 pub fn discovered_endpoints(skip: &str) -> Vec<String> {

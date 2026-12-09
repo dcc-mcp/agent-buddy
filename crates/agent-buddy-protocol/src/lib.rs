@@ -100,10 +100,26 @@ pub fn endpoint_hash(endpoint: &str) -> u64 {
 /// Resolve the active IPC endpoint, honoring `AGENT_BUDDY_ENDPOINT` and expanding
 /// leading `~/` on Unix platforms.
 pub fn resolve_endpoint() -> String {
-    if let Some(val) = config_env(ENV_ENDPOINT) {
-        return expand_tilde(val.trim());
+    resolve_endpoint_with_source().0
+}
+
+/// Resolve the active IPC endpoint together with whether it was explicitly
+/// configured through `AGENT_BUDDY_ENDPOINT` or its legacy `DCC_BUDDY_ENDPOINT`
+/// spelling. An explicitly configured endpoint is authoritative: endpoint
+/// discovery must not redirect it to a daemon on a different pipe or socket.
+pub fn resolve_endpoint_with_source() -> (String, bool) {
+    resolve_endpoint_with_source_in(|key| std::env::var(key).ok())
+}
+
+/// Environment-reader-parametrized form of [`resolve_endpoint_with_source`],
+/// used by tests to exercise both spellings without mutating process env.
+pub fn resolve_endpoint_with_source_in(read: impl Fn(&str) -> Option<String>) -> (String, bool) {
+    let read_nonempty = |key: &str| read(key).filter(|v| !v.trim().is_empty());
+    let configured = read_nonempty(ENV_ENDPOINT).or_else(|| read_nonempty("DCC_BUDDY_ENDPOINT"));
+    match configured {
+        Some(val) => (expand_tilde(val.trim()), true),
+        None => (expand_tilde(DEFAULT_ENDPOINT), false),
     }
-    expand_tilde(DEFAULT_ENDPOINT)
 }
 
 /// Resolve the `~/.dcc-mcp` runtime state directory.
@@ -653,6 +669,47 @@ mod tests {
         #[cfg(not(windows))]
         assert_eq!(DEFAULT_ENDPOINT, "~/.dcc-mcp/buddy.sock");
         assert_eq!(PROTOCOL_VERSION, 2);
+    }
+
+    #[test]
+    fn endpoint_source_marks_both_env_spellings_explicit() {
+        let read = |key: &str| match key {
+            "AGENT_BUDDY_ENDPOINT" | "DCC_BUDDY_ENDPOINT" => None,
+            _ => None,
+        };
+        let (endpoint, explicit) = resolve_endpoint_with_source_in(read);
+        assert_eq!(endpoint, expand_tilde(DEFAULT_ENDPOINT));
+        assert!(!explicit);
+
+        let read_canonical = |key: &str| match key {
+            "AGENT_BUDDY_ENDPOINT" => Some("/canonical/b.sock".to_owned()),
+            "DCC_BUDDY_ENDPOINT" => Some("/legacy/a.sock".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_endpoint_with_source_in(read_canonical),
+            ("/canonical/b.sock".to_owned(), true)
+        );
+
+        let read_legacy = |key: &str| match key {
+            "DCC_BUDDY_ENDPOINT" => Some("/legacy/a.sock".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_endpoint_with_source_in(read_legacy),
+            ("/legacy/a.sock".to_owned(), true)
+        );
+
+        // A blank canonical value still falls through to the legacy spelling.
+        let read_blank_canonical = |key: &str| match key {
+            "AGENT_BUDDY_ENDPOINT" => Some("   ".to_owned()),
+            "DCC_BUDDY_ENDPOINT" => Some("/legacy/a.sock".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_endpoint_with_source_in(read_blank_canonical),
+            ("/legacy/a.sock".to_owned(), true)
+        );
     }
 
     #[test]
