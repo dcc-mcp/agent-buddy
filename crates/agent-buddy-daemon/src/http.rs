@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_buddy_protocol::{PROTOCOL_VERSION, resolve_discovery_path};
@@ -82,6 +82,49 @@ pub fn discovery_path_for_endpoint(endpoint: &str) -> PathBuf {
         let hash = agent_buddy_protocol::endpoint_hash(endpoint);
         agent_buddy_protocol::resolve_runtime_dir().join(format!("buddy-daemon-{hash:016x}.json"))
     }
+}
+
+/// Read a single local discovery file. Returns `None` for a missing, malformed,
+/// incompatible, or non-v2 record so callers never follow arbitrary data.
+fn read_discovery_file(path: &Path) -> Option<DiscoveryFile> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let info: DiscoveryFile = serde_json::from_str(&text).ok()?;
+    (info.protocol_version == PROTOCOL_VERSION && !info.endpoint.trim().is_empty()).then_some(info)
+}
+
+/// Collect candidate IPC endpoints from local `buddy-daemon*.json` discovery
+/// files, deduplicated and with the already-configured endpoint skipped.
+///
+/// Discovery files are a hint only: every candidate must still answer a v2 Ping
+/// before it is adopted (see [`super::discover_reachable_daemon_in`]). This lets
+/// `ensure`/`status` attach to a companion running on a non-default pipe or
+/// socket without trusting arbitrary file contents or contacting a remote host.
+pub fn discovered_endpoints(skip: &str) -> Vec<String> {
+    discovered_endpoints_in(&agent_buddy_protocol::resolve_runtime_dir(), skip)
+}
+
+/// Directory-parametrized form of [`discovered_endpoints`] (also used by tests).
+pub(crate) fn discovered_endpoints_in(dir: &Path, skip: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return candidates;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("buddy-daemon") || !name.ends_with(".json") {
+            continue;
+        }
+        let Some(info) = read_discovery_file(&entry.path()) else {
+            continue;
+        };
+        let endpoint = agent_buddy_protocol::expand_tilde(&info.endpoint);
+        if endpoint == skip || candidates.contains(&endpoint) {
+            continue;
+        }
+        candidates.push(endpoint);
+    }
+    candidates
 }
 
 pub fn build_router(core: Arc<DaemonCore>) -> Router {
@@ -229,4 +272,58 @@ pub async fn serve_http(
             }
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_discovery(dir: &Path, name: &str, endpoint: &str, protocol_version: u32) {
+        let payload = serde_json::json!({
+            "pid": 4242,
+            "endpoint": endpoint,
+            "http_addr": "127.0.0.1:9770",
+            "ws_url": "ws://127.0.0.1:9770/v1/ws",
+            "sse_url": "http://127.0.0.1:9770/v1/events",
+            "snapshot_url": "http://127.0.0.1:9770/v1/snapshot",
+            "version": "0.3.0",
+            "protocol_version": protocol_version,
+        });
+        std::fs::write(dir.join(name), serde_json::to_string(&payload).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn discovered_endpoints_read_v2_files_skip_configured_and_ignore_invalid() {
+        let dir =
+            std::env::temp_dir().join(format!("agent-buddy-discovery-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Arbitrary non-empty endpoint strings are fine here: this test checks
+        // file filtering, not native transport connectivity.
+        let live = "/fake/agent-buddy-live.sock";
+        write_discovery(&dir, "buddy-daemon-aa.json", live, PROTOCOL_VERSION);
+        // Duplicate endpoint in a second file: deduplicated.
+        write_discovery(&dir, "buddy-daemon-bb.json", live, PROTOCOL_VERSION);
+        // Wrong protocol version: ignored.
+        write_discovery(&dir, "buddy-daemon-cc.json", "/fake/stale.sock", 1);
+        // Malformed JSON: ignored.
+        std::fs::write(dir.join("buddy-daemon-dd.json"), "not json").unwrap();
+        // Unrelated file: ignored even though it ends with .json.
+        write_discovery(
+            &dir,
+            "other-state.json",
+            "/fake/unrelated.sock",
+            PROTOCOL_VERSION,
+        );
+
+        let found = discovered_endpoints_in(&dir, "/fake/configured.sock");
+        assert_eq!(found, vec![live.to_owned()]);
+
+        // The configured endpoint is skipped even when a discovery file names it.
+        let found = discovered_endpoints_in(&dir, live);
+        assert!(found.is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
