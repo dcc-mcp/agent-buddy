@@ -22,7 +22,7 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 
 ### Emitter CLI: status, role and session binding
 
-`emit --status` and `emit --role` accept only the following canonical values. An invalid value exits with code 2 and prints the full candidate list. The same lists are available from `agent-buddy manifest` under `enums` and from `agent-buddy --help`.
+`emit --status` and `emit --role` accept the following canonical values (case-insensitive). These canonical names are the preferred, stable values; a few backwards-compatible aliases are also accepted for roles (for example `master`/`orchestrator` for `lead`, `sculpt` for `model`, `animation` for `anim`, `render` for `lookdev`, `script`/`docs` for `code`). An invalid value exits with code 2 and prints the full candidate list. The canonical lists are available from `agent-buddy manifest` under `enums` and from `agent-buddy --help`.
 
 - **Status** (`--status`): `idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`
 - **Role** (`--role`, optional, defaults to `lead`): `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`
