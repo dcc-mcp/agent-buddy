@@ -39,6 +39,9 @@ pub struct DaemonOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnsureOptions {
     pub endpoint: String,
+    /// True when `--endpoint` was given explicitly: only that endpoint may be
+    /// contacted or started, with no discovery fallback to another daemon.
+    pub endpoint_explicit: bool,
     pub http_addr: String,
     pub skin: Option<String>,
     pub capture_visible: bool,
@@ -49,6 +52,9 @@ pub struct EnsureOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusOptions {
     pub endpoint: String,
+    /// True when `--endpoint` was given explicitly: only that endpoint is
+    /// trusted, so a daemon found through discovery on another one is ignored.
+    pub endpoint_explicit: bool,
     pub http_addr: Option<String>,
     pub json: bool,
 }
@@ -230,6 +236,7 @@ fn parse_daemon_opts(args: &[String]) -> Result<CliCommand, String> {
 fn parse_ensure_opts(args: &[String]) -> Result<CliCommand, String> {
     let mut opts = EnsureOptions {
         endpoint: resolve_endpoint(),
+        endpoint_explicit: false,
         http_addr: default_http_addr(),
         skin: None,
         capture_visible: env_flag_truthy("AGENT_BUDDY_CAPTURE_VISIBLE"),
@@ -246,13 +253,15 @@ fn parse_ensure_opts(args: &[String]) -> Result<CliCommand, String> {
             "--no-guardian" => opts.guardian = false,
             "--endpoint" => {
                 opts.endpoint =
-                    agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?)
+                    agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?);
+                opts.endpoint_explicit = true;
             }
             "--http-addr" => opts.http_addr = take_opt_val(&mut iter, "--http-addr")?,
             "--skin" => opts.skin = Some(take_opt_val(&mut iter, "--skin")?),
             other => {
                 if let Some(v) = other.strip_prefix("--endpoint=") {
                     opts.endpoint = agent_buddy_protocol::expand_tilde(v);
+                    opts.endpoint_explicit = true;
                 } else if let Some(v) = other.strip_prefix("--http-addr=") {
                     opts.http_addr = v.to_owned();
                 } else if let Some(v) = other.strip_prefix("--skin=") {
@@ -269,6 +278,7 @@ fn parse_ensure_opts(args: &[String]) -> Result<CliCommand, String> {
 fn parse_status_opts(args: &[String]) -> Result<CliCommand, String> {
     let mut opts = StatusOptions {
         endpoint: resolve_endpoint(),
+        endpoint_explicit: false,
         http_addr: None,
         json: false,
     };
@@ -279,12 +289,14 @@ fn parse_status_opts(args: &[String]) -> Result<CliCommand, String> {
             "--json" => opts.json = true,
             "--endpoint" => {
                 opts.endpoint =
-                    agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?)
+                    agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?);
+                opts.endpoint_explicit = true;
             }
             "--http-addr" => opts.http_addr = Some(take_opt_val(&mut iter, "--http-addr")?),
             other => {
                 if let Some(v) = other.strip_prefix("--endpoint=") {
                     opts.endpoint = agent_buddy_protocol::expand_tilde(v);
+                    opts.endpoint_explicit = true;
                 } else if let Some(v) = other.strip_prefix("--http-addr=") {
                     opts.http_addr = Some(v.to_owned());
                 } else {
@@ -503,15 +515,20 @@ fn probe_daemon(endpoint: &str) -> Option<PongAck> {
 
 /// Locate a reachable companion daemon for `configured_endpoint`.
 ///
-/// The configured endpoint is authoritative and checked first. Only if it has no
-/// live daemon do we consult the local discovery files written by daemons; every
-/// discovered endpoint is verified with a v2 `Ping` before being returned. This
-/// lets `ensure`/`status` adopt a companion that was started on a different pipe
-/// or socket (for example by `dcc-cua`) while never trusting file contents alone.
-fn discover_reachable_daemon(configured_endpoint: &str) -> Option<DiscoveredDaemon> {
+/// The configured endpoint is always probed first. Discovery files are consulted
+/// only when `allow_discovery` is true: that is the case for the default
+/// endpoint (where `dcc-cua` may have started the companion on a different pipe
+/// or socket) and never for an explicit `--endpoint`, which must keep its
+/// original connect/start semantics. Every discovered endpoint is verified with
+/// a v2 `Ping` before being returned, so file contents alone are never trusted.
+fn discover_reachable_daemon(
+    configured_endpoint: &str,
+    allow_discovery: bool,
+) -> Option<DiscoveredDaemon> {
     discover_reachable_daemon_in(
         &agent_buddy_protocol::resolve_runtime_dir(),
         configured_endpoint,
+        allow_discovery,
     )
 }
 
@@ -519,6 +536,7 @@ fn discover_reachable_daemon(configured_endpoint: &str) -> Option<DiscoveredDaem
 fn discover_reachable_daemon_in(
     discovery_dir: &std::path::Path,
     configured_endpoint: &str,
+    allow_discovery: bool,
 ) -> Option<DiscoveredDaemon> {
     if let Some(pong) = probe_daemon(configured_endpoint) {
         return Some(DiscoveredDaemon {
@@ -526,19 +544,28 @@ fn discover_reachable_daemon_in(
             pong,
         });
     }
-    for endpoint in crate::http::discovered_endpoints_in(discovery_dir, configured_endpoint) {
-        if let Some(pong) = probe_daemon(&endpoint) {
-            return Some(DiscoveredDaemon { endpoint, pong });
+    if allow_discovery {
+        for endpoint in crate::http::discovered_endpoints_in(discovery_dir, configured_endpoint) {
+            if let Some(pong) = probe_daemon(&endpoint) {
+                return Some(DiscoveredDaemon { endpoint, pong });
+            }
         }
     }
     None
 }
 
 fn run_status(opts: StatusOptions) -> i32 {
-    // Resolve the endpoint that actually hosts a live companion. The configured
-    // endpoint is authoritative; discovery files are a verified fallback so a
+    run_status_in(&agent_buddy_protocol::resolve_runtime_dir(), opts)
+}
+
+/// Directory-parametrized form of [`run_status`] so two-endpoint regressions
+/// can supply an isolated discovery directory (also exercised by tests).
+fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
+    // An explicit `--endpoint` is authoritative: only that endpoint is trusted.
+    // For the default endpoint, discovery files are a verified fallback so a
     // daemon started on a different pipe/socket is not reported as absent.
-    let discovered = discover_reachable_daemon(&opts.endpoint);
+    let discovered =
+        discover_reachable_daemon_in(discovery_dir, &opts.endpoint, !opts.endpoint_explicit);
     let (endpoint, pong) = match discovered {
         Some(d) => (d.endpoint, Some(d.pong)),
         None => (opts.endpoint.clone(), None),
@@ -721,12 +748,13 @@ fn background_launch_suppressed() -> bool {
 }
 
 fn run_ensure(opts: EnsureOptions) -> i32 {
-    // Adoption comes first: a companion that is already reachable must be
-    // reported as running even in a headless/suppressed environment (the same
-    // policy the SDK uses — a headless client can attach without starting one).
-    // Discovery files are consulted so a daemon on a non-default pipe/socket is
-    // found instead of being mistaken for an absent service.
-    if let Some(found) = discover_reachable_daemon(&opts.endpoint) {
+    // Adoption comes first: a companion already reachable at the target endpoint
+    // must be reported as running even in a headless/suppressed environment (the
+    // same policy the SDK uses — a headless client can attach without starting
+    // one). For the default endpoint, discovery files find a companion started
+    // on a different pipe/socket. An explicit `--endpoint` is authoritative and
+    // keeps its original connect/start semantics: no cross-endpoint adoption.
+    if let Some(found) = discover_reachable_daemon(&opts.endpoint, !opts.endpoint_explicit) {
         if opts.json {
             println!(
                 "{}",
@@ -1144,6 +1172,70 @@ mod tests {
     }
 
     #[test]
+    fn status_and_ensure_track_explicit_endpoint() {
+        // Without --endpoint, discovery fallback is allowed (implicit/default
+        // endpoint); with --endpoint, the target is authoritative.
+        let status_default = parse_cli_args(
+            ["agent-buddy".into(), "status".into(), "--json".into()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            status_default,
+            CliCommand::Status(StatusOptions {
+                endpoint: resolve_endpoint(),
+                endpoint_explicit: false,
+                http_addr: None,
+                json: true,
+            })
+        );
+
+        let ensure_explicit = parse_cli_args(
+            [
+                "agent-buddy".into(),
+                "ensure".into(),
+                "--endpoint".into(),
+                "/explicit/b.sock".into(),
+            ],
+            false,
+        )
+        .unwrap();
+        match ensure_explicit {
+            CliCommand::Ensure(opts) => {
+                assert_eq!(opts.endpoint, "/explicit/b.sock");
+                assert!(opts.endpoint_explicit);
+            }
+            _ => panic!("expected ensure command"),
+        }
+
+        // The `--endpoint=` form marks the endpoint explicit too, for both
+        // subcommands and both spellings of the value.
+        let status_explicit = parse_cli_args(
+            [
+                "agent-buddy".into(),
+                "status".into(),
+                "--endpoint=/explicit/b.sock".into(),
+            ],
+            false,
+        )
+        .unwrap();
+        match status_explicit {
+            CliCommand::Status(opts) => {
+                assert_eq!(opts.endpoint, "/explicit/b.sock");
+                assert!(opts.endpoint_explicit);
+            }
+            _ => panic!("expected status command"),
+        }
+
+        let ensure_default =
+            parse_cli_args(["agent-buddy".into(), "ensure".into()], false).unwrap();
+        match ensure_default {
+            CliCommand::Ensure(opts) => assert!(!opts.endpoint_explicit),
+            _ => panic!("expected ensure command"),
+        }
+    }
+
+    #[test]
     fn daemon_core_handles_v2_emit_yield_restore_query_and_ping() {
         let renderer = Arc::new(HeadlessRenderer::new());
         let core = DaemonCore::new(renderer.clone());
@@ -1545,16 +1637,70 @@ mod tests {
         assert!(configured_probe.is_none());
         assert!(live_probe.map(|p| p.pid) == Some(std::process::id()));
 
+        // The default endpoint (no explicit --endpoint) may adopt via discovery.
         let disc_dir_probe = disc_dir.clone();
         let cfg_probe = configured_endpoint.clone();
         let found = tokio::task::spawn_blocking(move || {
-            discover_reachable_daemon_in(&disc_dir_probe, &cfg_probe)
+            discover_reachable_daemon_in(&disc_dir_probe, &cfg_probe, true)
         })
         .await
         .unwrap()
         .expect("must discover the live daemon");
         assert_eq!(found.endpoint, live_endpoint);
         assert_eq!(found.pong.protocol_version, PROTOCOL_VERSION);
+
+        // CLI regression: `status` with the implicit/default endpoint adopts the
+        // live daemon found through discovery; `status --endpoint <other>` does
+        // not, even though a discovery record for the live endpoint exists.
+        let disc_dir_status = disc_dir.clone();
+        let implicit_endpoint = configured_endpoint.clone();
+        let implicit_status = tokio::task::spawn_blocking(move || {
+            run_status_in(
+                &disc_dir_status,
+                StatusOptions {
+                    endpoint: implicit_endpoint,
+                    endpoint_explicit: false,
+                    http_addr: None,
+                    json: false,
+                },
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(implicit_status, 0, "implicit endpoint adopts via discovery");
+
+        let disc_dir_explicit = disc_dir.clone();
+        let explicit_endpoint = configured_endpoint.clone();
+        let explicit_status = tokio::task::spawn_blocking(move || {
+            run_status_in(
+                &disc_dir_explicit,
+                StatusOptions {
+                    endpoint: explicit_endpoint,
+                    endpoint_explicit: true,
+                    http_addr: None,
+                    json: false,
+                },
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            explicit_status, 1,
+            "explicit endpoint must not report the other daemon as running"
+        );
+
+        // An explicit --endpoint is authoritative: discovery must not redirect
+        // it to the live daemon on the other endpoint.
+        let disc_dir_explicit_probe = disc_dir.clone();
+        let cfg_explicit = configured_endpoint.clone();
+        assert!(
+            tokio::task::spawn_blocking(move || {
+                discover_reachable_daemon_in(&disc_dir_explicit_probe, &cfg_explicit, false)
+            })
+            .await
+            .unwrap()
+            .is_none()
+        );
 
         // A stale discovery record pointing at a dead endpoint is not adopted.
         let disc_stale = serde_json::json!({
@@ -1577,7 +1723,7 @@ mod tests {
         let cfg_stale = configured_endpoint.clone();
         assert!(
             tokio::task::spawn_blocking(move || {
-                discover_reachable_daemon_in(&disc_dir_stale, &cfg_stale)
+                discover_reachable_daemon_in(&disc_dir_stale, &cfg_stale, true)
             })
             .await
             .unwrap()
