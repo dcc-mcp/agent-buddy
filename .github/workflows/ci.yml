@@ -23,6 +23,7 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -76,6 +77,7 @@ jobs:
   python:
     name: Python (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -88,7 +90,11 @@ jobs:
         with:
           version: "0.9.38"
           cache-key-prefix: "vx-tools-v0.9.38"
-          setup: "true"
+          # The Python lane only needs python + just. Leaving setup disabled
+          # avoids eager-installing the full toolchain (notably Rust via rustup)
+          # on a cold macOS cache, which stalled this job for over an hour.
+          # `vx python` / `vx just` auto-install just the tool they invoke.
+          setup: "false"
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify release identities and archives
         run: vx python scripts/test_package_release.py
@@ -98,6 +104,7 @@ jobs:
   node:
     name: Node.js SDK & Pack (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
