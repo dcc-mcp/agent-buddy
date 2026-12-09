@@ -12,8 +12,9 @@ use std::time::Duration;
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT, DEFAULT_HTTP_ADDR,
-    ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, PongAck,
-    config_flag as env_flag_truthy, resolve_endpoint, resolve_endpoint_with_source,
+    DaemonSnapshot, ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, PongAck,
+    SessionSnapshot, TargetRef, config_flag as env_flag_truthy, resolve_endpoint,
+    resolve_endpoint_with_source,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -50,19 +51,158 @@ pub struct EnsureOptions {
     pub json: bool,
 }
 
-/// Optional CUA host binding echoed in `status --json` so a caller can verify
-/// the companion observes the same bounded session target it is driving.
+/// Optional CUA host binding supplied to `status --target` so a caller can
+/// verify the companion observes the same bounded session target it is driving.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
-    /// Window handle / id; accepts a decimal or `0x`-prefixed hex value.
+    /// Window handle / id in the host's native width (decimal or `0x`-prefixed hex input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hwnd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+}
+
+impl SessionBinding {
+    /// True when no target fields were supplied; such a query has nothing to verify.
+    pub fn is_empty(&self) -> bool {
+        self.session.is_none() && self.pid.is_none() && self.hwnd.is_none() && self.app.is_none()
+    }
+}
+
+/// Outcome of comparing a requested [`SessionBinding`] with the target the
+/// daemon actually reports for that session. The daemon is the source of truth:
+/// a query flag alone is never reported as a match.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum BindingVerification {
+    /// No `--target` was supplied, so there is nothing to compare.
+    NotRequested,
+    /// The daemon reports a matching session and every supplied field agrees.
+    Matched {
+        /// Target as reported by the daemon (never echoed from the query flags).
+        observed_target: TargetRef,
+    },
+    /// The daemon is reachable but reported no evidence for the requested target.
+    Mismatch {
+        /// Human-readable reason the observed state did not match the request.
+        reason: String,
+        /// Target reported by the daemon, when available.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        observed_target: Option<TargetRef>,
+    },
+    /// The daemon could not be reached or did not answer; no claim can be made.
+    Unverifiable {
+        /// Why the daemon state could not be obtained.
+        reason: String,
+    },
+}
+
+/// Compare requested fields against the daemon-reported target for a session.
+/// All comparisons are strict; a field the caller did not supply is ignored.
+fn verify_binding(
+    requested: Option<&SessionBinding>,
+    snapshot: Option<&DaemonSnapshot>,
+) -> BindingVerification {
+    let Some(requested) = requested else {
+        return BindingVerification::NotRequested;
+    };
+    if requested.is_empty() {
+        return BindingVerification::NotRequested;
+    }
+    let Some(snapshot) = snapshot else {
+        return BindingVerification::Unverifiable {
+            reason: "daemon did not return a snapshot".to_owned(),
+        };
+    };
+
+    if let Some(session) = &requested.session {
+        let Some(entry) = snapshot.sessions.iter().find(|s| &s.session == session) else {
+            return BindingVerification::Mismatch {
+                reason: format!("session {session} is not present in the daemon snapshot"),
+                observed_target: None,
+            };
+        };
+        return match observe_target(entry, snapshot) {
+            Some(observed) => match compare_target(requested, observed) {
+                Ok(()) => BindingVerification::Matched {
+                    observed_target: observed.clone(),
+                },
+                Err(reason) => BindingVerification::Mismatch {
+                    reason,
+                    observed_target: Some(observed.clone()),
+                },
+            },
+            None => BindingVerification::Unverifiable {
+                reason: format!("session {session} has no daemon-reported target to compare"),
+            },
+        };
+    }
+
+    // No session was requested: the daemon-wide active focus is the only
+    // remaining source of daemon-reported target evidence.
+    match snapshot.active_focus.as_ref() {
+        Some(observed) => match compare_target(requested, observed) {
+            Ok(()) => BindingVerification::Matched {
+                observed_target: observed.clone(),
+            },
+            Err(reason) => BindingVerification::Mismatch {
+                reason,
+                observed_target: Some(observed.clone()),
+            },
+        },
+        None => BindingVerification::Unverifiable {
+            reason: "daemon reports no active focus target to compare".to_owned(),
+        },
+    }
+}
+
+/// Collect the daemon-reported target for a session from the state tracked by
+/// the reducer, preferring the active interaction, then the session's own
+/// target, then the daemon-wide active focus.
+fn observe_target<'a>(
+    entry: &'a SessionSnapshot,
+    snapshot: &'a DaemonSnapshot,
+) -> Option<&'a TargetRef> {
+    entry
+        .active_interaction
+        .as_ref()
+        .map(|i| &i.target)
+        .or(entry.target.as_ref())
+        .or(snapshot.active_focus.as_ref())
+}
+
+/// Strictly compare every field the caller supplied with the daemon-reported
+/// target; missing or differing evidence is a mismatch, never a match.
+fn compare_target(requested: &SessionBinding, observed: &TargetRef) -> Result<(), String> {
+    if let Some(pid) = requested.pid
+        && observed.pid != Some(pid)
+    {
+        return Err(format!(
+            "pid mismatch: requested {pid}, daemon reports {:?}",
+            observed.pid
+        ));
+    }
+    if let Some(hwnd) = requested.hwnd
+        && observed.hwnd != Some(hwnd)
+    {
+        return Err(format!(
+            "window handle mismatch: requested {hwnd}, daemon reports {:?}",
+            observed.hwnd
+        ));
+    }
+    if let Some(app) = &requested.app
+        && observed.app.as_deref() != Some(app.as_str())
+    {
+        return Err(format!(
+            "app mismatch: requested {app}, daemon reports {:?}",
+            observed.app
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -319,6 +459,14 @@ fn parse_id(value: &str, flag: &str) -> Result<u64, String> {
     parsed.map_err(|_| format!("invalid {flag} id: {value}"))
 }
 
+/// Parse a target numeric id that must fit in `u32`, rejecting overflow instead
+/// of silently truncating (e.g. `4294967297` must not become `1`).
+fn parse_u32_id(value: &str, flag: &str) -> Result<u32, String> {
+    let parsed = parse_id(value, flag)?;
+    u32::try_from(parsed)
+        .map_err(|_| format!("invalid {flag} id: {value} (must be <= {})", u32::MAX))
+}
+
 /// Accumulate `--target` key=value pairs into a [`SessionBinding`].
 fn apply_binding_pair(binding: &mut SessionBinding, pair: &str) -> Result<(), String> {
     let (key, value) = pair
@@ -326,7 +474,7 @@ fn apply_binding_pair(binding: &mut SessionBinding, pair: &str) -> Result<(), St
         .ok_or_else(|| format!("invalid --target pair: {pair} (expected key=value)"))?;
     match key {
         "session" => binding.session = Some(value.to_owned()),
-        "pid" => binding.pid = Some(parse_id(value, "pid")? as u32),
+        "pid" => binding.pid = Some(parse_u32_id(value, "pid")?),
         "hwnd" | "window_id" => binding.hwnd = Some(parse_id(value, "hwnd")?),
         "app" => binding.app = Some(value.to_owned()),
         other => {
@@ -488,7 +636,9 @@ pub fn manifest_json() -> serde_json::Value {
         "session_binding": {
             "status_flag": "--target",
             "json_field": "session_binding",
+            "verification_field": "binding_verification",
             "target_fields": ["session", "pid", "hwnd", "app"],
+            "verification_results": ["not_requested", "matched", "mismatch", "unverifiable"],
         }
     })
 }
@@ -571,9 +721,13 @@ fn print_help(bin_name: &str) {
         --status <STATUS>: {statuses}\n    \
         --role <ROLE>:    {roles}\n\n\
         SESSION BINDING:\n    \
-        status --target session=<ID>,pid=<PID>,hwnd=<HEX_OR_DEC>,app=<NAME> binds the reported\n    \
-        companion state to the CUA host target; echoed in `status --json` as session_binding.\n    \
-        hwnd accepts `0x`-prefixed hex or decimal. Invalid enum values list these candidates.\n\n\
+        status --target session=<ID>,pid=<PID>,hwnd=<HEX_OR_DEC>,app=<NAME> asks the daemon to\n    \
+        verify the companion observes the given CUA host target. `status --json` echoes the\n    \
+        request as session_binding and reports the daemon-derived result in binding_verification\n    \
+        (not_requested | matched | mismatch | unverifiable); only matched confirms the link.\n    \
+        A request is never treated as matched from flags alone; an unreachable daemon yields\n    \
+        unverifiable. hwnd accepts `0x`-prefixed hex or decimal; pid must be <= 4294967295.\n    \
+        Invalid enum values list these candidates.\n\n\
         CONFIGURATION:\n    \
         AGENT_BUDDY_ENDPOINT (native pipe or Unix socket), AGENT_BUDDY_HTTP_ADDR (read-only HTTP),\n    \
         AGENT_BUDDY_HEADLESS, AGENT_BUDDY_DISABLE, AGENT_BUDDY_SKIN. Nonempty AGENT_BUDDY_* values\n    \
@@ -680,6 +834,15 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
     };
 
     if pong.is_none() {
+        // The daemon is offline: no daemon-reported state exists, so a requested
+        // binding can only be "unverifiable", never "matched".
+        let verification = if opts.session_binding.as_ref().is_some_and(|b| !b.is_empty()) {
+            BindingVerification::Unverifiable {
+                reason: "daemon is not reachable at the configured endpoint".to_owned(),
+            }
+        } else {
+            BindingVerification::NotRequested
+        };
         if opts.json {
             let out = json!({
                 "running": false,
@@ -687,16 +850,19 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
                 "protocol_version": PROTOCOL_VERSION,
                 "version": DAEMON_VERSION,
                 "session_binding": opts.session_binding,
+                "binding_verification": verification,
             });
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         } else {
             println!("agent-buddy-daemon: not running (endpoint: {endpoint})");
+            print_binding_verification(&verification);
         }
         return 1;
     }
 
     let client = BuddyClient::try_connect_to(&endpoint);
     let snapshot = client.query_default(None);
+    let verification = verify_binding(opts.session_binding.as_ref(), snapshot.as_ref());
 
     if opts.json {
         let out = json!({
@@ -708,6 +874,7 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
             "pid": pong.as_ref().map(|p| p.pid),
             "http_addr": pong.as_ref().and_then(|p| p.http_addr.clone()).or(opts.http_addr),
             "session_binding": opts.session_binding,
+            "binding_verification": verification,
             "snapshot": snapshot,
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -733,8 +900,27 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
             }
             _ => unreachable!("pong was verified above"),
         }
+        print_binding_verification(&verification);
     }
     0
+}
+
+fn print_binding_verification(verification: &BindingVerification) {
+    match verification {
+        BindingVerification::NotRequested => {}
+        BindingVerification::Matched { observed_target } => {
+            println!("session binding: MATCH (daemon target: {observed_target:?})");
+        }
+        BindingVerification::Mismatch {
+            reason,
+            observed_target,
+        } => {
+            println!("session binding: MISMATCH ({reason}; daemon target: {observed_target:?})");
+        }
+        BindingVerification::Unverifiable { reason } => {
+            println!("session binding: UNVERIFIABLE ({reason})");
+        }
+    }
 }
 
 fn run_emit(opts: EmitOptions) -> i32 {
@@ -1207,7 +1393,7 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_buddy_protocol::{DaemonSnapshot, PongAck, YieldOverlayAck, YieldOverlayRequest};
+    use agent_buddy_protocol::{PongAck, YieldOverlayAck, YieldOverlayRequest};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -1292,6 +1478,10 @@ mod tests {
         assert_eq!(m["enums"]["role"], json!(BuddyRole::value_names()));
         assert_eq!(m["session_binding"]["status_flag"], "--target");
         assert_eq!(m["session_binding"]["json_field"], "session_binding");
+        assert_eq!(
+            m["session_binding"]["verification_field"],
+            "binding_verification"
+        );
     }
 
     #[test]
@@ -1310,6 +1500,7 @@ mod tests {
             .unwrap(),
             CliCommand::Status(StatusOptions {
                 endpoint: resolve_endpoint(),
+                endpoint_explicit: false,
                 http_addr: None,
                 json: true,
                 session_binding: Some(SessionBinding {
@@ -1373,6 +1564,142 @@ mod tests {
             )
             .is_err()
         );
+        // PID must fit in u32; an out-of-range value must be rejected rather
+        // than silently truncated (4294967297 must not become 1).
+        let err = parse_cli_args(
+            [
+                "agent-buddy".into(),
+                "status".into(),
+                "--target".into(),
+                "pid=4294967297".into(),
+            ],
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("pid"), "{err}");
+        assert!(
+            parse_cli_args(
+                [
+                    "agent-buddy".into(),
+                    "status".into(),
+                    "--target".into(),
+                    "pid=0x100000000".into(),
+                ],
+                false,
+            )
+            .is_err()
+        );
+        // The maximum valid u32 PID is still accepted.
+        let CliCommand::Status(opts) = parse_cli_args(
+            [
+                "agent-buddy".into(),
+                "status".into(),
+                "--target".into(),
+                "pid=4294967295".into(),
+            ],
+            false,
+        )
+        .unwrap() else {
+            panic!("expected status");
+        };
+        assert_eq!(opts.session_binding.unwrap().pid, Some(u32::MAX));
+    }
+
+    fn snapshot_with_target(session: &str, target: TargetRef) -> DaemonSnapshot {
+        DaemonSnapshot {
+            protocol_version: PROTOCOL_VERSION,
+            seq: 1,
+            timestamp_ms: 0,
+            yielded: false,
+            aggregate_status: BuddyStatus::Busy,
+            active_focus: None,
+            sessions: vec![SessionSnapshot {
+                session: session.to_owned(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: String::new(),
+                dcc_type: None,
+                status: BuddyStatus::Busy,
+                detail: None,
+                progress: None,
+                orav_phase: None,
+                orav_ok: None,
+                active_interaction: None,
+                target: Some(target),
+                spawned_at_ms: 0,
+                updated_at_ms: 0,
+            }],
+            recent_events: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn binding_verification_distinguishes_match_mismatch_and_unverifiable() {
+        let daemon_target = TargetRef {
+            pid: Some(1234),
+            hwnd: Some(0x1A2B),
+            app: Some("maya".to_owned()),
+            ..Default::default()
+        };
+        let snapshot = snapshot_with_target("cua-42", daemon_target.clone());
+
+        // A matching request is verified from daemon-reported state, and the
+        // reported target (not the query flags) is what gets surfaced.
+        let request = SessionBinding {
+            session: Some("cua-42".to_owned()),
+            pid: Some(1234),
+            hwnd: Some(0x1A2B),
+            app: Some("maya".to_owned()),
+        };
+        let verification = verify_binding(Some(&request), Some(&snapshot));
+        assert_eq!(
+            verification,
+            BindingVerification::Matched {
+                observed_target: daemon_target.clone()
+            }
+        );
+
+        // The daemon is the source of truth: echoing the query alone is not a
+        // match when the reported pid/window differs.
+        let wrong_pid = SessionBinding {
+            pid: Some(9999),
+            ..request.clone()
+        };
+        let verification = verify_binding(Some(&wrong_pid), Some(&snapshot));
+        assert!(matches!(verification, BindingVerification::Mismatch { .. }));
+
+        let wrong_window = SessionBinding {
+            hwnd: Some(0xDEAD),
+            ..request.clone()
+        };
+        let verification = verify_binding(Some(&wrong_window), Some(&snapshot));
+        assert!(matches!(verification, BindingVerification::Mismatch { .. }));
+
+        // A session the daemon does not report cannot be confirmed.
+        let unknown_session = SessionBinding {
+            session: Some("does-not-exist".to_owned()),
+            ..request.clone()
+        };
+        let verification = verify_binding(Some(&unknown_session), Some(&snapshot));
+        assert!(matches!(verification, BindingVerification::Mismatch { .. }));
+
+        // No snapshot (daemon unreachable / no answer) is explicitly
+        // unverifiable, never a match.
+        let verification = verify_binding(Some(&request), None);
+        assert!(matches!(
+            verification,
+            BindingVerification::Unverifiable { .. }
+        ));
+
+        // With no --target there is nothing to verify.
+        assert_eq!(
+            verify_binding(None, Some(&snapshot)),
+            BindingVerification::NotRequested
+        );
+        assert_eq!(
+            verify_binding(Some(&SessionBinding::default()), Some(&snapshot)),
+            BindingVerification::NotRequested
+        );
     }
 
     #[test]
@@ -1432,6 +1759,7 @@ mod tests {
                 endpoint_explicit: false,
                 http_addr: None,
                 json: true,
+                session_binding: None,
             })
         );
 
@@ -1957,6 +2285,7 @@ mod tests {
                     endpoint_explicit: false,
                     http_addr: None,
                     json: false,
+                    session_binding: None,
                 },
             )
         })
@@ -1974,6 +2303,7 @@ mod tests {
                     endpoint_explicit: true,
                     http_addr: None,
                     json: false,
+                    session_binding: None,
                 },
             )
         })
@@ -2005,6 +2335,7 @@ mod tests {
                         endpoint_explicit: env_explicit,
                         http_addr: None,
                         json: false,
+                        session_binding: None,
                     },
                 )
             })
