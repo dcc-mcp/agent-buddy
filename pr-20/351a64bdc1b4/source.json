@@ -1,0 +1,14 @@
+{
+  "source": "351a64bdc1b4355a6c4d8e94f88f3d89ae873784",
+  "cua_source": "f6cc881d6fc15e98906ac96085b49885401cd091",
+  "native_application": "Maya 2022",
+  "capture": "project DCC-CUA",
+  "video_scope": "companion overlay only",
+  "codec": "VP9",
+  "duration_ms": 17000,
+  "files": {
+    "pr-demo.webm": "cd8f40f6588a8be1798cc160744d836f4e0282cb6a6f7e4f8af5d8b6bc8471ed",
+    "cover.png": "cd3bab3c00c708bb44bd177fd7f11dc9a65ace94800984fd2f626cdb7b0f76a2",
+    "native-tool.png": "150f2c657c523cec2256ca457823e41a4716ad02378c89fda0543d8bc8a4da32"
+  }
+}
