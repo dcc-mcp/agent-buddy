@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use super::behavior::RestPose;
 use agent_buddy_protocol::skin::{SwarmBodyShape, SwarmGoopMood, SwarmSkinSpec};
 use serde::Deserialize;
 use tiny_skia::{
@@ -1981,6 +1982,24 @@ pub fn render_fold_dango_pixmap(
     origin_y: f32,
     params: &FoldDangoRenderParams<'_>,
 ) {
+    draw_fold_pose(
+        pack,
+        pixmap,
+        origin_x,
+        origin_y,
+        params,
+        RestPose::default(),
+    );
+}
+
+fn draw_fold_pose(
+    pack: &CompiledDesignPack,
+    pixmap: &mut PixmapMut<'_>,
+    origin_x: f32,
+    origin_y: f32,
+    params: &FoldDangoRenderParams<'_>,
+    pose: RestPose,
+) {
     let r = params.radius;
     let op = params.opacity.clamp(0.0, 1.0);
     if r < 2.0 || op <= 0.02 {
@@ -2020,7 +2039,9 @@ pub fn render_fold_dango_pixmap(
             .pre_rotate(-theta_deg)
             .pre_scale(r * sx, r * sy)
     } else {
-        Transform::from_row(r * sx, 0.0, 0.0, r * sy, local_cx, local_cy)
+        Transform::from_translate(local_cx, local_cy)
+            .pre_rotate(pose.tilt)
+            .pre_scale(r * sx / (1.0 + pose.stretch), r * sy * (1.0 + pose.stretch))
     };
     let contour_w = (fold.outline_width_r * r).clamp(1.15 * params.scale, 3.2 * params.scale);
 
@@ -2383,7 +2404,8 @@ pub fn render_fold_dango_pixmap(
             }
             "paws" => {
                 render_fold_paws_pixmap(
-                    pack, pixmap, origin_x, origin_y, params, role_tok, paw_rgb, ink_rgb, contour_w,
+                    pack, pixmap, origin_x, origin_y, params, role_tok, paw_rgb, ink_rgb,
+                    contour_w, pose,
                 );
             }
             _ => {}
@@ -2402,6 +2424,7 @@ fn render_fold_paws_pixmap(
     paw_rgb: (u8, u8, u8),
     ink_rgb: (u8, u8, u8),
     contour_w: f32,
+    pose: RestPose,
 ) {
     let fold = &pack.family.geometry.fold;
     let desk = &pack.family.desk;
@@ -2575,6 +2598,9 @@ fn render_fold_paws_pixmap(
             py += (params.anim_phase * 1.0 + idx as f32 * 0.9).sin() * r * 0.06;
         }
 
+        px += pose.paws[idx][0] * r;
+        py += pose.paws[idx][1] * r;
+
         // Data-driven `paw-smear` crescent from `effects.v1.json` during active reach/strike!
         if smear_strength > 0.22 {
             let frame_idx = ((params.elapsed_secs * 10.0) as usize) % 3;
@@ -2628,9 +2654,13 @@ fn render_fold_paws_pixmap(
 
 /// Render a **Fold Clay Dango** onto the Windows premultiplied-BGRA32 `Canvas`.
 #[cfg(windows)]
-pub(crate) fn render_fold_dango(canvas: &mut Canvas<'_>, params: &FoldDangoRenderParams<'_>) {
+pub(crate) fn render_fold_dango(
+    canvas: &mut Canvas<'_>,
+    params: &FoldDangoRenderParams<'_>,
+    pose: RestPose,
+) {
     let pack = current_design_pack();
-    render_fold_dango_with_pack(canvas, &pack, params);
+    render_fold_dango_with_pack(canvas, &pack, params, pose);
 }
 
 #[cfg(windows)]
@@ -2638,6 +2668,7 @@ pub(crate) fn render_fold_dango_with_pack(
     canvas: &mut Canvas<'_>,
     pack: &CompiledDesignPack,
     params: &FoldDangoRenderParams<'_>,
+    pose: RestPose,
 ) {
     let r = params.radius;
     if r < 2.0 || params.opacity <= 0.02 {
@@ -2683,7 +2714,7 @@ pub(crate) fn render_fold_dango_with_pack(
         y0.floor() as i32,
         x1.ceil() as i32,
         y1.ceil() as i32,
-        |pixmap, ox, oy| render_fold_dango_pixmap(pack, pixmap, ox, oy, params),
+        |pixmap, ox, oy| draw_fold_pose(pack, pixmap, ox, oy, params, pose),
     );
 }
 

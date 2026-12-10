@@ -2003,8 +2003,11 @@ impl NativeOverlayRenderer {
                 BuddyStatus::Busy if waiting_for_result => (
                     // Waiting for a response is not an input operation.
                     SwarmCursorTool::Pointer,
-                    SwarmCursorEffect::Pulse,
-                    None,
+                    SwarmCursorEffect::None,
+                    Some(agent_buddy_protocol::skin::SwarmSignalSlot {
+                        impression: agent_buddy_protocol::skin::SwarmCursorImpression::Wait,
+                        ..Default::default()
+                    }),
                     Vec::new(),
                     None,
                     None,
@@ -2736,7 +2739,11 @@ mod tests {
         let waiting = NativeOverlayRenderer::session_to_cursor_event(&session);
         assert_eq!(waiting.tool, SwarmCursorTool::Pointer);
         assert_eq!(waiting.mood, Some(SwarmGoopMood::Look));
-        assert_eq!(waiting.effect, SwarmCursorEffect::Pulse);
+        assert_eq!(waiting.effect, SwarmCursorEffect::None);
+        assert_eq!(
+            waiting.signal.unwrap().impression,
+            agent_buddy_protocol::skin::SwarmCursorImpression::Wait
+        );
         assert_eq!(waiting.verb.as_deref(), Some("Waiting for application"));
         assert_eq!(waiting.progress, None);
         session.orav_phase = Some(agent_buddy_protocol::OravPhase::Act);

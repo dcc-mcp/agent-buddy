@@ -21,6 +21,7 @@ use agent_buddy_protocol::skin::{
     SwarmParticleKind, SwarmSkinSpec, SwarmSpriteAtlas,
 };
 
+use super::behavior::{RestContext, RestPose};
 use super::canvas::{Canvas, CursorTextLayout, Rgba};
 use super::sprites::SpriteCache;
 use super::state::{ActiveSwarmCursor, resolve_pill_repulsion};
@@ -409,6 +410,7 @@ fn rgb_f32(rgb: (u8, u8, u8)) -> [f32; 3] {
 }
 
 struct CompanionNode {
+    rest_pose: RestPose,
     cx: f32,
     cy: f32,
     r: f32,
@@ -476,6 +478,11 @@ impl CompanionNode {
         let spd = vx.hypot(vy);
         let hover_amp = skin.motion.hover_amp;
         let hop_h = skin.motion.hop_height;
+        let rest_pose = c
+            .rest
+            .pose(skin.motion.idle_animation != SwarmIdleAnimation::Still && spd < 24.0);
+        cx += rest_pose.offset[0] * base_r;
+        cy += rest_pose.offset[1] * base_r;
 
         // Declarative idle & celebration choreography driven by `skin.motion`!
         let mut hop_stretch = 1.0f32;
@@ -620,6 +627,7 @@ impl CompanionNode {
         );
 
         Self {
+            rest_pose,
             cx,
             cy,
             r,
@@ -1417,6 +1425,7 @@ pub(crate) fn draw_goop_scene_with_context(
                 && !long_progress
                 && !dual_paw_wire_active
                 && !is_search_or_scan
+                && c.rest.context != RestContext::Observing
                 && c.dock_slot.is_none()
                 && c.mood != SwarmGoopMood::Idle
                 && matches!(
@@ -1623,10 +1632,18 @@ pub(crate) fn draw_goop_scene_with_context(
                     opacity: node.opacity,
                     scale,
                     mood: c.mood,
-                    look_dx: c.look_dx,
-                    look_dy: c.look_dy,
+                    look_dx: if c.look_at.is_none() {
+                        node.rest_pose.gaze.map_or(c.look_dx, |g| g[0])
+                    } else {
+                        c.look_dx
+                    },
+                    look_dy: if c.look_at.is_none() {
+                        node.rest_pose.gaze.map_or(c.look_dy, |g| g[1])
+                    } else {
+                        c.look_dy
+                    },
                     gaze_strength: node.gaze_strength,
-                    blink: natural_blink,
+                    blink: natural_blink || node.rest_pose.blink,
                     anim_phase: c.anim_phase,
                     elapsed_secs: c.elapsed_secs,
                     celebrate_age: c.celebrate_age,
@@ -1645,6 +1662,7 @@ pub(crate) fn draw_goop_scene_with_context(
                     landing_squash_age: c.landing_squash_age,
                     desk_mouse_cue,
                 },
+                node.rest_pose,
             );
         }
     }
@@ -2770,7 +2788,12 @@ fn draw_activity_effect(
             // The content stays readable: there is no filled viewport overlay.
             let w = canvas.width as f32;
             let h = canvas.height as f32;
-            let beat = 0.5 + 0.5 * (t * 2.6).sin();
+            let Some(progress) = c.scan_progress else {
+                return;
+            };
+            let beat = (progress * std::f32::consts::PI).sin();
+            let op = op * ((1.0 - progress) * 6.0).min(1.0);
+
             let gap = (6.0 + (1.0 - beat) * 5.0) * scale;
             let arm = (18.0 + beat * 8.0) * scale;
             let th = (2.6 * scale).max(2.0);
@@ -2780,7 +2803,7 @@ fn draw_activity_effect(
             // `f32 -> i32` conversion there and overflow `max_x + 1` in debug
             // builds, or produce invalid dirty bounds. Normalize first so all
             // downstream integer bounds arithmetic stays within the canvas.
-            let [raw_x, raw_y, raw_w, raw_h] = c.highlight_rect.unwrap_or([
+            let [raw_x, raw_y, raw_w, raw_h] = c.scan_bounds.or(c.highlight_rect).unwrap_or([
                 gap,
                 gap,
                 (w - gap * 2.0).max(1.0),
@@ -2814,7 +2837,33 @@ fn draw_activity_effect(
                 canvas.draw_line(x0, y0, x0 + sx * arm, y0, th, cyan);
                 canvas.draw_line(x0, y0, x0, y0 + sy * arm, th, cyan);
             }
-            let scan_y = y + height * ((t * 1.15).fract());
+            let scan_y = y + height * progress;
+            // Short segments keep raster work proportional to ray length on large monitors.
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                canvas.draw_dashed_line(
+                    node.cx,
+                    node.cy,
+                    x + width * fraction,
+                    scan_y,
+                    (0.8 * scale).max(0.7),
+                    12.0 * scale,
+                    2.0 * scale,
+                    Rgba::new(34, 204, 246, (38.0 * op) as u8),
+                );
+            }
+            for index in 1..=3 {
+                let trail_y = scan_y - index as f32 * 5.0 * scale;
+                if trail_y >= y {
+                    canvas.draw_line(
+                        x,
+                        trail_y,
+                        x + width,
+                        trail_y,
+                        scale.max(0.8),
+                        Rgba::new(24, 200, 244, ((52.0 / index as f32) * op) as u8),
+                    );
+                }
+            }
             canvas.draw_line(
                 x,
                 scan_y,

@@ -6,6 +6,7 @@
 //! pulse ripples, motion trails, and rubber-band guides — with zero blocking on
 //! the caller's execution hot path.
 
+pub mod behavior;
 #[cfg(windows)]
 pub(crate) mod canvas;
 pub mod config;
