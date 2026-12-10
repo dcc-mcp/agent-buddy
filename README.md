@@ -5,9 +5,12 @@ Agent Buddy lets a program show what its agents are doing without embedding a re
 ## Daemon update status
 
 Run `agent-buddy status --json` to compare the running daemon's `version` with
-the CLI's `installed_version`. When `restart_recommended` is true, let active
-work finish before restarting the daemon to use the installed executable.
-The status command leaves the running daemon in place.
+`installed_version`, the version of the daemon executable a restart would launch
+(honoring `AGENT_BUDDY_DAEMON_BIN`). When `restart_recommended` is true, let
+active work finish before restarting the daemon to use that executable. If the
+selected executable's version cannot be determined, `installed_version` is
+`unknown` and no restart is recommended. The status command leaves the running
+daemon in place.
 
 For a DCCMCP-managed `agent-buddy` installation, use `dccmcp components status
 agent-buddy --output json` to inspect the package. If the CLI supports
