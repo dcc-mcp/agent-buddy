@@ -1,0 +1,17 @@
+{
+  "agent_buddy": "afa6563104ca7b8714c0fe96ec14845d1b82d664",
+  "dcc_cua": "95c9494928f994f8704d5250ad1f73bc15c84991",
+  "stagecut": "e4757f52162b5480cd6ec4eaad2d56003de12a7b",
+  "host": "Maya 2022",
+  "resident_worker": "0.2.2",
+  "mode": "Existing worker adoption and native host actions. The resident overlay is excluded from capture.",
+  "simultaneous_ensure_requests": 8,
+  "distinct_worker_pids": 1,
+  "raw_frames_checked": 257,
+  "export_frames": 215,
+  "files": {
+    "maya-owner.webm": "f38af38455241faafbbd632252365b2b206b0a3b366997600ad52e015ae938ec",
+    "maya-owner.mp4": "934b9d63b2b6fef3b77d54b6c62cbe3c116ed1ec3180a286af1b76877eeabc7d",
+    "cover.png": "0022a6dfd5c2301b7bcdc672ed2a9d0dfd235183995f939fddb0b3f814712e48"
+  }
+}
