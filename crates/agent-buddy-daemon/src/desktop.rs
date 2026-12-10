@@ -21,7 +21,16 @@ pub(crate) struct DesktopLease {
     #[cfg(windows)]
     _handle: std::os::windows::io::OwnedHandle,
     #[cfg(not(windows))]
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl Drop for DesktopLease {
+    fn drop(&mut self) {
+        // Release the open-file-description lock even if a concurrently forked child
+        // briefly holds the same descriptor before exec closes its inherited copy.
+        let _ = self.file.unlock();
+    }
 }
 
 impl DesktopLease {
@@ -58,7 +67,7 @@ impl DesktopLease {
                 .open(path)?;
             file.try_lock()?;
             // Leave the inode in place so a later claimant cannot lock a different file.
-            Ok(Self { _file: file })
+            Ok(Self { file })
         }
     }
 }
