@@ -25,13 +25,15 @@ impl BannerAvatar {
     #[must_use]
     pub const fn from_activity(activity: BannerActivity, motion_enabled: bool) -> Self {
         let expression = match activity {
-            BannerActivity::Connecting => AvatarExpression::WaitingForApplication,
+            BannerActivity::Connecting | BannerActivity::Waiting => {
+                AvatarExpression::WaitingForApplication
+            }
             BannerActivity::Observing | BannerActivity::Recording => AvatarExpression::Observing,
             BannerActivity::PointerInput
             | BannerActivity::KeyboardInput
             | BannerActivity::Navigating
             | BannerActivity::Operating => AvatarExpression::Working,
-            BannerActivity::Ready | BannerActivity::Waiting => AvatarExpression::Ready,
+            BannerActivity::Ready => AvatarExpression::Ready,
             BannerActivity::Stopping => AvatarExpression::Stopping,
         };
         Self {

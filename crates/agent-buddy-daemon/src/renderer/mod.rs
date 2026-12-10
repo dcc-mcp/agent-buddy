@@ -1683,9 +1683,15 @@ impl NativeOverlayRenderer {
                 .detail
                 .as_deref()
                 .is_some_and(Self::is_silent_background_rpc);
+        let waiting_for_result = session.status == BuddyStatus::Busy
+            && session.active_interaction.is_none()
+            && session.orav_phase == Some(agent_buddy_protocol::OravPhase::Verify)
+            && session.orav_ok.is_none();
 
         let mood = if silent_rpc_only {
             SwarmGoopMood::Idle
+        } else if waiting_for_result {
+            SwarmGoopMood::Look
         } else {
             match session.status {
                 BuddyStatus::Idle => SwarmGoopMood::Idle,
@@ -1979,6 +1985,14 @@ impl NativeOverlayRenderer {
                     None,
                     None,
                 ),
+                BuddyStatus::Busy if waiting_for_result => (
+                    SwarmCursorTool::Inspect,
+                    SwarmCursorEffect::Pulse,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                ),
                 _ => (
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
@@ -1998,6 +2012,8 @@ impl NativeOverlayRenderer {
         let display_label = Self::humanize_session_label(session);
         let display_verb = if silent_rpc_only {
             None
+        } else if waiting_for_result {
+            Some("Waiting for application".to_owned())
         } else {
             Self::humanize_detail_verb(session.detail.as_deref(), session.status)
         };
@@ -2587,12 +2603,55 @@ mod tests {
             AvatarExpression::WaitingForApplication
         );
         assert_eq!(observing.expression, AvatarExpression::Observing);
+        let waiting = BannerAvatar::from_activity(BannerActivity::Waiting, true);
+        assert_eq!(waiting.expression, AvatarExpression::WaitingForApplication);
+        assert!(waiting.animate);
         assert_eq!(connecting.pose(220), [1, -2]);
         assert_eq!(observing.pose(450), [-2, 0]);
         assert_eq!(observing.pose(1600), [2, 0]);
         assert_eq!(
             BannerAvatar::from_activity(BannerActivity::Observing, false).pose(u64::MAX),
             [0, 0]
+        );
+    }
+
+    #[test]
+    fn pending_verification_is_visibly_distinct_from_running_or_finished_work() {
+        let mut session = SessionSnapshot {
+            session: "publish".into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "Publisher".into(),
+            dcc_type: Some("maya".into()),
+            status: BuddyStatus::Busy,
+            detail: Some("publish".into()),
+            progress: None,
+            orav_phase: Some(agent_buddy_protocol::OravPhase::Verify),
+            orav_ok: None,
+            active_interaction: None,
+            target: Some(TargetRef {
+                hwnd: Some(42),
+                ..Default::default()
+            }),
+            spawned_at_ms: 1,
+            updated_at_ms: 2,
+        };
+        let waiting = NativeOverlayRenderer::session_to_cursor_event(&session);
+        assert_eq!(waiting.mood, Some(SwarmGoopMood::Look));
+        assert_eq!(waiting.effect, SwarmCursorEffect::Pulse);
+        assert_eq!(waiting.verb.as_deref(), Some("Waiting for application"));
+        assert_eq!(waiting.progress, None);
+        session.orav_phase = Some(agent_buddy_protocol::OravPhase::Act);
+        assert_eq!(
+            NativeOverlayRenderer::session_to_cursor_event(&session).mood,
+            Some(SwarmGoopMood::Work)
+        );
+        session.status = BuddyStatus::Done;
+        session.orav_phase = Some(agent_buddy_protocol::OravPhase::Verify);
+        session.orav_ok = Some(true);
+        assert_eq!(
+            NativeOverlayRenderer::session_to_cursor_event(&session).mood,
+            Some(SwarmGoopMood::Happy)
         );
     }
 
