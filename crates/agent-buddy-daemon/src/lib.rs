@@ -891,13 +891,81 @@ fn report_endpoint_conflict(opts: &EnsureOptions, owner: &DiscoveredDaemon) -> i
     1
 }
 
+fn newer_executable_version(installed: &str, running: &str) -> bool {
+    match (
+        semver::Version::parse(installed),
+        semver::Version::parse(running),
+    ) {
+        (Ok(installed), Ok(running)) => installed > running,
+        _ => false,
+    }
+}
+
+/// Version of the daemon executable a restart would launch. A restart uses
+/// [`resolve_daemon_binary_path`], which may be redirected by
+/// `AGENT_BUDDY_DAEMON_BIN`; the CLI's compile-time `DAEMON_VERSION` is not a
+/// proxy for that file. Query the selected binary for its own version. The last
+/// whitespace-delimited token is accepted so both `agent-buddy-daemon 0.3.0`
+/// and a bare `0.3.0` are understood. Returns `None` when the binary cannot be
+/// run or reports no parseable version, so callers report "unknown" and never
+/// recommend a restart based on a guess.
+fn query_daemon_binary_version(binary: &std::path::Path) -> Option<String> {
+    let output = std::process::Command::new(binary)
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_reported_daemon_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Extract a parseable semantic version from a `--version` response. The last
+/// whitespace-delimited token is used so both `<name> <version>` and a bare
+/// `<version>` are understood.
+fn parse_reported_daemon_version(text: &str) -> Option<String> {
+    let token = text.split_whitespace().last()?;
+    semver::Version::parse(token).ok()?;
+    Some(token.to_owned())
+}
+
+/// Resolve the selected daemon executable and its version, parametrized over
+/// the environment reader and version query so tests can inject an overridden
+/// binary and its reported version without spawning a real process.
+fn installed_daemon_version_in(
+    read: impl Fn(&str) -> Option<String>,
+    query: impl Fn(&std::path::Path) -> Option<String>,
+) -> Option<String> {
+    let binary = resolve_daemon_binary_path_in(read);
+    query(&binary)
+}
+
 fn run_status(opts: StatusOptions) -> i32 {
     run_status_in(&agent_buddy_protocol::resolve_runtime_dir(), opts)
 }
 
 /// Directory-parametrized form of [`run_status`] so two-endpoint regressions
 /// can supply an isolated discovery directory (also exercised by tests).
+/// Resolves the version of the daemon executable a restart would launch and
+/// delegates to the injectable form.
 fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
+    let installed = installed_daemon_version_in(
+        agent_buddy_protocol::config_env,
+        query_daemon_binary_version,
+    );
+    run_status_with_installed_version_in(discovery_dir, opts, installed)
+}
+
+/// Core of `status`, parametrized over the installed daemon version so tests
+/// can inject a known value without spawning the selected binary. `None` means
+/// the installed version could not be determined: it is reported as "unknown"
+/// and never triggers a restart recommendation.
+fn run_status_with_installed_version_in(
+    discovery_dir: &std::path::Path,
+    opts: StatusOptions,
+    installed_version: Option<String>,
+) -> i32 {
+    let installed = installed_version.as_deref().unwrap_or("unknown");
     // An explicit `--endpoint` is authoritative: only that endpoint is trusted.
     // For the default endpoint, discovery files are a verified fallback so a
     // daemon started on a different pipe/socket is not reported as absent.
@@ -924,6 +992,8 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
                 "endpoint": endpoint,
                 "protocol_version": PROTOCOL_VERSION,
                 "version": DAEMON_VERSION,
+                "installed_version": installed,
+                "restart_recommended": false,
                 "session_binding": opts.session_binding,
                 "binding_verification": verification,
             });
@@ -938,6 +1008,10 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
     let client = BuddyClient::try_connect_to(&endpoint);
     let snapshot = client.query_default(None);
     let verification = verify_binding(opts.session_binding.as_ref(), snapshot.as_ref());
+    let running = pong.as_ref().expect("reachable daemon").version.as_str();
+    let restart_recommended = installed_version
+        .as_deref()
+        .is_some_and(|v| newer_executable_version(v, running));
 
     if opts.json {
         let out = json!({
@@ -945,7 +1019,9 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
             "endpoint": endpoint,
             "discovered": endpoint != opts.endpoint,
             "protocol_version": pong.as_ref().map_or(PROTOCOL_VERSION, |p| p.protocol_version),
-            "version": pong.as_ref().map_or(DAEMON_VERSION, |p| p.version.as_str()),
+            "version": running,
+            "installed_version": installed,
+            "restart_recommended": restart_recommended,
             "pid": pong.as_ref().map(|p| p.pid),
             "http_addr": pong.as_ref().and_then(|p| p.http_addr.clone()).or(opts.http_addr),
             "session_binding": opts.session_binding,
@@ -954,7 +1030,7 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
-        match (pong, snapshot) {
+        match (&pong, snapshot) {
             (Some(p), Some(s)) => {
                 println!(
                     "agent-buddy-daemon v{} (protocol v{}, pid {}, endpoint {}, http {:?}): {} active session(s), seq={}",
@@ -974,6 +1050,11 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
                 );
             }
             _ => unreachable!("pong was verified above"),
+        }
+        if restart_recommended {
+            println!(
+                "Agent Buddy v{installed} is installed; the daemon is still running v{running}. Restart the daemon when active work is finished to use the installed version."
+            );
         }
         print_binding_verification(&verification);
     }
@@ -1083,7 +1164,14 @@ fn configure_detached_no_window(cmd: &mut std::process::Command) {
 }
 
 fn resolve_daemon_binary_path() -> std::path::PathBuf {
-    if let Some(explicit) = agent_buddy_protocol::config_env("AGENT_BUDDY_DAEMON_BIN") {
+    resolve_daemon_binary_path_in(agent_buddy_protocol::config_env)
+}
+
+/// Env-reader-parametrized form of [`resolve_daemon_binary_path`] so `status`
+/// resolves the exact executable the launcher would use, and tests can inject
+/// the `AGENT_BUDDY_DAEMON_BIN` override without mutating process environment.
+fn resolve_daemon_binary_path_in(read: impl Fn(&str) -> Option<String>) -> std::path::PathBuf {
+    if let Some(explicit) = read("AGENT_BUDDY_DAEMON_BIN") {
         let p = std::path::PathBuf::from(explicit.trim());
         if p.exists() {
             return p;
@@ -1533,6 +1621,107 @@ mod tests {
         assert_ne!(a, "agent-buddy");
         assert_ne!(a, sidecar_service_name("/example/agent-b.sock"));
         assert_eq!(a, sidecar_service_name("/example/agent-a.sock"));
+    }
+
+    #[test]
+    fn pending_restart_requires_a_newer_compatible_version_string() {
+        assert!(newer_executable_version("1.10.0", "1.9.0"));
+        assert!(!newer_executable_version("1.9.0", "1.10.0"));
+        assert!(!newer_executable_version("1.10.0", "1.10.0"));
+        assert!(!newer_executable_version("1.10.0", "unknown"));
+    }
+
+    #[test]
+    fn daemon_bin_override_selects_an_existing_executable() {
+        // An existing override is selected; a missing or nonexistent override
+        // falls back to normal sibling/name resolution. The canonical-to-legacy
+        // spelling fallback itself is config_env's responsibility.
+        let dir = std::env::temp_dir();
+        let fake = dir.join(format!("agent-buddy-test-bin-{}", std::process::id()));
+        std::fs::write(&fake, b"not-executable").unwrap();
+        let fake_path = fake.to_string_lossy().into_owned();
+
+        let read_override =
+            |key: &str| (key == "AGENT_BUDDY_DAEMON_BIN").then(|| fake_path.clone());
+        assert_eq!(resolve_daemon_binary_path_in(read_override), fake);
+
+        let read_missing = |key: &str| {
+            (key == "AGENT_BUDDY_DAEMON_BIN")
+                .then(|| dir.join("does-not-exist").to_string_lossy().into_owned())
+        };
+        assert_ne!(resolve_daemon_binary_path_in(read_missing), fake);
+
+        let _ = std::fs::remove_file(&fake);
+    }
+
+    #[test]
+    fn installed_version_uses_the_selected_binary_not_the_cli_constant() {
+        // With a DAEMON_BIN override, the restarted daemon uses that binary's
+        // version, not the CLI's compile-time DAEMON_VERSION. An older selected
+        // binary must not be reported as an upgrade target.
+        let dir = std::env::temp_dir();
+        let fake = dir.join(format!(
+            "agent-buddy-test-version-bin-{}",
+            std::process::id()
+        ));
+        std::fs::write(&fake, b"stub").unwrap();
+        let fake_path = fake.to_string_lossy().into_owned();
+        let read = |key: &str| (key == "AGENT_BUDDY_DAEMON_BIN").then(|| fake_path.clone());
+
+        // The selected binary reports 0.2.0 while the CLI is newer: status must
+        // take 0.2.0 as installed_version and not recommend a restart when the
+        // running daemon already matches it.
+        let installed = installed_daemon_version_in(read, |binary| {
+            assert_eq!(binary, &fake);
+            Some("0.2.0".to_owned())
+        });
+        assert_eq!(installed.as_deref(), Some("0.2.0"));
+        assert_ne!(installed.as_deref(), Some(DAEMON_VERSION));
+        assert!(
+            !installed
+                .as_deref()
+                .is_some_and(|v| newer_executable_version(v, "0.2.0"))
+        );
+
+        let _ = std::fs::remove_file(&fake);
+    }
+
+    #[test]
+    fn unknown_installed_version_never_recommends_restart() {
+        let dir = std::env::temp_dir();
+        let fake = dir.join(format!(
+            "agent-buddy-test-unknown-bin-{}",
+            std::process::id()
+        ));
+        std::fs::write(&fake, b"stub").unwrap();
+        let fake_path = fake.to_string_lossy().into_owned();
+        let read = |key: &str| (key == "AGENT_BUDDY_DAEMON_BIN").then(|| fake_path.clone());
+
+        // A selected binary whose version cannot be determined reports "unknown".
+        let installed = installed_daemon_version_in(read, |_| None);
+        assert!(installed.is_none());
+        assert!(
+            !installed
+                .as_deref()
+                .is_some_and(|v| newer_executable_version(v, "0.1.0"))
+        );
+
+        let _ = std::fs::remove_file(&fake);
+    }
+
+    #[test]
+    fn version_query_parses_last_token_and_rejects_bad_output() {
+        // The version is the last whitespace token; a bare version also works.
+        assert_eq!(
+            parse_reported_daemon_version("agent-buddy-daemon 1.2.3\n"),
+            Some("1.2.3".to_owned())
+        );
+        assert_eq!(
+            parse_reported_daemon_version("1.2.3"),
+            Some("1.2.3".to_owned())
+        );
+        assert_eq!(parse_reported_daemon_version("garbage\n"), None);
+        assert_eq!(parse_reported_daemon_version(""), None);
     }
 
     #[test]

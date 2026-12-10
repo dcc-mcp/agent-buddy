@@ -15,8 +15,9 @@
   "dependencyDashboard": true,
   "packageRules": [
     {
-      "description": "Consolidate internal ipckit updates into an off-peak PR with a 2-hour stabilization window",
+      "description": "Consolidate internal sidecarkit and ipckit updates into an off-peak PR with a 2-hour stabilization window",
       "matchPackageNames": [
+        "sidecarkit",
         "ipckit",
         "loonghao/ipckit"
       ],
@@ -26,6 +27,13 @@
       ],
       "minimumReleaseAge": "2 hours",
       "prPriority": 10,
+      "automerge": false
+    },
+    {
+      "description": "Open a dependency PR for released Sidecarkit updates",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["sidecarkit"],
+      "rangeStrategy": "bump",
       "automerge": false
     }
   ]
