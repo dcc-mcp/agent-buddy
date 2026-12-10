@@ -1,0 +1,32 @@
+{
+  "agent_buddy": "057a9cb72b90e3a8a2d778390f77fd282f76fed2",
+  "dcc_cua": "95c9494928f994f8704d5250ad1f73bc15c84991",
+  "stagecut": "e4757f52162b5480cd6ec4eaad2d56003de12a7b",
+  "host_source": "StageCut recording of Maya 2022",
+  "mode": "Renderer replay from observed status changes and window/control bounds. The new native daemon was not installed for this recording.",
+  "sampling": "Recorded application clock resampled to the captured video length. Text is laid out from the renderer's output.",
+  "acceptance": {
+    "sampled_idle_frames": 15,
+    "minimum_paw_pixels_on_window_rim": 4,
+    "actor_count": 1,
+    "capture_edges": 6,
+    "frame_count": 257
+  },
+  "exports": {
+    "mp4": {
+      "frames": 219,
+      "duration_ms": 14600.0,
+      "codec": "h264"
+    },
+    "webm": {
+      "frames": 219,
+      "duration_ms": 14600.0,
+      "codec": "vp9"
+    }
+  },
+  "files": {
+    "window-rim.webm": "323f29825013a80c9ec44cdedecc8b8a5f6d612c393747b54bbb5887bc4cae9f",
+    "window-rim.mp4": "5bbccbde720269d87ee0ae8d728157b7a767c383dbb8b0d8fcc881989aa387c3",
+    "cover.png": "88adfaf635490fa7777157f3cac46803fb09e744bcb8fad014fdf24f7d4c929b"
+  }
+}
