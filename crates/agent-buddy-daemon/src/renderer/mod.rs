@@ -1986,7 +1986,8 @@ impl NativeOverlayRenderer {
                     None,
                 ),
                 BuddyStatus::Busy if waiting_for_result => (
-                    SwarmCursorTool::Inspect,
+                    // Waiting for a response is not an input operation.
+                    SwarmCursorTool::Pointer,
                     SwarmCursorEffect::Pulse,
                     None,
                     Vec::new(),
@@ -2637,6 +2638,7 @@ mod tests {
             updated_at_ms: 2,
         };
         let waiting = NativeOverlayRenderer::session_to_cursor_event(&session);
+        assert_eq!(waiting.tool, SwarmCursorTool::Pointer);
         assert_eq!(waiting.mood, Some(SwarmGoopMood::Look));
         assert_eq!(waiting.effect, SwarmCursorEffect::Pulse);
         assert_eq!(waiting.verb.as_deref(), Some("Waiting for application"));
