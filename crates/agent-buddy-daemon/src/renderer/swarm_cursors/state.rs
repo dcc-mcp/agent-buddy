@@ -621,7 +621,7 @@ impl SwarmSceneState {
             cursor.follow_slot = follow_slot;
             let next_activity = sustained_activity(event.effect);
             if event.effect == SwarmCursorEffect::Scan {
-                cursor.scan_bounds = scan_bounds.or(highlight_rect);
+                cursor.scan_bounds = highlight_rect.or(scan_bounds);
             }
             cursor.scan.update(
                 event.effect == SwarmCursorEffect::Scan,
@@ -919,7 +919,7 @@ impl SwarmSceneState {
                     } else {
                         sustained_activity(event.effect)
                     },
-                    scan_bounds: scan_bounds.or(highlight_rect),
+                    scan_bounds: highlight_rect.or(scan_bounds),
                     scan_progress: scan.progress(now),
                     scan,
                     rest: RestMotion::default(),

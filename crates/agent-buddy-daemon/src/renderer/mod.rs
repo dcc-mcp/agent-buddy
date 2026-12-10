@@ -1263,12 +1263,20 @@ impl NativeOverlayRenderer {
                 s.spawned_at_ms,
             )
         });
-        let desktop_lead_active =
-            chosen_desktop_lead.is_some_and(|lead| Self::display_status(lead) != BuddyStatus::Idle);
+        // The generic desktop transport and an attached window can report the same work.
+        // Draw a second conductor only for an explicitly dispatched group of window agents.
+        let desktop_lead_active = chosen_desktop_lead.is_some_and(|lead| {
+            Self::display_status(lead) != BuddyStatus::Idle
+                && (!any_active_window
+                    || sessions_by_hwnd
+                        .values()
+                        .flatten()
+                        .any(|session| session.parent.as_deref() == Some(lead.session.as_str())))
+        });
         let any_active_anywhere = any_active_window || desktop_lead_active;
 
         if let Some(d_lead) = chosen_desktop_lead
-            && Self::display_status(d_lead) != BuddyStatus::Idle
+            && desktop_lead_active
         {
             let mut ev = Self::session_to_cursor_event(d_lead);
             ev.agent_id = Self::lead_agent_id_for_hwnd(DESKTOP_STAGE_HWND);
@@ -1502,24 +1510,43 @@ impl NativeOverlayRenderer {
         let spec = session.role.spec();
         let is_sub = session.role != BuddyRole::Lead || session.parent.is_some();
 
-        // Distinguish specific UI element / selection rectangles from full-window bounds,
-        // while allowing high-DPI maximized viewport 3D cages and wide text editors.
-        let element_rect_resolved = session
-            .target
-            .as_ref()
-            .filter(|t| match (t.coord_space, t.rect) {
-                (Some(CoordSpace::WindowNormalized), Some(r)) => {
-                    r.width > 0.0 && r.height > 0.0 && (r.width < 0.98 || r.height < 0.98)
-                }
-                (_, Some(r)) => {
-                    r.width > 0.0 && r.height > 0.0 && (r.width < 2000.0 || r.height < 1200.0)
-                }
-                _ => false,
-            })
-            .and_then(|t| resolve_target_rect(t, window_rect, dpi_scale));
+        let status = Self::display_status(session);
+        let waiting_for_result = status == BuddyStatus::Busy
+            && session.active_interaction.is_none()
+            && session.orav_phase == Some(agent_buddy_protocol::OravPhase::Verify)
+            && session.orav_ok.is_none();
+        let stay_perched = session.active_interaction.is_none()
+            && (matches!(
+                status,
+                BuddyStatus::Capture | BuddyStatus::Done | BuddyStatus::Failed
+            ) || waiting_for_result);
+        let element_rect_resolved =
+            session
+                .target
+                .as_ref()
+                .filter(|_| !stay_perched)
+                .and_then(|target| {
+                    let (rect, space) = resolve_target_rect(target, window_rect, dpi_scale)?;
+                    if target.element_ref.is_some() {
+                        return Some((rect, space));
+                    }
+                    let is_element = match (space, window_rect) {
+                        (SwarmCursorSpace::ScreenPx, Some(window)) => {
+                            let tolerance = 2.0 * dpi_scale.clamp(0.5, 4.0);
+                            (rect.x - window.x).abs() > tolerance
+                                || (rect.y - window.y).abs() > tolerance
+                                || (rect.width - window.width).abs() > tolerance
+                                || (rect.height - window.height).abs() > tolerance
+                        }
+                        (SwarmCursorSpace::WindowNormalized, _) => {
+                            rect.width < 0.98 || rect.height < 0.98
+                        }
+                        _ => rect.width < 2000.0 || rect.height < 1200.0,
+                    };
+                    is_element.then_some((rect, space))
+                });
         let element_rect = element_rect_resolved.map(|(r, _)| r);
 
-        let status = Self::display_status(session);
         if status == BuddyStatus::Idle {
             return SwarmCursorEvent {
                 agent_id: session.session.clone(),
@@ -1698,10 +1725,6 @@ impl NativeOverlayRenderer {
                 .detail
                 .as_deref()
                 .is_some_and(Self::is_silent_background_rpc);
-        let waiting_for_result = status == BuddyStatus::Busy
-            && session.active_interaction.is_none()
-            && session.orav_phase == Some(agent_buddy_protocol::OravPhase::Verify)
-            && session.orav_ok.is_none();
 
         let mood = if silent_rpc_only {
             SwarmGoopMood::Idle
@@ -2926,6 +2949,79 @@ mod tests {
     #[test]
     fn overlay_window_title_is_rebranded_to_agent_buddy() {
         assert_eq!(swarm_cursors::OVERLAY_WINDOW_TITLE, "Agent Buddy Overlay");
+    }
+
+    #[test]
+    fn a_cli_activity_and_an_attached_maya_task_share_the_window_actor() {
+        let snapshot: DaemonSnapshot = serde_json::from_value(serde_json::json!({
+            "protocol_version":2,"seq":12,"timestamp_ms":9000,"yielded":false,
+            "sessions":[
+                {"session":"dccmcp-cli","role":"lead","label":"CLI","status":"busy",
+                 "spawned_at_ms":1,"updated_at_ms":8500},
+                {"session":"maya-task","role":"lead","label":"Mesh Preview","status":"capture",
+                 "target":{"hwnd":42},"spawned_at_ms":100,"updated_at_ms":8720}
+            ]
+        }))
+        .unwrap();
+        let plan = NativeOverlayRenderer::plan_overlay_events_with_filter(&snapshot, |_| true);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[&42].len(), 1);
+        assert!(!plan.contains_key(&DESKTOP_STAGE_HWND));
+    }
+
+    #[test]
+    fn passive_feedback_on_a_small_maya_window_keeps_the_perch() {
+        let window = ScreenRect {
+            x: 1314.0,
+            y: 837.0,
+            width: 320.0,
+            height: 326.0,
+        };
+        let mut session: SessionSnapshot = serde_json::from_value(serde_json::json!({
+            "session":"maya-preview","role":"lead","label":"Mesh Preview","status":"capture",
+            "target":{"hwnd":42,"rect":window},"spawned_at_ms":1,"updated_at_ms":10
+        }))
+        .unwrap();
+        for status in [
+            BuddyStatus::Capture,
+            BuddyStatus::Done,
+            BuddyStatus::Failed,
+            BuddyStatus::Search,
+            BuddyStatus::Busy,
+        ] {
+            session.status = status;
+            session.orav_phase =
+                (status == BuddyStatus::Busy).then_some(agent_buddy_protocol::OravPhase::Verify);
+            let event = NativeOverlayRenderer::session_to_cursor_event_with_slot_and_bounds(
+                &session,
+                1,
+                Some(window),
+                1.0,
+            );
+            assert_eq!(
+                event.space,
+                SwarmCursorSpace::WindowNormalized,
+                "{status:?}"
+            );
+            assert!(event.highlight_rect.is_none(), "{status:?}");
+            assert!(event.x >= 0.6 && event.y <= 0.12, "{status:?}");
+        }
+        session.active_interaction = Some(
+            serde_json::from_value(serde_json::json!({
+                "kind":{"kind":"click","button":"left"},"phase":"begin","target":{"hwnd":42,
+                    "rect":{"x":1333,"y":1033,"width":282,"height":51}},
+                "started_at_ms":10,"updated_at_ms":11
+            }))
+            .unwrap(),
+        );
+        let click = NativeOverlayRenderer::session_to_cursor_event_with_slot_and_bounds(
+            &session,
+            1,
+            Some(window),
+            1.0,
+        );
+        assert_eq!(click.tool, SwarmCursorTool::Click);
+        assert_eq!(click.highlight_rect, Some([1333.0, 1033.0, 282.0, 51.0]));
     }
 
     #[test]
