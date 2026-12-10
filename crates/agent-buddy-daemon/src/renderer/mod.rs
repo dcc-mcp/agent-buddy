@@ -2030,6 +2030,25 @@ impl NativeOverlayRenderer {
             None
         } else if waiting_for_result {
             Some("Waiting for application".to_owned())
+        } else if let Some(interaction) = session.active_interaction.as_ref() {
+            Some(
+                match interaction.kind {
+                    InteractionKind::Click { .. } => "Clicking",
+                    InteractionKind::Type { .. } => "Typing",
+                    InteractionKind::Drag { .. } => "Dragging",
+                    InteractionKind::LongPress { .. } => "Holding",
+                    InteractionKind::GizmoTransform { .. } | InteractionKind::Scrub { .. } => {
+                        "Adjusting"
+                    }
+                    InteractionKind::MarqueeSelect { .. } => "Selecting",
+                    InteractionKind::Relay { .. } => "Transferring",
+                }
+                .to_owned(),
+            )
+        } else if status == BuddyStatus::Done {
+            Some("Completed".to_owned())
+        } else if status == BuddyStatus::Failed {
+            Some("Failed".to_owned())
         } else {
             Self::humanize_detail_verb(session.detail.as_deref(), status)
         };
@@ -2670,6 +2689,7 @@ mod tests {
             let event = NativeOverlayRenderer::session_to_cursor_event(&session);
             assert_eq!(event.tool, SwarmCursorTool::Type);
             assert_eq!(event.mood, Some(SwarmGoopMood::Work));
+            assert_eq!(event.verb.as_deref(), Some("Typing"));
             assert!(event.highlight_rect.is_some());
             assert!(!event.x.is_nan());
             assert_eq!(session.status, status);
@@ -2725,11 +2745,25 @@ mod tests {
             Some(SwarmGoopMood::Work)
         );
         session.status = BuddyStatus::Done;
+        session.detail = Some("Waiting for application".into());
         session.orav_phase = Some(agent_buddy_protocol::OravPhase::Verify);
         session.orav_ok = Some(true);
         assert_eq!(
             NativeOverlayRenderer::session_to_cursor_event(&session).mood,
             Some(SwarmGoopMood::Happy)
+        );
+        assert_eq!(
+            NativeOverlayRenderer::session_to_cursor_event(&session)
+                .verb
+                .as_deref(),
+            Some("Completed")
+        );
+        session.status = BuddyStatus::Failed;
+        assert_eq!(
+            NativeOverlayRenderer::session_to_cursor_event(&session)
+                .verb
+                .as_deref(),
+            Some("Failed")
         );
     }
 
