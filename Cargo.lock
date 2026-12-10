@@ -29,6 +29,7 @@ dependencies = [
  "cc",
  "futures-util",
  "png",
+ "semver",
  "serde",
  "serde_json",
  "sidecarkit",

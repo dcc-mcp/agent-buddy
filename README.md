@@ -2,6 +2,19 @@
 
 Agent Buddy lets a program show what its agents are doing without embedding a renderer or installing a DCC plugin. A worker sends session and status events to a local daemon; a separate UI can observe them. The worker can run on Windows, macOS or Linux, with or without a desktop. **Voxy** is the bundled visual companion; **DCC Buddy** is a downstream DCC edition, not a prerequisite.
 
+## Daemon update status
+
+Run `agent-buddy status --json` to compare the running daemon's `version` with
+the CLI's `installed_version`. When `restart_recommended` is true, let active
+work finish before restarting the daemon to use the installed executable.
+The status command leaves the running daemon in place.
+
+For a DCCMCP-managed `agent-buddy` installation, use `dccmcp components status
+agent-buddy --output json` to inspect the package. If the CLI supports
+`components check-update`, use it to compare with the latest release before
+authorizing `dccmcp components ensure agent-buddy --yes`.
+
+
 ## Start here
 
 1. Download the archive for your platform from the [v0.3.0 release](https://github.com/dcc-mcp/agent-buddy/releases/tag/v0.3.0), check its SHA-256, and put the extracted binaries on `PATH`. Alternatively, from a source checkout, `cargo install --path crates/agent-buddy-daemon --locked` installs both `agent-buddy` and `agent-buddy-daemon`.

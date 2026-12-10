@@ -891,6 +891,16 @@ fn report_endpoint_conflict(opts: &EnsureOptions, owner: &DiscoveredDaemon) -> i
     1
 }
 
+fn newer_executable_version(installed: &str, running: &str) -> bool {
+    match (
+        semver::Version::parse(installed),
+        semver::Version::parse(running),
+    ) {
+        (Ok(installed), Ok(running)) => installed > running,
+        _ => false,
+    }
+}
+
 fn run_status(opts: StatusOptions) -> i32 {
     run_status_in(&agent_buddy_protocol::resolve_runtime_dir(), opts)
 }
@@ -924,6 +934,8 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
                 "endpoint": endpoint,
                 "protocol_version": PROTOCOL_VERSION,
                 "version": DAEMON_VERSION,
+                "installed_version": DAEMON_VERSION,
+                "restart_recommended": false,
                 "session_binding": opts.session_binding,
                 "binding_verification": verification,
             });
@@ -938,6 +950,8 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
     let client = BuddyClient::try_connect_to(&endpoint);
     let snapshot = client.query_default(None);
     let verification = verify_binding(opts.session_binding.as_ref(), snapshot.as_ref());
+    let running = pong.as_ref().expect("reachable daemon").version.as_str();
+    let restart_recommended = newer_executable_version(DAEMON_VERSION, running);
 
     if opts.json {
         let out = json!({
@@ -945,7 +959,9 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
             "endpoint": endpoint,
             "discovered": endpoint != opts.endpoint,
             "protocol_version": pong.as_ref().map_or(PROTOCOL_VERSION, |p| p.protocol_version),
-            "version": pong.as_ref().map_or(DAEMON_VERSION, |p| p.version.as_str()),
+            "version": running,
+            "installed_version": DAEMON_VERSION,
+            "restart_recommended": restart_recommended,
             "pid": pong.as_ref().map(|p| p.pid),
             "http_addr": pong.as_ref().and_then(|p| p.http_addr.clone()).or(opts.http_addr),
             "session_binding": opts.session_binding,
@@ -954,7 +970,7 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
-        match (pong, snapshot) {
+        match (&pong, snapshot) {
             (Some(p), Some(s)) => {
                 println!(
                     "agent-buddy-daemon v{} (protocol v{}, pid {}, endpoint {}, http {:?}): {} active session(s), seq={}",
@@ -974,6 +990,11 @@ fn run_status_in(discovery_dir: &std::path::Path, opts: StatusOptions) -> i32 {
                 );
             }
             _ => unreachable!("pong was verified above"),
+        }
+        if restart_recommended {
+            println!(
+                "Agent Buddy v{DAEMON_VERSION} is installed; the daemon is still running v{running}. Restart the daemon when active work is finished to use the installed version."
+            );
         }
         print_binding_verification(&verification);
     }
@@ -1533,6 +1554,14 @@ mod tests {
         assert_ne!(a, "agent-buddy");
         assert_ne!(a, sidecar_service_name("/example/agent-b.sock"));
         assert_eq!(a, sidecar_service_name("/example/agent-a.sock"));
+    }
+
+    #[test]
+    fn pending_restart_requires_a_newer_compatible_version_string() {
+        assert!(newer_executable_version("1.10.0", "1.9.0"));
+        assert!(!newer_executable_version("1.9.0", "1.10.0"));
+        assert!(!newer_executable_version("1.10.0", "1.10.0"));
+        assert!(!newer_executable_version("1.10.0", "unknown"));
     }
 
     #[test]
