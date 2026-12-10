@@ -5,10 +5,10 @@
   "capture": "project DCC-CUA",
   "video_scope": "companion overlay only",
   "codec": "VP9",
-  "duration_ms": 17000,
+  "duration_ms": 16633,
   "files": {
-    "pr-demo.webm": "cd8f40f6588a8be1798cc160744d836f4e0282cb6a6f7e4f8af5d8b6bc8471ed",
-    "cover.png": "cd3bab3c00c708bb44bd177fd7f11dc9a65ace94800984fd2f626cdb7b0f76a2",
+    "pr-demo.webm": "ca35156337b5d35b1204277ea4dee836e2eb6023595291a687190f4aa3df1064",
+    "cover.png": "2e5db87e9c480d9ec34608e033cbea51f9869e4d281c296506521e486c72eec8",
     "native-tool.png": "150f2c657c523cec2256ca457823e41a4716ad02378c89fda0543d8bc8a4da32"
   }
 }
