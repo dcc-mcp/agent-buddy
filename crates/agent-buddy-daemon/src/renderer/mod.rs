@@ -1166,7 +1166,7 @@ impl NativeOverlayRenderer {
         let active_session_ids: HashSet<&str> = snapshot
             .sessions
             .iter()
-            .filter(|s| s.status != BuddyStatus::Idle)
+            .filter(|s| Self::display_status(s) != BuddyStatus::Idle)
             .map(|s| s.session.as_str())
             .collect();
 
@@ -1211,14 +1211,14 @@ impl NativeOverlayRenderer {
                         .as_deref()
                         .is_some_and(|p| active_session_ids.contains(p));
                 (
-                    u8::from(s.status != BuddyStatus::Idle),
+                    u8::from(Self::display_status(s) != BuddyStatus::Idle),
                     u8::from(!is_local_child),
                     u8::from(under_active_parent),
                     // Dispatched persona agents (with an external parent) own the window's body
                     // over generic unparented tool sessions such as `dcc-cua` host sessions.
                     u8::from(s.parent.is_some()),
                     u8::from(s.role == BuddyRole::Lead),
-                    s.status.priority(),
+                    Self::display_status(s).priority(),
                     std::cmp::Reverse(s.spawned_at_ms),
                     s.updated_at_ms,
                 )
@@ -1233,7 +1233,7 @@ impl NativeOverlayRenderer {
                     continue;
                 }
                 let is_sub = other.role != BuddyRole::Lead || other.parent.is_some();
-                if is_sub && other.status != BuddyStatus::Idle {
+                if is_sub && Self::display_status(other) != BuddyStatus::Idle {
                     slot_counter = slot_counter.saturating_add(1).min(10);
                     let mut ev = Self::session_to_cursor_event_with_slot_and_bounds(
                         other,
@@ -1246,7 +1246,9 @@ impl NativeOverlayRenderer {
                 }
             }
 
-            if primary_session.status != BuddyStatus::Idle || by_hwnd.contains_key(&hwnd) {
+            if Self::display_status(primary_session) != BuddyStatus::Idle
+                || by_hwnd.contains_key(&hwnd)
+            {
                 any_active_window = true;
             }
             primary_per_hwnd.insert(hwnd, primary_session);
@@ -1255,18 +1257,18 @@ impl NativeOverlayRenderer {
         // Desktop Stage Master Leader (`hwnd = 0`) + visible split-out dispatch travelers!
         let chosen_desktop_lead = desktop_leads.iter().copied().max_by_key(|s| {
             (
-                u8::from(s.status != BuddyStatus::Idle),
-                s.status.priority(),
+                u8::from(Self::display_status(s) != BuddyStatus::Idle),
+                Self::display_status(s).priority(),
                 s.updated_at_ms,
                 s.spawned_at_ms,
             )
         });
         let desktop_lead_active =
-            chosen_desktop_lead.is_some_and(|lead| lead.status != BuddyStatus::Idle);
+            chosen_desktop_lead.is_some_and(|lead| Self::display_status(lead) != BuddyStatus::Idle);
         let any_active_anywhere = any_active_window || desktop_lead_active;
 
         if let Some(d_lead) = chosen_desktop_lead
-            && d_lead.status != BuddyStatus::Idle
+            && Self::display_status(d_lead) != BuddyStatus::Idle
         {
             let mut ev = Self::session_to_cursor_event(d_lead);
             ev.agent_id = Self::lead_agent_id_for_hwnd(DESKTOP_STAGE_HWND);
@@ -1290,7 +1292,7 @@ impl NativeOverlayRenderer {
                 };
                 ev.x = cx;
                 ev.y = cy;
-            } else if d_lead.status == BuddyStatus::Idle {
+            } else if Self::display_status(d_lead) == BuddyStatus::Idle {
                 ev.space = SwarmCursorSpace::WindowNormalized;
                 ev.x = RESTING_PERCH_X;
                 ev.y = RESTING_PERCH_Y;
@@ -1401,7 +1403,7 @@ impl NativeOverlayRenderer {
                 .parent
                 .as_deref()
                 .is_some_and(|p| active_session_ids.contains(p));
-            let should_render = primary.status != BuddyStatus::Idle
+            let should_render = Self::display_status(primary) != BuddyStatus::Idle
                 || window_has_active_subs
                 || stationed_under_active_parent
                 || recent_arrivals.contains(primary.session.as_str())
@@ -1420,7 +1422,7 @@ impl NativeOverlayRenderer {
                 ev.y = 0.0;
             }
             let child_age_ms = snapshot.timestamp_ms.saturating_sub(primary.spawned_at_ms);
-            let arrival_notice = primary.status == BuddyStatus::Idle
+            let arrival_notice = Self::display_status(primary) == BuddyStatus::Idle
                 && primary.active_interaction.is_none()
                 && recent_arrivals.contains(primary.session.as_str());
             if arrival_notice {
@@ -1439,7 +1441,7 @@ impl NativeOverlayRenderer {
             // idle child under an active parent would otherwise lose "Connected" /
             // "Window detected" and become indistinguishable from standby. The
             // reveal delay above still hides the child until it lands.
-            if primary.status == BuddyStatus::Idle && !arrival_notice {
+            if Self::display_status(primary) == BuddyStatus::Idle && !arrival_notice {
                 if stationed_under_active_parent {
                     // Stationed Standby: keep its distinct role persona, color, and caller detail.
                     let standby_tag =
@@ -1483,6 +1485,14 @@ impl NativeOverlayRenderer {
         Self::session_to_cursor_event_with_slot_and_bounds(session, 1, None, 1.0)
     }
 
+    fn display_status(session: &SessionSnapshot) -> BuddyStatus {
+        if session.active_interaction.is_some() {
+            BuddyStatus::Busy
+        } else {
+            session.status
+        }
+    }
+
     fn session_to_cursor_event_with_slot_and_bounds(
         session: &SessionSnapshot,
         sub_header_slot: u8,
@@ -1509,7 +1519,8 @@ impl NativeOverlayRenderer {
             .and_then(|t| resolve_target_rect(t, window_rect, dpi_scale));
         let element_rect = element_rect_resolved.map(|(r, _)| r);
 
-        if session.status == BuddyStatus::Idle {
+        let status = Self::display_status(session);
+        if status == BuddyStatus::Idle {
             return SwarmCursorEvent {
                 agent_id: session.session.clone(),
                 name: Some(session.label.clone()),
@@ -1687,7 +1698,7 @@ impl NativeOverlayRenderer {
                 .detail
                 .as_deref()
                 .is_some_and(Self::is_silent_background_rpc);
-        let waiting_for_result = session.status == BuddyStatus::Busy
+        let waiting_for_result = status == BuddyStatus::Busy
             && session.active_interaction.is_none()
             && session.orav_phase == Some(agent_buddy_protocol::OravPhase::Verify)
             && session.orav_ok.is_none();
@@ -1697,7 +1708,7 @@ impl NativeOverlayRenderer {
         } else if waiting_for_result {
             SwarmGoopMood::Look
         } else {
-            match session.status {
+            match status {
                 BuddyStatus::Idle => SwarmGoopMood::Idle,
                 BuddyStatus::Capture | BuddyStatus::Search => SwarmGoopMood::Look,
                 BuddyStatus::Busy => SwarmGoopMood::Work,
@@ -1939,7 +1950,7 @@ impl NativeOverlayRenderer {
                     )
                 }
             },
-            None => match session.status {
+            None => match status {
                 // Screenshot / observation: a laser sweep runs across the window.
                 BuddyStatus::Capture => (
                     SwarmCursorTool::Inspect,
@@ -2020,7 +2031,7 @@ impl NativeOverlayRenderer {
         } else if waiting_for_result {
             Some("Waiting for application".to_owned())
         } else {
-            Self::humanize_detail_verb(session.detail.as_deref(), session.status)
+            Self::humanize_detail_verb(session.detail.as_deref(), status)
         };
         let effect = if silent_rpc_only {
             SwarmCursorEffect::None
@@ -2618,6 +2629,67 @@ mod tests {
             BannerAvatar::from_activity(BannerActivity::Observing, false).pose(u64::MAX),
             [0, 0]
         );
+    }
+
+    #[test]
+    fn actual_input_overrides_idle_and_terminal_presentation() {
+        for status in [BuddyStatus::Idle, BuddyStatus::Done, BuddyStatus::Failed] {
+            let target = TargetRef {
+                hwnd: Some(42),
+                rect: Some(ScreenRect {
+                    x: 120.0,
+                    y: 240.0,
+                    width: 180.0,
+                    height: 30.0,
+                }),
+                coord_space: Some(CoordSpace::ScreenPhysical),
+                ..Default::default()
+            };
+            let session = SessionSnapshot {
+                session: "native-input".into(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: "Tool".into(),
+                dcc_type: Some("maya".into()),
+                status,
+                detail: None,
+                progress: None,
+                orav_phase: None,
+                orav_ok: None,
+                active_interaction: Some(agent_buddy_protocol::InteractionState {
+                    kind: InteractionKind::Type { text_len: 12 },
+                    target: target.clone(),
+                    phase: agent_buddy_protocol::InteractionPhase::Begin,
+                    started_at_ms: 1,
+                    updated_at_ms: 2,
+                }),
+                target: Some(target),
+                spawned_at_ms: 1,
+                updated_at_ms: 2,
+            };
+            let event = NativeOverlayRenderer::session_to_cursor_event(&session);
+            assert_eq!(event.tool, SwarmCursorTool::Type);
+            assert_eq!(event.mood, Some(SwarmGoopMood::Work));
+            assert!(event.highlight_rect.is_some());
+            assert!(!event.x.is_nan());
+            assert_eq!(session.status, status);
+            let snapshot = DaemonSnapshot {
+                protocol_version: 2,
+                seq: 1,
+                timestamp_ms: 5000,
+                yielded: false,
+                aggregate_status: status,
+                active_focus: None,
+                sessions: vec![session],
+                recent_events: vec![],
+            };
+            let plan = NativeOverlayRenderer::plan_overlay_events_with_resolver(
+                &snapshot,
+                |_| true,
+                |_| None,
+            );
+            assert_eq!(plan[&42][0].tool, SwarmCursorTool::Type);
+        }
     }
 
     #[test]
