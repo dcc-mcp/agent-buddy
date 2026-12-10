@@ -790,6 +790,7 @@ fn sync_overlay_z_order(
 struct TargetWindowGeometry {
     bounds: [i32; 4],
     is_maximized: bool,
+    placement: super::placement::Placement,
 }
 
 fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
@@ -826,6 +827,7 @@ fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
                     return Some(TargetWindowGeometry {
                         bounds: [vx, vy, vw, vh],
                         is_maximized: false,
+                        placement: super::placement::Placement::inside([vx, vy, vw, vh]),
                     });
                 }
                 let w = mon_w.clamp(0, MAX_SURFACE_DIM);
@@ -833,6 +835,7 @@ fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
                 return Some(TargetWindowGeometry {
                     bounds: [work.left, work.top, w, h],
                     is_maximized: false,
+                    placement: super::placement::Placement::inside([work.left, work.top, w, h]),
                 });
             }
         }
@@ -847,6 +850,7 @@ fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
         return Some(TargetWindowGeometry {
             bounds: [0, 0, 0, 0],
             is_maximized: false,
+            placement: super::placement::Placement::inside([0, 0, 0, 0]),
         });
     }
 
@@ -866,6 +870,7 @@ fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
 
     let zoomed = unsafe { IsZoomed(target).as_bool() };
     let mut is_maximized = zoomed;
+    let mut work_area = None;
 
     // Intersect maximized / fullscreen windows with their monitor's visible work area (`rcWork`)
     // so Windows' `-8px` maximized border overhang never clips the 4-edge frame off-screen
@@ -878,6 +883,12 @@ fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
         };
         if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
             let work = mi.rcWork;
+            work_area = Some([
+                work.left,
+                work.top,
+                work.right - work.left,
+                work.bottom - work.top,
+            ]);
             let work_w = (work.right - work.left).max(1);
             let work_h = (work.bottom - work.top).max(1);
             let raw_w = rect.right - rect.left;
@@ -896,9 +907,24 @@ fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
 
     let w = (rect.right - rect.left).clamp(0, MAX_SURFACE_DIM);
     let h = (rect.bottom - rect.top).clamp(0, MAX_SURFACE_DIM);
+    let bounds = [rect.left, rect.top, w, h];
+    let placement = if !is_maximized {
+        work_area
+            .map(|work| {
+                super::placement::Placement::floating(
+                    bounds,
+                    work,
+                    unsafe { GetDpiForWindow(target) }.max(96),
+                )
+            })
+            .unwrap_or_else(|| super::placement::Placement::inside(bounds))
+    } else {
+        super::placement::Placement::inside(bounds)
+    };
     Some(TargetWindowGeometry {
-        bounds: [rect.left, rect.top, w, h],
+        bounds,
         is_maximized,
+        placement,
     })
 }
 
@@ -941,7 +967,7 @@ fn run_overlay_thread(
         let _ = ready_tx.send(Err("target window handle is not a valid window".into()));
         return;
     };
-    let mut bounds = init_geom.bounds;
+    let mut bounds = init_geom.placement.bounds;
 
     let class_w = to_wide(OVERLAY_CLASS);
     let title_w = to_wide(super::OVERLAY_WINDOW_TITLE);
@@ -1099,7 +1125,9 @@ fn run_overlay_thread(
         let Some(next_geom) = query_target_geometry(target_hwnd) else {
             break;
         };
-        bounds = next_geom.bounds;
+        bounds = next_geom.placement.bounds;
+        scene.target_bounds = Some(next_geom.bounds);
+        scene.exterior_dock = next_geom.placement.dock;
         let is_maximized = next_geom.is_maximized;
 
         let pending = queue
@@ -1425,7 +1453,24 @@ fn run_overlay_thread(
                 (border_rgb[1] * 0.54).round().clamp(0.0, 255.0) as u8,
                 (border_rgb[2] * 0.68).round().clamp(0.0, 255.0) as u8,
             );
-            canvas.draw_breathing_target_frame(thickness, outer_alpha, primary, secondary, wave);
+            if next_geom.placement.dock.is_some() {
+                canvas.draw_breathing_frame_rect(
+                    next_geom.placement.target_local(),
+                    thickness,
+                    outer_alpha,
+                    primary,
+                    secondary,
+                    wave,
+                );
+            } else {
+                canvas.draw_breathing_target_frame(
+                    thickness,
+                    outer_alpha,
+                    primary,
+                    secondary,
+                    wave,
+                );
+            }
         }
 
         // 1. Optional Top-right Swarm Status HUD pill (only when --dock hud|feed is explicitly chosen)

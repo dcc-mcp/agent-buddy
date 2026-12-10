@@ -1672,6 +1672,10 @@ impl NativeOverlayRenderer {
                 SwarmCursorSpace::WindowNormalized,
                 None,
             )
+        } else if session.active_interaction.is_none() {
+            // A completed action or pending response returns the lead to its
+            // window-relative home; the render surface places it outside tools.
+            (0.90, 0.08, SwarmCursorSpace::WindowNormalized, None)
         } else {
             // Active Lead between operations: hold its last work position (`x = NaN, y = 0`
             // sentinel) instead of snapping back to the header after every click/drag.

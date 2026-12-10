@@ -1,0 +1,186 @@
+//! Separate the native tool's coordinate space from its companion's exterior.
+
+use agent_buddy_protocol::skin::{SwarmCursorEvent, SwarmCursorSpace};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Placement {
+    pub bounds: [i32; 4],
+    pub target: [i32; 4],
+    pub dock: Option<[f64; 2]>,
+}
+
+impl Placement {
+    pub fn inside(target: [i32; 4]) -> Self {
+        Self {
+            bounds: target,
+            target,
+            dock: None,
+        }
+    }
+
+    pub fn floating(target: [i32; 4], work: [i32; 4], dpi: u32) -> Self {
+        let [x, y, w, h] = target;
+        if w <= 0 || h <= 0 {
+            return Self::inside(target);
+        }
+        let scale = f64::from(dpi.clamp(96, 384)) / 96.0;
+        let band = (100.0 * scale).round() as i32;
+        let gap = (10.0 * scale).round() as i32;
+        let extent = band + gap;
+        let right = x.saturating_add(w);
+        let bottom = y.saturating_add(h);
+        let work_right = work[0].saturating_add(work[2]);
+        let work_bottom = work[1].saturating_add(work[3]);
+        let (mut bounds, mut dock) = if y.saturating_sub(work[1]) >= extent {
+            (
+                [x, y - extent, w, h.saturating_add(extent)],
+                [f64::from(w) * 0.5, f64::from(band) * 0.38],
+            )
+        } else if work_bottom.saturating_sub(bottom) >= extent {
+            (
+                [x, y, w, h.saturating_add(extent)],
+                [
+                    f64::from(w) * 0.5,
+                    f64::from(h + gap) + f64::from(band) * 0.38,
+                ],
+            )
+        } else if work_right.saturating_sub(right) >= extent {
+            (
+                [x, y, w.saturating_add(extent), h],
+                [
+                    f64::from(w + gap) + f64::from(band) * 0.5,
+                    f64::from(h) * 0.35,
+                ],
+            )
+        } else if x.saturating_sub(work[0]) >= extent {
+            (
+                [x - extent, y, w.saturating_add(extent), h],
+                [f64::from(band) * 0.5, f64::from(h) * 0.35],
+            )
+        } else {
+            return Self::inside(target);
+        };
+        // Keep room beside controls for the actor's walking/typing/click pose.
+        // The observed control itself remains in the original target rectangle.
+        if bounds[2] == w {
+            if work_right.saturating_sub(right) >= extent {
+                bounds[2] = bounds[2].saturating_add(extent);
+            } else if x.saturating_sub(work[0]) >= extent {
+                bounds[0] = bounds[0].saturating_sub(extent);
+                bounds[2] = bounds[2].saturating_add(extent);
+                dock[0] += f64::from(extent);
+            }
+        }
+        if bounds[2] > 4096 || bounds[3] > 4096 {
+            return Self::inside(target);
+        }
+        Self {
+            bounds,
+            target,
+            dock: Some(dock),
+        }
+    }
+
+    pub fn target_local(self) -> [i32; 4] {
+        [
+            self.target[0] - self.bounds[0],
+            self.target[1] - self.bounds[1],
+            self.target[2],
+            self.target[3],
+        ]
+    }
+}
+
+pub(crate) fn project_event(event: &mut SwarmCursorEvent, target: [i32; 4]) {
+    let space = event.space;
+    if space == SwarmCursorSpace::ScreenPx {
+        return;
+    }
+    let point = |[x, y]: [f64; 2]| match space {
+        SwarmCursorSpace::WindowNormalized => [
+            f64::from(target[0]) + x * f64::from(target[2]),
+            f64::from(target[1]) + y * f64::from(target[3]),
+        ],
+        _ => [f64::from(target[0]) + x, f64::from(target[1]) + y],
+    };
+    let rect = |[x, y, w, h]: [f64; 4]| {
+        let [x, y] = point([x, y]);
+        let (w, h) = if space == SwarmCursorSpace::WindowNormalized {
+            (w * f64::from(target[2]), h * f64::from(target[3]))
+        } else {
+            (w, h)
+        };
+        [x, y, w, h]
+    };
+    // NaN is the planner's hold/follow sentinel; its y value is a slot, not a pixel.
+    if !event.x.is_nan() {
+        [event.x, event.y] = point([event.x, event.y]);
+    }
+    event.highlight_rect = event.highlight_rect.map(rect);
+    event.zone_rect = event.zone_rect.map(rect);
+    event.look_at = event.look_at.map(point);
+    event.latch_anchor = event.latch_anchor.map(point);
+    event.rubber_band_from = event.rubber_band_from.map(point);
+    event.handoff_from = event.handoff_from.map(point);
+    event
+        .path
+        .iter_mut()
+        .for_each(|value| *value = point(*value));
+    event.space = SwarmCursorSpace::ScreenPx;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floating_tool_keeps_the_header_outside_and_the_target_unchanged() {
+        let target = [900, 640, 520, 280];
+        let placement = Placement::floating(target, [0, 0, 2360, 1600], 192);
+        let dock = placement.dock.unwrap();
+        assert_eq!(placement.target, target);
+        assert!(f64::from(placement.bounds[1]) + dock[1] < f64::from(target[1]));
+        assert_eq!(placement.target_local(), [0, 220, 520, 280]);
+    }
+
+    #[test]
+    fn tool_at_top_uses_exterior_bottom_without_negative_screen_positions() {
+        let placement = Placement::floating([-1800, 0, 520, 280], [-1920, 0, 1920, 1080], 96);
+        assert_eq!(placement.target_local(), [0, 0, 520, 280]);
+        assert!(placement.dock.unwrap()[1] > 280.0);
+        assert_eq!(placement.bounds[0], -1800);
+    }
+
+    #[test]
+    fn no_exterior_space_keeps_a_bounded_inside_fallback() {
+        let target = [0, 0, 1920, 1080];
+        assert_eq!(
+            Placement::floating(target, target, 192),
+            Placement::inside(target)
+        );
+    }
+
+    #[test]
+    fn input_coordinates_stay_relative_to_the_native_tool() {
+        let mut event: SwarmCursorEvent = serde_json::from_value(serde_json::json!({
+            "agent_id":"actor", "x":0.25, "y":0.5, "space":"window_normalized",
+            "highlight_rect":[0.1,0.2,0.3,0.4]
+        }))
+        .unwrap();
+        project_event(&mut event, [-1000, 300, 800, 400]);
+        assert_eq!([event.x, event.y], [-800.0, 500.0]);
+        assert_eq!(event.highlight_rect, Some([-920.0, 380.0, 240.0, 160.0]));
+    }
+
+    #[test]
+    fn projection_preserves_the_follow_slot_sentinel() {
+        let mut event: SwarmCursorEvent = serde_json::from_value(serde_json::json!({
+            "agent_id":"actor", "x":0.0, "y":3.0, "space":"window_normalized"
+        }))
+        .unwrap();
+        event.x = f64::NAN;
+        project_event(&mut event, [100, 200, 800, 600]);
+        assert!(event.x.is_nan());
+        assert_eq!(event.y, 3.0);
+    }
+}

@@ -134,6 +134,8 @@ pub(crate) struct ActiveSwarmCursor {
 
 #[derive(Debug)]
 pub(crate) struct SwarmSceneState {
+    pub target_bounds: Option<[i32; 4]>,
+    pub exterior_dock: Option<[f64; 2]>,
     pub cursors: BTreeMap<String, ActiveSwarmCursor>,
     pub cursor_style: SwarmCursorStyle,
     pub skin: SwarmSkinSpec,
@@ -151,6 +153,8 @@ pub(crate) struct SwarmSceneState {
 impl Default for SwarmSceneState {
     fn default() -> Self {
         Self {
+            target_bounds: None,
+            exterior_dock: None,
             cursors: BTreeMap::new(),
             cursor_style: SwarmCursorStyle::default(),
             skin: SwarmSkinSpec::default(),
@@ -418,7 +422,7 @@ impl SwarmSceneState {
 
     pub(crate) fn apply_event(
         &mut self,
-        event: SwarmCursorEvent,
+        mut event: SwarmCursorEvent,
         overlay_rect: [i32; 4],
         now: Instant,
     ) {
@@ -447,6 +451,9 @@ impl SwarmSceneState {
             return;
         }
         let dock_slot = infer_header_dock_slot(&event);
+        if let Some(target) = self.target_bounds {
+            super::placement::project_event(&mut event, target);
+        }
         // `x = NaN` is a planner sentinel: `y >= 1` = follow parent in orbit slot `y`,
         // `y == 0` = hold the last work position (no jump back to the window header).
         let follow_slot =
@@ -530,6 +537,21 @@ impl SwarmSceneState {
         let zone_rect = event
             .zone_rect
             .map(|r| resolve_rect(event.space, r, overlay_rect));
+        if highlight_rect.is_some()
+            && dock_slot.is_none()
+            && let (Some(target), Some(home)) = (self.target_bounds, self.exterior_dock)
+        {
+            let left = f64::from(target[0] - overlay_rect[0]);
+            let right = left + f64::from(target[2]);
+            let right_space = f64::from(overlay_rect[2]) - right;
+            if right_space > 0.0 {
+                tx = right + right_space * 0.5;
+            } else if left > 0.0 {
+                tx = left * 0.5;
+            } else {
+                ty = home[1];
+            }
+        }
         let rubber_band_from = event.rubber_band_from.map(|[rx, ry]| {
             let (px, py) = resolve_point(event.space, rx, ry, overlay_rect);
             [px as f32, py as f32]
@@ -554,6 +576,11 @@ impl SwarmSceneState {
             tx = dx;
             ty = dy;
             latch_anchor = Some(dlatch);
+            if let Some([x, y]) = self.exterior_dock {
+                tx = x - f64::from(slot.slot_index) * 36.0;
+                ty = y;
+                latch_anchor = None;
+            }
         }
         let look_at = event.look_at.map(|[lx, ly]| {
             let (px, py) = resolve_point(event.space, lx, ly, overlay_rect);
@@ -1008,6 +1035,11 @@ impl SwarmSceneState {
                 cursor.target_x = dx;
                 cursor.target_y = dy;
                 cursor.latch_anchor = Some(dlatch);
+                if let Some([x, y]) = self.exterior_dock {
+                    cursor.target_x = x - f64::from(slot.slot_index) * 36.0 * f64::from(dpi_scale);
+                    cursor.target_y = y;
+                    cursor.latch_anchor = None;
+                }
             }
 
             // Advance autonomous multi-waypoint path if active
@@ -1336,6 +1368,44 @@ pub(crate) fn resolve_pill_repulsion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_companion_walks_beside_controls_and_returns_to_exterior_home() {
+        let now = Instant::now();
+        let placement = super::super::placement::Placement::floating(
+            [900, 640, 520, 280],
+            [0, 0, 2360, 1600],
+            96,
+        );
+        let mut scene = SwarmSceneState {
+            target_bounds: Some(placement.target),
+            exterior_dock: placement.dock,
+            ..Default::default()
+        };
+        let mut resting = base_event("actor", 0.90, 0.07);
+        resting.tool = SwarmCursorTool::Pointer;
+        resting.mood = Some(SwarmGoopMood::Idle);
+        resting.verb = None;
+        resting.detail = None;
+        resting.progress = None;
+        scene.apply_event(resting.clone(), placement.bounds, now);
+        let initial = (scene.cursors["actor"].x, scene.cursors["actor"].y);
+
+        let mut click = base_event("actor", 0.5, 0.6);
+        click.tool = SwarmCursorTool::Click;
+        click.mood = Some(SwarmGoopMood::Work);
+        click.highlight_rect = Some([0.1, 0.5, 0.8, 0.15]);
+        scene.apply_event(click, placement.bounds, now + Duration::from_millis(20));
+        let destination = scene.cursors["actor"].target_x;
+        assert!(destination > f64::from(placement.target_local()[2]));
+        scene.step(0.08, now + Duration::from_millis(100));
+        let moving = &scene.cursors["actor"];
+        assert!(moving.x > initial.0 && moving.x < destination);
+
+        scene.apply_event(resting, placement.bounds, now + Duration::from_millis(300));
+        assert_eq!(scene.cursors["actor"].target_x, placement.dock.unwrap()[0]);
+        assert_eq!(scene.cursors["actor"].target_y, placement.dock.unwrap()[1]);
+    }
 
     #[test]
     fn session_owned_companion_survives_idle_until_explicit_removal() {

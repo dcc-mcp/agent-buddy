@@ -11,6 +11,8 @@ pub(crate) mod canvas;
 pub mod config;
 #[cfg(windows)]
 pub(crate) mod goop;
+#[cfg(any(windows, test))]
+pub(crate) mod placement;
 pub(crate) mod sprites;
 #[cfg(windows)]
 pub(crate) mod state;

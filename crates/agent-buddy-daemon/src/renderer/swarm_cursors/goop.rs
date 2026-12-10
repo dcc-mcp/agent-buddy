@@ -1879,31 +1879,31 @@ pub(crate) fn draw_goop_scene_with_context(
             (Some(v), Some(sig), Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
                 if v.eq_ignore_ascii_case(sig) || narrow_window {
-                    format!("{clean_name} · {v} {pct}%")
+                    format!("{v} {pct}% · {clean_name}")
                 } else {
-                    format!("{clean_name} · {v} [{sig}] {pct}%")
+                    format!("{v} [{sig}] {pct}% · {clean_name}")
                 }
             }
             (Some(v), None, Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
-                format!("{clean_name} · {v} {pct}%")
+                format!("{v} {pct}% · {clean_name}")
             }
             (None, Some(sig), Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
-                format!("{clean_name} · {sig} {pct}%")
+                format!("{sig} {pct}% · {clean_name}")
             }
             (Some(v), Some(sig), None) => {
                 if v.eq_ignore_ascii_case(sig) || narrow_window {
-                    format!("{clean_name} · {v}")
+                    format!("{v} · {clean_name}")
                 } else {
-                    format!("{clean_name} · {v} [{sig}]")
+                    format!("{v} [{sig}] · {clean_name}")
                 }
             }
-            (Some(v), None, None) => format!("{clean_name} · {v}"),
-            (None, Some(sig), None) => format!("{clean_name} · {sig}"),
+            (Some(v), None, None) => format!("{v} · {clean_name}"),
+            (None, Some(sig), None) => format!("{sig} · {clean_name}"),
             (None, None, Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
-                format!("{clean_name} {pct}%")
+                format!("{pct}% · {clean_name}")
             }
             (None, None, None) => clean_name,
         };
@@ -5665,6 +5665,38 @@ fn draw_done_badge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_status_pill_keeps_activity_before_a_long_task_name() {
+        use super::super::state::SwarmSceneState;
+        let now = std::time::Instant::now();
+        let mut scene = SwarmSceneState::default();
+        let event = serde_json::from_value(serde_json::json!({
+            "agent_id":"actor", "name":"A very long native application workflow",
+            "x":160.0, "y":90.0, "space":"window_px", "tool":"pointer",
+            "mood":"look", "verb":"Waiting for application"
+        }))
+        .unwrap();
+        scene.apply_event(event, [0, 0, 520, 300], now);
+        scene.step(0.25, now);
+        let mut pixels = vec![0; 520 * 300 * 4];
+        let mut canvas = Canvas::new(520, 300, &mut pixels);
+        let cursors: Vec<_> = scene.cursors.values().collect();
+        let labels = draw_goop_scene(
+            &mut canvas,
+            &cursors,
+            &scene.skin,
+            &scene.sprite_cache,
+            1.0,
+            1.0,
+            &mut |label| (label.chars().count() * 8) as i32,
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.title_text.starts_with("Waiting"))
+        );
+    }
     use crate::renderer::swarm_cursors::state::SwarmSceneState;
     use agent_buddy_protocol::skin::{
         SwarmCursorEffect, SwarmCursorEvent, SwarmCursorSpace, SwarmOverlaySettings,

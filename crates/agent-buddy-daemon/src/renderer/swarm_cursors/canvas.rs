@@ -439,8 +439,26 @@ impl<'a> Canvas<'a> {
         secondary: (u8, u8, u8),
         wave: f32,
     ) {
-        let w = self.width;
-        let h = self.height;
+        self.draw_breathing_frame_rect(
+            [0, 0, self.width, self.height],
+            thickness,
+            outer_alpha,
+            primary,
+            secondary,
+            wave,
+        );
+    }
+
+    pub fn draw_breathing_frame_rect(
+        &mut self,
+        rect: [i32; 4],
+        thickness: i32,
+        outer_alpha: u8,
+        primary: (u8, u8, u8),
+        secondary: (u8, u8, u8),
+        wave: f32,
+    ) {
+        let [left, top, w, h] = rect;
         if w < 16 || h < 16 || thickness <= 1 || outer_alpha == 0 {
             return;
         }
@@ -451,10 +469,10 @@ impl<'a> Canvas<'a> {
         let h_f = (h - 1).max(1) as f32;
 
         // Mark only the 4 thin edge bands dirty so interior pixels stay zero-cost!
-        self.mark_dirty(0, 0, w, thick);
-        self.mark_dirty(0, h - thick, w, h);
-        self.mark_dirty(0, thick, thick, h - thick);
-        self.mark_dirty(w - thick, thick, w, h - thick);
+        self.mark_dirty(left, top, left + w, top + thick);
+        self.mark_dirty(left, top + h - thick, left + w, top + h);
+        self.mark_dirty(left, top + thick, left + thick, top + h - thick);
+        self.mark_dirty(left + w - thick, top + thick, left + w, top + h - thick);
 
         let pr = f32::from(primary.0);
         let pg = f32::from(primary.1);
@@ -480,7 +498,12 @@ impl<'a> Canvas<'a> {
             let r = (pr + (sr - pr) * mix_t).clamp(0.0, 255.0) as u8;
             let g = (pg + (sg - pg) * mix_t).clamp(0.0, 255.0) as u8;
             let b = (pb + (sb - pb) * mix_t).clamp(0.0, 255.0) as u8;
-            canvas.blend_pixel(x, y, Rgba::new(r, g, b, a.clamp(0.0, 255.0) as u8), 1.0);
+            canvas.blend_pixel(
+                left + x,
+                top + y,
+                Rgba::new(r, g, b, a.clamp(0.0, 255.0) as u8),
+                1.0,
+            );
         };
 
         // Top & bottom horizontal bands (full width)
