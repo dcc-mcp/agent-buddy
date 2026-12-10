@@ -2600,6 +2600,16 @@ fn render_fold_paws_pixmap(
 
         px += pose.paws[idx][0] * r;
         py += pose.paws[idx][1] * r;
+        if let Some(edge) = pose.ledge_y {
+            // Keep one paw on the physical rim while the other waves, taps or stretches.
+            let lift = if idx == 0 {
+                0.0
+            } else {
+                pose.paws[idx][1].min(0.0) * r
+            };
+            py = edge - origin_y + lift;
+            smear_strength = 0.0;
+        }
 
         // Data-driven `paw-smear` crescent from `effects.v1.json` during active reach/strike!
         if smear_strength > 0.22 {

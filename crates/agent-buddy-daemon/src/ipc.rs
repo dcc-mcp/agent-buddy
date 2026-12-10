@@ -359,6 +359,13 @@ pub fn acquire_or_adopt(endpoint: &str) -> io::Result<LockAcquisition> {
                         if let Some(pong) = probe_existing_daemon(endpoint) {
                             return Ok(LockAcquisition::Adopted(pong));
                         }
+                        // Alias startup must not unlink a listening socket that did not answer Buddy Ping.
+                        if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::AddrInUse,
+                                "socket is accepting connections",
+                            ));
+                        }
                         std::fs::remove_file(&sock)?;
                     }
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {}

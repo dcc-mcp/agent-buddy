@@ -34,7 +34,7 @@ impl Placement {
         let (mut bounds, mut dock) = if y.saturating_sub(work[1]) >= extent {
             (
                 [x, y - extent, w, h.saturating_add(extent)],
-                [f64::from(w) * 0.5, f64::from(band) * 0.38],
+                [f64::from(w) * 0.5, f64::from(extent) - 14.0 * scale],
             )
         } else if work_bottom.saturating_sub(bottom) >= extent {
             (

@@ -120,6 +120,7 @@ pub(crate) struct ActiveSwarmCursor {
     pub snap_droplet: Option<[f32; 4]>, // [x, y, radius, age_secs]
     /// Dynamic DPI-aware top-header dock slot (`Some` when perched in titlebar/menubar strip).
     pub dock_slot: Option<HeaderDockSlot>,
+    pub perch_y: Option<f32>,
     /// Live human-pointer proximity translucency multiplier (`0.18..=1.0`).
     pub hover_fade: f32,
     /// `Some(age_secs)` while a finished sub-agent is merging (shrinking + gliding) back into its parent.
@@ -726,6 +727,7 @@ impl SwarmSceneState {
                 cursor.crown = crown;
             }
             cursor.dock_slot = dock_slot;
+            cursor.perch_y = None;
             cursor.latch_anchor = latch_anchor;
             if look_at.is_some() {
                 cursor.look_at = look_at;
@@ -908,6 +910,7 @@ impl SwarmSceneState {
                     was_tethered: latch_anchor.is_some(),
                     snap_droplet: None,
                     dock_slot,
+                    perch_y: None,
                     hover_fade: 1.0,
                     merge_age: None,
                     follow_slot,
@@ -1043,6 +1046,7 @@ impl SwarmSceneState {
 
             // Dynamically re-anchor header-docked companions whenever window bounds / maximize
             // state changes, and politely dodge aside if the human mouse approaches the header!
+            cursor.perch_y = None;
             if let (Some(slot), Some(bounds)) = (cursor.dock_slot, overlay_rect) {
                 let ([mut dx, dy], mut dlatch) = compute_header_dock_px(
                     bounds[2],
@@ -1072,6 +1076,12 @@ impl SwarmSceneState {
                     cursor.target_x = x - f64::from(slot.slot_index) * 36.0 * f64::from(dpi_scale);
                     cursor.target_y = y;
                     cursor.latch_anchor = None;
+                    if let Some(target) = self.target_bounds {
+                        let top = (target[1] - bounds[1]) as f32;
+                        if y < f64::from(top) {
+                            cursor.perch_y = Some(top);
+                        }
+                    }
                 }
             }
 

@@ -75,6 +75,8 @@ pub struct RestPose {
     pub paws: [[f32; 2]; 2],
     pub gaze: Option<[f32; 2]>,
     pub blink: bool,
+    /// Overlay-local y of the window rim held by a planted paw.
+    pub ledge_y: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -31,6 +31,8 @@ pub struct DiscoveryFile {
     pub snapshot_url: String,
     pub version: String,
     pub protocol_version: u32,
+    #[serde(default)]
+    pub headless: bool,
 }
 
 /// RAII guard removing the discovery file on clean daemon shutdown.
@@ -40,6 +42,15 @@ pub struct DiscoveryFileGuard {
 
 impl DiscoveryFileGuard {
     pub fn write_atomic(path: PathBuf, endpoint: &str, http_addr: SocketAddr) -> io::Result<Self> {
+        Self::write_for_renderer(path, endpoint, http_addr, false)
+    }
+
+    pub(crate) fn write_for_renderer(
+        path: PathBuf,
+        endpoint: &str,
+        http_addr: SocketAddr,
+        headless: bool,
+    ) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -53,6 +64,7 @@ impl DiscoveryFileGuard {
             snapshot_url: format!("http://{addr_str}/v1/snapshot"),
             version: DAEMON_VERSION.to_owned(),
             protocol_version: PROTOCOL_VERSION,
+            headless,
         };
         let json = serde_json::to_string_pretty(&payload)
             .map_err(|e| io::Error::other(format!("serialize discovery: {e}")))?;
@@ -105,6 +117,14 @@ pub fn discovered_endpoints(skip: &str) -> Vec<String> {
 
 /// Directory-parametrized form of [`discovered_endpoints`] (also used by tests).
 pub(crate) fn discovered_endpoints_in(dir: &Path, skip: &str) -> Vec<String> {
+    endpoints_in(dir, skip, false)
+}
+
+pub(crate) fn desktop_endpoints_in(dir: &Path) -> Vec<String> {
+    endpoints_in(dir, "", true)
+}
+
+fn endpoints_in(dir: &Path, skip: &str, desktop_only: bool) -> Vec<String> {
     let mut candidates = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return candidates;
@@ -118,6 +138,9 @@ pub(crate) fn discovered_endpoints_in(dir: &Path, skip: &str) -> Vec<String> {
         let Some(info) = read_discovery_file(&entry.path()) else {
             continue;
         };
+        if desktop_only && info.headless {
+            continue;
+        }
         let endpoint = agent_buddy_protocol::expand_tilde(&info.endpoint);
         if endpoint == skip || candidates.contains(&endpoint) {
             continue;

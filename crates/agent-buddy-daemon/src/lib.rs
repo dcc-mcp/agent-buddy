@@ -1,5 +1,6 @@
 //! Standalone cross-platform visual AI companion daemon & CLI (`agent-buddy-daemon` / `agent-buddy`).
 
+mod desktop;
 pub mod http;
 pub mod ipc;
 pub mod reducer;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::watch;
 
+use crate::desktop::{DesktopLease, Owner, public_endpoints};
 use crate::http::{DiscoveryFileGuard, bind_http, discovery_path_for_endpoint, serve_http};
 use crate::ipc::{
     DAEMON_VERSION, DaemonCore, LockAcquisition, acquire_or_adopt, serve_ipc,
@@ -679,6 +681,29 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
         CliCommand::Emit(opts) => run_emit(opts),
         CliCommand::Daemon(opts) => {
             if opts.stdio {
+                let _lease = if should_use_headless_renderer(opts.headless) {
+                    None
+                } else {
+                    if let Some(owner) =
+                        live_desktop_owner(&agent_buddy_protocol::resolve_runtime_dir())
+                    {
+                        eprintln!(
+                            "{bin_name}: desktop companion already running at {} (pid {}); submit events there",
+                            owner.endpoint, owner.pong.pid
+                        );
+                        return 1;
+                    }
+                    match DesktopLease::acquire(
+                        Owner::Worker,
+                        &agent_buddy_protocol::resolve_runtime_dir(),
+                    ) {
+                        Ok(lease) => Some(lease),
+                        Err(err) => {
+                            eprintln!("{bin_name}: desktop companion is unavailable: {err}");
+                            return 1;
+                        }
+                    }
+                };
                 let renderer: Arc<dyn OverlayRenderer> =
                     if should_use_headless_renderer(opts.headless) {
                         Arc::new(HeadlessRenderer::new())
@@ -815,6 +840,55 @@ fn discover_reachable_daemon_in(
         }
     }
     None
+}
+
+fn live_desktop_owner(dir: &std::path::Path) -> Option<DiscoveredDaemon> {
+    // Also recognize pre-singleton companions during a rolling upgrade.
+    let endpoints = public_endpoints();
+    endpoints
+        .iter()
+        .chain(crate::http::desktop_endpoints_in(dir).iter())
+        .find_map(|endpoint| {
+            probe_daemon(endpoint).map(|pong| DiscoveredDaemon {
+                endpoint: endpoint.clone(),
+                pong,
+            })
+        })
+}
+
+fn report_adoption(opts: &EnsureOptions, found: &DiscoveredDaemon) -> i32 {
+    if opts.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "running": true,
+                "adopted": true,
+                "discovered": found.endpoint != opts.endpoint,
+                "pid": found.pong.pid,
+                "version": found.pong.version,
+                "http_addr": found.pong.http_addr,
+                "endpoint": found.endpoint,
+            }))
+            .unwrap()
+        );
+    }
+    0
+}
+
+fn report_endpoint_conflict(opts: &EnsureOptions, owner: &DiscoveredDaemon) -> i32 {
+    if opts.json {
+        println!(
+            "{}",
+            json!({"running":false,"error":"desktop_endpoint_conflict","endpoint":opts.endpoint,
+            "owner_endpoint":owner.endpoint,"owner_pid":owner.pong.pid})
+        );
+    } else {
+        eprintln!(
+            "desktop companion already running at {} (pid {}); requested endpoint {}",
+            owner.endpoint, owner.pong.pid, opts.endpoint
+        );
+    }
+    1
 }
 
 fn run_status(opts: StatusOptions) -> i32 {
@@ -1061,22 +1135,7 @@ fn run_ensure_in(discovery_dir: &std::path::Path, opts: EnsureOptions) -> i32 {
     if let Some(found) =
         discover_reachable_daemon_in(discovery_dir, &opts.endpoint, !opts.endpoint_explicit)
     {
-        if opts.json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "running": true,
-                    "adopted": true,
-                    "discovered": found.endpoint != opts.endpoint,
-                    "pid": found.pong.pid,
-                    "version": found.pong.version,
-                    "http_addr": found.pong.http_addr,
-                    "endpoint": found.endpoint,
-                }))
-                .unwrap()
-            );
-        }
-        return 0;
+        return report_adoption(&opts, &found);
     }
 
     // No live companion anywhere we can see. Only now does auto-start policy
@@ -1097,6 +1156,12 @@ fn run_ensure_in(discovery_dir: &std::path::Path, opts: EnsureOptions) -> i32 {
         return 0;
     }
 
+    if let Some(owner) = live_desktop_owner(discovery_dir) {
+        if opts.endpoint_explicit && owner.endpoint != opts.endpoint {
+            return report_endpoint_conflict(&opts, &owner);
+        }
+        return report_adoption(&opts, &owner);
+    }
     let daemon_bin = resolve_daemon_binary_path();
     let mut cmd = std::process::Command::new(&daemon_bin);
     cmd.arg("daemon")
@@ -1162,6 +1227,11 @@ fn run_ensure_in(discovery_dir: &std::path::Path, opts: EnsureOptions) -> i32 {
         std::thread::sleep(Duration::from_millis(40));
     }
 
+    if opts.endpoint_explicit
+        && let Some(owner) = live_desktop_owner(discovery_dir)
+    {
+        return report_endpoint_conflict(&opts, &owner);
+    }
     if opts.json {
         println!(
             "{}",
@@ -1183,6 +1253,18 @@ fn run_guardian_supervisor(opts: DaemonOptions, _bin_name: &str) -> i32 {
     if background_launch_suppressed() {
         return 0;
     }
+    let dir = agent_buddy_protocol::resolve_runtime_dir();
+    if live_desktop_owner(&dir).is_some() {
+        return 0;
+    }
+    let _desktop_guardian = match DesktopLease::acquire(Owner::Guardian, &dir) {
+        Ok(lease) => lease,
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => return 0,
+        Err(err) => {
+            eprintln!("cannot elect desktop guardian: {err}");
+            return 1;
+        }
+    };
     let Some(_guardian_lock) = try_acquire_guardian_lock(&opts.endpoint) else {
         return 0;
     };
@@ -1246,6 +1328,35 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
         )
         .try_init();
 
+    let use_headless = should_use_headless_renderer(opts.headless);
+    let dir = agent_buddy_protocol::resolve_runtime_dir();
+    let _desktop_owner = if use_headless {
+        None
+    } else {
+        if let Some(existing) = live_desktop_owner(&dir) {
+            eprintln!(
+                "{bin_name}: desktop companion already running at {} (pid {})",
+                existing.endpoint, existing.pong.pid
+            );
+            return if probe_daemon(&opts.endpoint).is_some() {
+                0
+            } else {
+                sidecarkit::EXIT_CONFIG_ERROR
+            };
+        }
+        match DesktopLease::acquire(Owner::Worker, &dir) {
+            Ok(lease) => Some(lease),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                eprintln!("{bin_name}: another process owns the desktop companion");
+                return 0;
+            }
+            Err(err) => {
+                eprintln!("{bin_name}: cannot elect desktop owner: {err}");
+                return 1;
+            }
+        }
+    };
+
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -1290,7 +1401,20 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                     }
                 };
 
-                let use_headless = should_use_headless_renderer(opts.headless);
+                let mut endpoints = vec![opts.endpoint.clone()];
+                let mut alias_locks = Vec::new();
+                if !use_headless {
+                    for alias in public_endpoints().into_iter().filter(|alias| *alias != opts.endpoint) {
+                        match acquire_or_adopt(&alias) {
+                            Ok(LockAcquisition::Acquired(guard)) => {
+                                alias_locks.push(guard);
+                                endpoints.push(alias);
+                            }
+                            Ok(LockAcquisition::Adopted(_)) => return 0,
+                            Err(err) => { eprintln!("{bin_name}: cannot claim desktop endpoint {alias}: {err}"); return 1; }
+                        }
+                    }
+                }
                 if use_headless && !opts.headless {
                     tracing::info!(
                         "headless environment detected (no interactive display); using HeadlessRenderer"
@@ -1320,10 +1444,11 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                 core.set_http_addr(Some(local_addr.to_string()));
 
                 let disc_path = discovery_path_for_endpoint(&opts.endpoint);
-                let _disc_guard = match DiscoveryFileGuard::write_atomic(
+                let _disc_guard = match DiscoveryFileGuard::write_for_renderer(
                     disc_path,
                     &opts.endpoint,
                     local_addr,
+                    use_headless,
                 ) {
                     Ok(g) => Some(g),
                     Err(err) => {
@@ -1354,11 +1479,10 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                     }
                 });
 
-                let ipc_task = tokio::spawn(serve_ipc(
-                    opts.endpoint.clone(),
-                    Arc::clone(&core),
-                    shutdown_rx.clone(),
-                ));
+                let mut ipc_tasks = tokio::task::JoinSet::new();
+                for endpoint in endpoints {
+                    ipc_tasks.spawn(serve_ipc(endpoint, Arc::clone(&core), shutdown_rx.clone()));
+                }
                 let http_task = tokio::spawn(serve_http(
                     http_listener,
                     Arc::clone(&core),
@@ -1374,7 +1498,7 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                         tracing::info!("received sidecarkit shutdown/eviction signal");
                         ctx.recommended_exit_code()
                     }
-                    res = ipc_task => {
+                    res = ipc_tasks.join_next() => {
                         eprintln!("{bin_name}: IPC server stopped unexpectedly: {res:?}");
                         1
                     }
@@ -1386,6 +1510,8 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
 
                 let _ = shutdown_tx.send(true);
                 let _ = tick_task.await;
+                while ipc_tasks.join_next().await.is_some() {}
+                drop(alias_locks);
                 exit_code
             }),
     )

@@ -478,16 +478,25 @@ impl CompanionNode {
         let spd = vx.hypot(vy);
         let hover_amp = skin.motion.hover_amp;
         let hop_h = skin.motion.hop_height;
-        let rest_pose = c
+        let mut rest_pose = c
             .rest
             .pose(skin.motion.idle_animation != SwarmIdleAnimation::Still && spd < 24.0);
+        // The exterior top dock holds the window rim. Only actual travel leaves it.
+        if let Some(edge) = c.perch_y
+            && (c.y - c.target_y).abs() < f64::from(base_r * 0.35)
+        {
+            cy = edge - base_r * 0.65;
+            rest_pose.ledge_y = Some(edge);
+            rest_pose.offset[0] *= 0.45;
+            rest_pose.offset[1] = rest_pose.offset[1].clamp(-0.12, 0.06);
+        }
         cx += rest_pose.offset[0] * base_r;
         cy += rest_pose.offset[1] * base_r;
 
         // Declarative idle & celebration choreography driven by `skin.motion`!
         let mut hop_stretch = 1.0f32;
         let mut hop_squash = 1.0f32;
-        if !allow_ceiling_tab {
+        if !allow_ceiling_tab && rest_pose.ledge_y.is_none() {
             if c.mood == SwarmGoopMood::Happy {
                 match skin.motion.celebrate_animation {
                     SwarmCelebrateAnimation::ConfettiHop => {
@@ -560,6 +569,7 @@ impl CompanionNode {
         if c.wake_pop_age < 0.42
             && c.merge_age.is_none()
             && !is_latched
+            && rest_pose.ledge_y.is_none()
             && !has_sprite
             && !has_atlas
         {
@@ -1936,9 +1946,20 @@ pub(crate) fn draw_goop_scene_with_context(
             max_chip_w.max((64.0 * fscale) as i32),
         );
         let chip_x = (node.cx as i32 - chip_w / 2).clamp(8, (canvas.width - chip_w - 8).max(8));
-        let top_min = if narrow_window { 28 } else { 44 };
-        let chip_y = (node.cy as i32 + (node.r * 1.24) as i32 + (7.0 * fscale) as i32)
-            .clamp(top_min, (canvas.height - chip_h - 8).max(top_min));
+        let perched = node.rest_pose.ledge_y.is_some();
+        let top_min = if perched {
+            3
+        } else if narrow_window {
+            28
+        } else {
+            44
+        };
+        let chip_y = if perched {
+            node.cy as i32 - (node.r * 1.2) as i32 - chip_h - (5.0 * fscale) as i32
+        } else {
+            node.cy as i32 + (node.r * 1.24) as i32 + (7.0 * fscale) as i32
+        }
+        .clamp(top_min, (canvas.height - chip_h - 8).max(top_min));
         chip_items.push((idx, label, chip_w));
         chip_rects.push([chip_x, chip_y, chip_w, chip_h]);
     }
