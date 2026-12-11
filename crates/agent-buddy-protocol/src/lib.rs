@@ -653,6 +653,15 @@ fn default_protocol_version() -> u32 {
     PROTOCOL_VERSION
 }
 
+/// Optional native IPC metadata. Plain v2 commands retain their detached lifetime.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IpcFrame {
+    #[serde(flatten)]
+    pub command: BuddyCommand,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connection_owned: bool,
+}
+
 impl BuddyCommand {
     /// Wrap a [`BuddyEvent`] into a versioned `Emit` command.
     pub fn emit(event: BuddyEvent) -> Self {

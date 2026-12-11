@@ -865,15 +865,36 @@ impl BuddyClient {
     /// barrier so one-shot CLI callers (`agent-buddy emit`) know the daemon has
     /// reduced the event before exiting.
     pub fn emit_sync(&self, event: BuddyEvent, timeout: Duration) -> bool {
+        self.emit_on_sync_transport(event, timeout, false)
+    }
+
+    /// Starts a connection-owned actor and reports its work in order. Use the
+    /// same client for the actor's full lifetime, including its SessionEnd.
+    pub fn emit_owned_sync(&self, event: BuddyEvent, timeout: Duration) -> bool {
+        let owned_start = matches!(event, BuddyEvent::SessionStart { .. });
+        self.emit_on_sync_transport(event, timeout, owned_start)
+    }
+
+    fn emit_on_sync_transport(
+        &self,
+        event: BuddyEvent,
+        timeout: Duration,
+        owned_start: bool,
+    ) -> bool {
         if !self.is_connected() {
             return false;
         }
         let Some(inner) = self.current_inner() else {
             return false;
         };
-        let Ok(emit_frame) = BuddyCommand::emit(event).to_jsonl() else {
+        let frame = agent_buddy_protocol::IpcFrame {
+            command: BuddyCommand::emit(event),
+            connection_owned: owned_start,
+        };
+        let Ok(mut emit_frame) = serde_json::to_string(&frame) else {
             return false;
         };
+        emit_frame.push('\n');
         if emit_frame.len() > MAX_FRAME_BYTES {
             return false;
         }
