@@ -177,7 +177,24 @@ pub(crate) fn project_event(event: &mut SwarmCursorEvent, target: [i32; 4]) {
     }
     event.highlight_rect = event.highlight_rect.map(rect);
     event.zone_rect = event.zone_rect.map(rect);
-    event.look_at = event.look_at.map(point);
+    // look_at may be expressed in a different space than the body. Project it with its own
+    // space, then normalize the result to screen pixels like the other point fields.
+    if let Some(look_at) = event.look_at {
+        let las = event.look_at_space;
+        let projected = match las {
+            SwarmCursorSpace::WindowNormalized => [
+                f64::from(target[0]) + look_at[0] * f64::from(target[2]),
+                f64::from(target[1]) + look_at[1] * f64::from(target[3]),
+            ],
+            SwarmCursorSpace::WindowPx => [
+                f64::from(target[0]) + look_at[0],
+                f64::from(target[1]) + look_at[1],
+            ],
+            SwarmCursorSpace::ScreenPx => look_at,
+        };
+        event.look_at = Some(projected);
+        event.look_at_space = SwarmCursorSpace::ScreenPx;
+    }
     event.latch_anchor = event.latch_anchor.map(point);
     event.rubber_band_from = event.rubber_band_from.map(point);
     event.handoff_from = event.handoff_from.map(point);

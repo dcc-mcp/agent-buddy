@@ -1452,10 +1452,14 @@ impl NativeOverlayRenderer {
         }
 
         // Desktop Stage Master Leader (`hwnd = 0`) + visible split-out dispatch travelers!
+        // A live cue is presentation evidence too: an older lead asked to `Wave` must not
+        // lose the single desktop body to a newer idle lead that merely arrived later.
         let chosen_desktop_lead = desktop_leads.iter().copied().max_by_key(|s| {
             (
                 u8::from(Self::display_status(s) != BuddyStatus::Idle),
                 Self::display_status(s).priority(),
+                u8::from(Self::presentation_signal(s)),
+                (s.expression.as_ref().map(|expr| expr.started_at_ms)).unwrap_or(0),
                 s.updated_at_ms,
                 s.spawned_at_ms,
             )
@@ -1518,6 +1522,17 @@ impl NativeOverlayRenderer {
                 ev.y = DESKTOP_CONDUCTOR_PERCH_Y;
             }
             by_hwnd.entry(DESKTOP_STAGE_HWND).or_default().push(ev);
+            // The body uses normalized placement here, but a cue's aim keeps its own space.
+            if let Some((point, aim_space)) =
+                Self::cue_aim(d_lead, SwarmCursorSpace::WindowNormalized, None, 1.0)
+            {
+                let last = by_hwnd
+                    .get_mut(&DESKTOP_STAGE_HWND)
+                    .and_then(|events| events.last_mut())
+                    .expect("just pushed the desktop lead");
+                last.look_at = Some(point);
+                last.look_at_space = aim_space;
+            }
 
             // Emit short-lived split-out travelers on Desktop Stage for freshly dispatched child agents
             for (&child_hwnd, &primary) in &primary_per_hwnd {
@@ -1581,6 +1596,7 @@ impl NativeOverlayRenderer {
                                 crown: None,
                                 latch_anchor: None,
                                 look_at: None,
+                                look_at_space: SwarmCursorSpace::default(),
                                 radius: Some(f32::from(spec.default_radius_pt)),
                                 parent_id: Some(Self::lead_agent_id_for_hwnd(DESKTOP_STAGE_HWND)),
                                 signal: None,
@@ -1757,10 +1773,10 @@ impl NativeOverlayRenderer {
     /// a window-fraction aim is not mistaken for a screen pixel.
     fn cue_aim(
         session: &SessionSnapshot,
-        space: SwarmCursorSpace,
+        _space: SwarmCursorSpace,
         window_rect: Option<ScreenRect>,
         dpi_scale: f64,
-    ) -> Option<[f64; 2]> {
+    ) -> Option<([f64; 2], SwarmCursorSpace)> {
         let aim = session.expression.as_ref()?.aim.as_ref()?;
         let (px, py, aim_coord_space) = match aim.rect {
             Some(r) if r.x.is_finite() && r.y.is_finite() => {
@@ -1786,31 +1802,15 @@ impl NativeOverlayRenderer {
                 )
             }
         };
+        // Return the point in its own resolved coordinate space; the consumer keeps that
+        // space alongside look_at so the overlay projects it independently of body placement.
         let (rx, ry, aim_space) = resolve_target_point(
             ScreenPoint { x: px, y: py },
             aim_coord_space,
             window_rect,
             dpi_scale,
         );
-        Some(if aim_space == space {
-            [rx, ry]
-        } else {
-            // Convert between WindowNormalized and ScreenPx using the live window bounds.
-            match (aim_space, space, window_rect) {
-                (SwarmCursorSpace::WindowNormalized, SwarmCursorSpace::ScreenPx, Some(wr))
-                    if wr.width > 0.0 && wr.height > 0.0 =>
-                {
-                    [wr.x + rx * wr.width, wr.y + ry * wr.height]
-                }
-                (SwarmCursorSpace::ScreenPx, SwarmCursorSpace::WindowNormalized, Some(wr))
-                    if wr.width > 0.0 && wr.height > 0.0 =>
-                {
-                    [(rx - wr.x) / wr.width, (ry - wr.y) / wr.height]
-                }
-                // Desktop origin (0, 0) stays a valid aim; an unconvertible space is dropped.
-                _ => return None,
-            }
-        })
+        Some(([rx, ry], aim_space))
     }
 
     fn display_status(session: &SessionSnapshot) -> BuddyStatus {
@@ -1883,6 +1883,7 @@ impl NativeOverlayRenderer {
             && session.active_interaction.is_none()
         {
             let (gesture, gesture_age_secs, bubble) = Self::expression_fields(session, now_ms);
+            let resting_aim = Self::cue_aim(session, SwarmCursorSpace::WindowNormalized, None, 1.0);
             return SwarmCursorEvent {
                 agent_id: session.session.clone(),
                 name: Some(session.label.clone()),
@@ -1912,7 +1913,8 @@ impl NativeOverlayRenderer {
                     RESTING_LATCH_ANCHOR[0] as f64,
                     RESTING_LATCH_ANCHOR[1] as f64,
                 ]),
-                look_at: Self::cue_aim(session, SwarmCursorSpace::WindowNormalized, None, 1.0),
+                look_at: resting_aim.map(|(point, _)| point),
+                look_at_space: resting_aim.map_or(SwarmCursorSpace::WindowNormalized, |(_, sp)| sp),
                 radius: Some(f32::from(spec.default_radius_pt)),
                 parent_id: session.parent.clone(),
                 signal: None,
@@ -2478,13 +2480,20 @@ impl NativeOverlayRenderer {
             },
         };
 
-        let look_at = interaction_rect
-            .or(element_rect)
-            .map(|r| [r.x + r.width * 0.5, r.y + r.height * 0.5])
-            .or_else(|| explicit_point.map(|(px, py, _)| [px, py]))
-            // A one-shot cue carries its own presentation-only aim, resolved independently
-            // of body placement and in the same space as the emitted event.
-            .or_else(|| Self::cue_aim(session, space, window_rect, dpi_scale));
+        // A one-shot cue's aim takes precedence over the work point and keeps its own
+        // coordinate space, independent of body placement.
+        let cue_aim = Self::cue_aim(session, space, window_rect, dpi_scale);
+        let (look_at, look_at_space) = if let Some((point, aim_space)) = cue_aim {
+            (Some(point), aim_space)
+        } else {
+            (
+                interaction_rect
+                    .or(element_rect)
+                    .map(|r| [r.x + r.width * 0.5, r.y + r.height * 0.5])
+                    .or_else(|| explicit_point.map(|(px, py, _)| [px, py])),
+                space,
+            )
+        };
 
         let display_label = Self::humanize_session_label(session);
         let display_verb = if silent_rpc_only {
@@ -2557,6 +2566,7 @@ impl NativeOverlayRenderer {
             }),
             latch_anchor,
             look_at,
+            look_at_space,
             radius: Some(f32::from(spec.default_radius_pt)),
             parent_id: session.parent.clone(),
             signal,
@@ -2891,6 +2901,7 @@ impl NativeOverlayRenderer {
             crown: None,
             latch_anchor: None,
             look_at: None,
+            look_at_space: SwarmCursorSpace::default(),
             radius: None,
             parent_id: None,
             signal: None,
@@ -4467,6 +4478,7 @@ mod tests {
             crown: None,
             latch_anchor: None,
             look_at: None,
+            look_at_space: SwarmCursorSpace::default(),
             radius: Some(28.0),
             parent_id: None,
             signal: None,
@@ -4876,6 +4888,50 @@ mod tests {
         );
         // PID 47684 appeared in both active_focus and session, but cache ensures one lookup per PID.
         assert_eq!(pid_lookups, 2);
+    }
+
+    #[test]
+    fn resting_cue_aim_keeps_screen_point_space() {
+        use agent_buddy_protocol::{BuddyGesture, CoordSpace, ExpressionState};
+        let session = SessionSnapshot {
+            session: "lead".into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "Lead".into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: None,
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: Some(ExpressionState {
+                gesture: BuddyGesture::Wave,
+                text: None,
+                aim: Some(TargetRef {
+                    rect: Some(ScreenRect {
+                        x: 1240.0,
+                        y: 380.0,
+                        width: 0.0,
+                        height: 0.0,
+                    }),
+                    coord_space: Some(CoordSpace::ScreenPhysical),
+                    ..Default::default()
+                }),
+                started_at_ms: 0,
+                expires_at_ms: 5_000,
+            }),
+            target: None,
+            spawned_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        let ev = NativeOverlayRenderer::session_to_cursor_event(&session, 100);
+        assert_eq!(
+            ev.look_at_space,
+            SwarmCursorSpace::ScreenPx,
+            "a screen-point aim must not inherit the normalized resting body space"
+        );
+        assert_eq!(ev.look_at, Some([1240.0, 380.0]));
     }
 }
 

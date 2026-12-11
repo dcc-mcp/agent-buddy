@@ -271,6 +271,7 @@ mod tests {
             crown: None,
             latch_anchor: None,
             look_at: None,
+            look_at_space: SwarmCursorSpace::default(),
             radius: Some(24.0),
             parent_id: None,
             signal: None,

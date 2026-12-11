@@ -18,15 +18,18 @@ public class W { [DllImport("user32.dll")] public static extern bool GetWindowRe
   public struct R { public int L, T, Rr, B; } }
 "@
 $np = $null
+$launched = $null
+try {
 if ($Hwnd -eq 0 -and -not $NoApp) {
-  # Only ever touch a Notepad that THIS script started.
-  $before = @(Get-Process notepad -ErrorAction SilentlyContinue | ForEach-Object Id)
-  Start-Process notepad | Out-Null
+  # Track the exact process we launch (by PID), never an unrelated Notepad that appears later.
+  $launched = Start-Process notepad -PassThru
+  $launchId = [int]$launched.Id
   for ($i = 0; $i -lt 40 -and $Hwnd -eq 0; $i++) {
     Start-Sleep -Milliseconds 300
-    $win = Get-Process notepad -ErrorAction SilentlyContinue |
-      Where-Object { $before -notcontains $_.Id -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-    if ($win) { $Hwnd = [UInt64]$win.MainWindowHandle.ToInt64(); $np = $win }
+    $win = Get-Process -Id $launchId -ErrorAction SilentlyContinue
+    if ($win -and $win.MainWindowHandle -ne 0) {
+      $Hwnd = [UInt64]$win.MainWindowHandle.ToInt64(); $np = $win
+    }
   }
   if ($Hwnd -eq 0) { throw "could not find the new Notepad window; pass -Hwnd <handle>" }
 }
@@ -47,8 +50,6 @@ function Step {
   Start-Sleep -Milliseconds ([int]($wait / $Speed)) }
 
 Write-Host "target window $Hwnd  rect=($($r.L),$($r.T))-($($r.Rr),$($r.B))"
-# Always close a Notepad this script launched, even if a cue command throws.
-try {
 Step 1800 --status busy --role code --label "Tool demo" --detail "starting"
 if ($Hwnd -ne 0) { Step 1900 --action greet --hwnd $Hwnd --say "Hi! Tool walkthrough" } else { Step 1900 --action greet --at (Pt 0.5 0.5) --say "Hi! Tool walkthrough" }
 Step 2100 --action think --say "Plan: search, read, edit, run, clean"
@@ -74,5 +75,8 @@ Step 1500 --action sleep
 if ($LASTEXITCODE -ne 0) { throw "session_end failed (code $LASTEXITCODE)" }
 Write-Host "demo finished"
 } finally {
-  if ($np -and -not $KeepNotepad) { Stop-Process -Id $np.Id -ErrorAction SilentlyContinue }
+  # Only stop a process this script actually launched; never an existing/unrelated Notepad.
+  if ($launched -and -not $KeepNotepad -and -not $launched.HasExited) {
+    Stop-Process -Id $launched.Id -ErrorAction SilentlyContinue
+  }
 }

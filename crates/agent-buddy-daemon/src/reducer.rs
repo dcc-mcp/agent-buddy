@@ -184,6 +184,16 @@ impl Actor {
                     ..i.clone()
                 });
         }
+        // Expression is presentation-only: pick the freshest still-live cue across all
+        // claims, even when the work-status winner is a different claim (e.g. a managed
+        // Busy session and a detached CLI Express). Each record's cue reaps with its owner.
+        let live_expression = self
+            .work
+            .values()
+            .filter_map(|rec| rec.snapshot.expression.as_ref())
+            .max_by_key(|expr| expr.started_at_ms)
+            .cloned();
+        visible.expression = live_expression;
         visible
     }
 
@@ -635,6 +645,7 @@ impl BuddyReducer {
             event: event.clone(),
         };
         let mut publish_event = true;
+        let is_express = matches!(event, BuddyEvent::Express { .. });
         match event {
             BuddyEvent::SessionStart {
                 session,
@@ -820,7 +831,11 @@ impl BuddyReducer {
                 }
             }
         }
-        if publish_event && self.config.recent_events_capacity > 0 {
+        // `Express` is presentation-only and ephemeral. Keep it out of the durable event
+        // history so v2 clients that predate expressions can still decode query snapshots:
+        // an unknown `express` tag in recent_events otherwise fails the whole snapshot parse.
+        let history_event = publish_event && !is_express;
+        if history_event && self.config.recent_events_capacity > 0 {
             if self.recent_events.len() >= self.config.recent_events_capacity {
                 self.recent_events.pop_front();
             }
@@ -1824,6 +1839,66 @@ mod tests {
         assert_eq!(
             r.snapshot(DEFAULT_ACTIVE_STATUS_TTL_MS + 1, None).sessions[0].status,
             BuddyStatus::Idle
+        );
+    }
+
+    #[test]
+    fn detached_cue_is_visible_over_managed_busy_claim() {
+        use agent_buddy_protocol::BuddyGesture;
+        let mut r = BuddyReducer::default();
+        // Managed connection reports Busy.
+        claim(&mut r, "a", Some(1), "Worker", None, 0);
+        r.reduce(
+            BuddyEvent::Status {
+                session: "a".into(),
+                status: BuddyStatus::Busy,
+                detail: None,
+                progress: None,
+                target: None,
+            },
+            Some(1),
+            10,
+        );
+        // Detached CLI sends an Express for the same session.
+        r.apply_event(
+            BuddyEvent::Express {
+                session: "a".into(),
+                gesture: BuddyGesture::Wave,
+                text: None,
+                ttl_ms: None,
+                target: None,
+            },
+            20,
+        );
+        let snap = r.snapshot(20, None);
+        let session = &snap.sessions[0];
+        assert_eq!(session.status, BuddyStatus::Busy, "work status unchanged");
+        assert!(
+            session.expression.is_some(),
+            "presentation cue from another claim must be projected"
+        );
+    }
+
+    #[test]
+    fn express_stays_out_of_recent_events() {
+        use agent_buddy_protocol::BuddyGesture;
+        let mut r = BuddyReducer::default();
+        r.apply_event(
+            BuddyEvent::Express {
+                session: "lead".into(),
+                gesture: BuddyGesture::Wave,
+                text: None,
+                ttl_ms: None,
+                target: None,
+            },
+            10,
+        );
+        assert!(
+            r.snapshot(10, None)
+                .recent_events
+                .iter()
+                .all(|entry| !matches!(entry.event, BuddyEvent::Express { .. })),
+            "expressive cue must not pollute v2 query history"
         );
     }
 }

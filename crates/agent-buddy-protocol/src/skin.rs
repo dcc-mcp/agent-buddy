@@ -2342,6 +2342,10 @@ pub struct SwarmCursorEvent {
     pub latch_anchor: Option<[f64; 2]>,
     #[serde(default)]
     pub look_at: Option<[f64; 2]>,
+    /// Coordinate space of `look_at`, independent of the body placement `space`.
+    /// A screen-point cue aimed from a normalized resting/desktop body needs its own space.
+    #[serde(default)]
+    pub look_at_space: SwarmCursorSpace,
     #[serde(default)]
     pub radius: Option<f32>,
     /// Optional parent/mother agent ID when splitting a multi-agent swarm from Mother Voxy.

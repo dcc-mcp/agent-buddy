@@ -649,7 +649,7 @@ impl SwarmSceneState {
             }
         }
         let look_at = event.look_at.map(|[lx, ly]| {
-            let (px, py) = resolve_point(event.space, lx, ly, overlay_rect);
+            let (px, py) = resolve_point(event.look_at_space, lx, ly, overlay_rect);
             [px as f32, py as f32]
         });
         let path_points: Vec<[f64; 2]> = event
@@ -1710,6 +1710,7 @@ mod tests {
             crown: None,
             latch_anchor: None,
             look_at: None,
+            look_at_space: SwarmCursorSpace::default(),
             radius: None,
             parent_id: None,
             signal: None,
