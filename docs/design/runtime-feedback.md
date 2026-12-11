@@ -24,6 +24,20 @@ recently updated window's companion and clears the other window's companion
 without ending its session; lifecycle binding does not prevent this
 planner-driven clear.
 
+A resting session that was asked to perform an `express` gesture or show a
+speech bubble keeps a body, so `wave` / `say` on an idle specialist does not
+silently disappear. An ORAV phase on an otherwise idle session drives a real
+reaction (`observe` scans, `reflect` and `act` work, `verify` shows its result),
+and an explicit expression is never suppressed by the silent-background-RPC
+filter.
+
+Companion behaviors are opt-out through `skin.pet`. A long idle dozes the body
+off with drifting `Z`s; any producer event wakes it. A bored idle glances
+around instead of staring ahead. Rubbing the human pointer across the body
+earns hearts and a blissful squint. The overlay stays 100% click-through: it
+senses the pointer passively with `GetCursorPos` and never intercepts input, so
+petting is detected from pointer travel rather than clicks.
+
 CUA can use its default feedback when the optional daemon is unavailable.
 Only a confirmed companion handoff suppresses that feedback; presentation
 never grants authority to click or to bypass a native input refusal.

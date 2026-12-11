@@ -15,16 +15,17 @@
 //! bounding box (< 0.35ms/frame on CPU for 1..6 agents, zero GPU/VRAM
 //! contention with Maya/Blender/Houdini/Unreal viewports).
 
+use agent_buddy_protocol::BuddyGesture;
 use agent_buddy_protocol::skin::{
     SwarmAuraStyle, SwarmBodyShape, SwarmBurstKind, SwarmCelebrateAnimation, SwarmCursorImpression,
-    SwarmDoneBadge, SwarmEyeStyle, SwarmGoopCrown, SwarmGoopMood, SwarmIdleAnimation,
-    SwarmParticleKind, SwarmSkinSpec, SwarmSpriteAtlas,
+    SwarmDoneBadge, SwarmEyeStyle, SwarmFxLayer, SwarmFxMotion, SwarmFxShape, SwarmGoopCrown,
+    SwarmGoopMood, SwarmIdleAnimation, SwarmParticleKind, SwarmSkinSpec, SwarmSpriteAtlas,
 };
 
 use super::behavior::{RestContext, RestPose};
 use super::canvas::{Canvas, CursorTextLayout, Rgba};
 use super::sprites::SpriteCache;
-use super::state::{ActiveSwarmCursor, resolve_pill_repulsion};
+use super::state::{ActiveSwarmCursor, BUBBLE_FADE_SECS, BUBBLE_HOLD_SECS, resolve_pill_repulsion};
 use super::vector_pack::{
     DynamicIslandRenderParams, FoldDangoRenderParams, MouseActionCue, MouseActiveButton,
     RelayAssetKind, compute_operator_desk_keyboard_pos, compute_operator_desk_mouse_pos,
@@ -443,6 +444,9 @@ struct CompanionNode {
     is_latched: bool,
     // Trailing snap-off droplet
     droplet: Option<[f32; 3]>,
+    // Desktop-pet presentation: sleep / petted state (gesture is read from the cursor)
+    asleep: bool,
+    petted: bool,
 }
 
 impl CompanionNode {
@@ -601,6 +605,194 @@ impl CompanionNode {
         let breath = 1.0 + skin.geometry.breathing_amp * c.anim_phase.sin();
         let r = base_r * size_factor * breath;
 
+        // Desktop-pet gesture choreography: a one-shot `Express` gesture moves the body.
+        let gesture_t = (c.gesture_age / super::state::GESTURE_DURATION_SECS).clamp(0.0, 1.0);
+        let gesture_wave = (gesture_t * std::f32::consts::PI).sin();
+        let mut gesture_dx = 0.0f32;
+        let mut gesture_dy = 0.0f32;
+        let mut gesture_stretch = 1.0f32;
+        let mut gesture_squash = 1.0f32;
+        // Facing: toward the thing being worked on (`look_at`), defaulting to the right.
+        let face = facing_sign(c, cx);
+        let active_gesture = c.gesture.filter(|_| skin.pet.gestures);
+        match active_gesture {
+            Some(BuddyGesture::Wave) => {
+                gesture_dx = (c.gesture_age * 9.0).sin() * base_r * 0.22;
+            }
+            Some(BuddyGesture::Nod) => {
+                gesture_dy = (c.gesture_age * 9.0).sin().abs() * base_r * 0.24;
+            }
+            Some(BuddyGesture::Shake) => {
+                gesture_dx = (c.gesture_age * 13.0).sin() * base_r * 0.30;
+            }
+            Some(BuddyGesture::Jump) => {
+                let hop = gesture_wave;
+                gesture_dy = -hop * base_r * 0.85;
+                gesture_stretch = 1.0 + hop * 0.18;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Spin) => {
+                let s = (c.gesture_age * 9.0).sin();
+                gesture_stretch = 1.0 + s * 0.20;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Bow) => {
+                gesture_dy = gesture_wave * base_r * 0.30;
+                gesture_squash = 1.0 + gesture_wave * 0.16;
+                gesture_stretch = 1.0 / gesture_squash;
+            }
+            Some(BuddyGesture::Cheer) => {
+                let hop = (c.gesture_age * 11.0).sin().abs();
+                gesture_dy = -hop * base_r * 0.55;
+                gesture_stretch = 1.0 + hop * 0.14;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Think) => {
+                gesture_dx = base_r * 0.10;
+                gesture_dy = -base_r * 0.06;
+            }
+            Some(BuddyGesture::Love) => {
+                let beat = (c.gesture_age * 10.0).sin().abs();
+                gesture_stretch = 1.0 + beat * 0.10;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Shrug) => {
+                gesture_dy = -gesture_wave * base_r * 0.14;
+            }
+            Some(BuddyGesture::Sleep) => {
+                gesture_dy = base_r * 0.06;
+            }
+            Some(BuddyGesture::Wake) => {
+                gesture_dy = -gesture_wave * base_r * 0.40;
+                gesture_stretch = 1.0 + gesture_wave * 0.16;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Attention) => {
+                let ping = (c.gesture_age * 16.0).sin();
+                gesture_stretch = 1.0 + ping.abs() * 0.12;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            // --- Work-semantic gestures (anime timing: anticipation -> action -> overshoot) ---
+            Some(BuddyGesture::Run) => {
+                // Fast bob that eases from sprint down to a trot at the end.
+                let ease = 1.0 - gesture_t.powi(3) * 0.75;
+                let freq = 16.0 - gesture_t * 7.0;
+                let hop = (c.gesture_age * freq).sin().abs();
+                gesture_dy = -hop * base_r * 0.26 * ease;
+                gesture_dx = (c.gesture_age * freq * 0.5).sin() * base_r * 0.10 * ease;
+                gesture_stretch = 1.0 + 0.16 * ease * hop;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Dash) => {
+                let (dx, st) = anime_dash(gesture_t);
+                gesture_dx = dx * base_r * face;
+                gesture_stretch = st;
+                gesture_squash = 1.0 / st.max(0.5);
+            }
+            Some(BuddyGesture::Brake) => {
+                // Arrives fast, decelerates exponentially, squashes on stop.
+                let k = (1.0 - gesture_t).powi(3);
+                gesture_dx = k * base_r * 1.1 * -face;
+                let thud = ((gesture_t - 0.55).max(0.0) * 6.0 * std::f32::consts::PI)
+                    .sin()
+                    .max(0.0)
+                    * (1.0 - gesture_t);
+                gesture_stretch = 1.0 + k * 0.30 - thud * 0.12;
+                gesture_squash = 1.0 / gesture_stretch.max(0.5);
+            }
+            Some(BuddyGesture::Search) => {
+                gesture_dx = (c.gesture_age * 5.0).sin() * base_r * 0.34;
+                gesture_dy = -(c.gesture_age * 10.0).sin().abs() * base_r * 0.05;
+            }
+            Some(BuddyGesture::Code) => {
+                let tap = (c.gesture_age * 22.0).sin().abs();
+                gesture_dy = tap * base_r * 0.06;
+                gesture_squash = 1.0 + tap * 0.06;
+                gesture_stretch = 1.0 / gesture_squash;
+            }
+            Some(BuddyGesture::Click) => {
+                // Lean in (anticipation), poke, spring back.
+                let press = if gesture_t < 0.28 {
+                    gesture_t / 0.28
+                } else {
+                    (1.0 - (gesture_t - 0.28) / 0.72).max(0.0).powi(2) * -0.4
+                };
+                gesture_dy = press * base_r * 0.20;
+                gesture_squash = 1.0 + press * 0.14;
+                gesture_stretch = 1.0 / gesture_squash.max(0.5);
+            }
+            Some(BuddyGesture::Delete) => {
+                let decay = (1.0 - gesture_t).powi(2);
+                gesture_dx = (c.gesture_age * 30.0).sin() * base_r * 0.22 * decay;
+                let shrink = if gesture_t < 0.5 {
+                    gesture_t * 2.0
+                } else {
+                    (1.0 - gesture_t) * 2.0
+                };
+                gesture_squash = 1.0 - shrink * 0.14;
+                gesture_stretch = 1.0 - shrink * 0.10;
+            }
+            Some(BuddyGesture::Clean) => {
+                gesture_dx = (c.gesture_age * 10.0).sin() * base_r * 0.36;
+                gesture_stretch = 1.0 + (c.gesture_age * 20.0).sin().abs() * 0.07;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Tweak) => {
+                gesture_dx = (c.gesture_age * 3.2).sin() * base_r * 0.14;
+                gesture_stretch = 1.0 + (c.gesture_age * 6.4).sin() * 0.05;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Keyframe) => {
+                // Pop with overshoot: squash, spring tall, settle.
+                let (_, st) = anime_dash(gesture_t.min(1.0) * 0.8);
+                gesture_dy = -gesture_wave * base_r * 0.30;
+                gesture_stretch = st.max(1.0) + gesture_wave * 0.12;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Build) => {
+                let strike = (c.gesture_age * 8.0).sin().max(0.0).powi(2);
+                gesture_dy = strike * base_r * 0.20;
+                gesture_squash = 1.0 + strike * 0.12;
+                gesture_stretch = 1.0 / gesture_squash;
+            }
+            Some(BuddyGesture::Read) => {
+                gesture_dx = (c.gesture_age * 2.2).sin() * base_r * 0.16;
+                gesture_dy = base_r * 0.05;
+            }
+            Some(BuddyGesture::Oops) => {
+                let flinch = (1.0 - gesture_t).powi(2);
+                gesture_dx = (c.gesture_age * 24.0).sin() * base_r * 0.12 * flinch;
+                gesture_squash = 1.0 - flinch * 0.12;
+                gesture_stretch = 1.0 + flinch * 0.08;
+            }
+            Some(BuddyGesture::Stretch) => {
+                gesture_dy = -gesture_wave * base_r * 0.12;
+                gesture_stretch = 1.0 + gesture_wave * 0.30;
+                gesture_squash = 1.0 - gesture_wave * 0.12;
+            }
+            Some(BuddyGesture::Yawn) => {
+                gesture_stretch = 1.0 + gesture_wave * 0.14;
+                gesture_squash = 1.0 + gesture_wave * 0.10;
+                gesture_dy = gesture_wave * base_r * 0.05;
+            }
+            None => {}
+        }
+        // Sleeping breathes slowly and sinks a little; being petted leans into the hand.
+        if c.asleep {
+            let slow = (c.elapsed_secs * 1.1).sin();
+            gesture_stretch *= 1.0 + slow * 0.045;
+            gesture_squash *= 1.0 - slow * 0.035;
+            gesture_dy += base_r * 0.05;
+        } else if c.petted_age < super::state::PETTING_DURATION_SECS {
+            let purr = (c.petted_age * 12.0).sin();
+            gesture_stretch *= 1.0 + purr * 0.07;
+            gesture_squash *= 1.0 - purr * 0.05;
+        }
+        cx += gesture_dx;
+        cy += gesture_dy;
+        hop_stretch *= gesture_stretch;
+        hop_squash *= gesture_squash;
+
         // Velocity squash-and-stretch along travel axis (or vertical hop squash-stretch)
         let max_s = skin.geometry.stretch_max;
         let (dir_x, dir_y, stretch, squash) = if spd > 22.0 && !is_latched && max_s > 0.001 {
@@ -666,6 +858,8 @@ impl CompanionNode {
             latch_dist,
             is_latched,
             droplet,
+            asleep: c.asleep,
+            petted: c.petted_age < super::state::PETTING_DURATION_SECS,
         }
     }
 
@@ -1837,6 +2031,18 @@ pub(crate) fn draw_goop_scene_with_context(
         }
         draw_comic_entrance_and_motion_fx(canvas, c, node, scale, skip_legacy_dash_lines);
         draw_signal_foreground_effects(canvas, c, node, skin, scale);
+        draw_declarative_fx_layers(canvas, c, node, skin, scale);
+        draw_pet_overlays(
+            canvas,
+            c,
+            node,
+            skin,
+            scale,
+            fscale,
+            measure_text,
+            &mut layouts,
+        );
+        draw_gesture_fx(canvas, c, node, skin, scale);
 
         // Long-running task: keep ONLY the subtle organic breathing clay energy halo around Dango;
         // hide the old blunt 2-line rectangular Work-Station Card when `dynamicIsland.showInlineWorkstationCard == false`.
@@ -3497,6 +3703,11 @@ fn draw_companion_face_and_crown(
         draw_done_badge(canvas, node, succ_rgb, op, skin.effects.done_badge, scale);
     }
 
+    // Desktop-pet expressions: asleep (closed eyes), petted (blissful arcs), love (hearts).
+    let pet_asleep = skin.pet.enabled && node.asleep;
+    let pet_petted = skin.pet.enabled && node.petted;
+    let pet_love = skin.pet.enabled && c.gesture == Some(BuddyGesture::Love);
+
     // Custom PNG sprites bring their own face artwork; skip parametric blush/eyes.
     if !node.use_custom_sprite {
         // V2 Soft radial cheek blush (always subtle warm glow on V2; brighter on Happy/Shy)
@@ -3548,7 +3759,69 @@ fn draw_companion_face_and_crown(
                     || c.verb.is_some()));
         let is_worried = c.mood == SwarmGoopMood::Warn;
 
-        if c.mood == SwarmGoopMood::Happy {
+        if pet_love {
+            // Heart eyes while performing a `love` gesture.
+            for side in [-1.0f32, 1.0] {
+                let ex = gaze_x + side * eye_spacing;
+                let ey = gaze_y - r * 0.02;
+                let hs = r * 0.17;
+                let beat = 1.0 + 0.14 * (c.gesture_age * 10.0).sin().abs();
+                let col = Rgba::new(251, 113, 133, (252.0 * op) as u8);
+                canvas.fill_circle(ex - hs * 0.5 * beat, ey, hs * 0.55 * beat, col);
+                canvas.fill_circle(ex + hs * 0.5 * beat, ey, hs * 0.55 * beat, col);
+                canvas.draw_line(
+                    ex - hs * 0.98 * beat,
+                    ey + hs * 0.25,
+                    ex,
+                    ey + hs * 1.25 * beat,
+                    hs * 0.75,
+                    col,
+                );
+                canvas.draw_line(
+                    ex + hs * 0.98 * beat,
+                    ey + hs * 0.25,
+                    ex,
+                    ey + hs * 1.25 * beat,
+                    hs * 0.75,
+                    col,
+                );
+            }
+        } else if pet_asleep {
+            // Sleeping: relaxed closed-eye arcs.
+            let ew = r * 0.24;
+            let thick = (r * 0.09).max(1.6 * scale);
+            for side in [-1.0f32, 1.0] {
+                let ex = gaze_x + side * eye_spacing;
+                let ey = gaze_y + r * 0.04;
+                canvas.draw_line(ex - ew * 0.5, ey, ex, ey + r * 0.05, thick, eye_col);
+                canvas.draw_line(ex, ey + r * 0.05, ex + ew * 0.5, ey, thick, eye_col);
+            }
+        } else if pet_petted {
+            // Petted: blissful upward arcs (`^ ^`).
+            let arc_w = r * 0.20;
+            let arc_h = r * 0.13;
+            let thick = (r * 0.10).max(1.7 * scale);
+            for side in [-1.0f32, 1.0] {
+                let ex = gaze_x + side * eye_spacing;
+                let ey = gaze_y + r * 0.03;
+                canvas.draw_line(
+                    ex - arc_w,
+                    ey + arc_h * 0.4,
+                    ex,
+                    ey - arc_h * 0.6,
+                    thick,
+                    eye_col,
+                );
+                canvas.draw_line(
+                    ex,
+                    ey - arc_h * 0.6,
+                    ex + arc_w,
+                    ey + arc_h * 0.4,
+                    thick,
+                    eye_col,
+                );
+            }
+        } else if c.mood == SwarmGoopMood::Happy {
             let arc_w = r * 0.21;
             let arc_h = r * 0.14;
             let thick = (r * 0.11).max(1.8 * scale);
@@ -5737,6 +6010,702 @@ fn draw_done_badge(
     }
 }
 
+/// Whether a declarative FX layer's impression / mood filters match the live cursor.
+fn fx_layer_matches(layer: &SwarmFxLayer, c: &ActiveSwarmCursor) -> bool {
+    let mood_ok = layer.when_moods.is_empty() || {
+        let mood = mood_key(c.mood);
+        layer.when_moods.iter().any(|m| m == mood)
+    };
+    let impression_ok = layer.when_impressions.is_empty() || {
+        let impression = c
+            .signal
+            .as_ref()
+            .map(|s| s.impression.as_str())
+            .unwrap_or("idle");
+        let modifier = c.signal.as_ref().and_then(|s| s.modifier.as_deref());
+        layer
+            .when_impressions
+            .iter()
+            .any(|key| key == impression || modifier.is_some_and(|m| m.eq_ignore_ascii_case(key)))
+    };
+    mood_ok && impression_ok
+}
+
+fn mood_key(mood: SwarmGoopMood) -> &'static str {
+    match mood {
+        SwarmGoopMood::Idle => "idle",
+        SwarmGoopMood::Look => "look",
+        SwarmGoopMood::Work => "work",
+        SwarmGoopMood::Happy => "happy",
+        SwarmGoopMood::Shy => "shy",
+        SwarmGoopMood::Blink => "blink",
+        SwarmGoopMood::Warn => "warn",
+    }
+}
+
+/// Render the skin's declarative `effects.fx_layers` — composable primitives
+/// (`ring`, `star`, `orbiter`, `spark_burst`, `halo`, `scanline`, `badge_dot`,
+/// `diamond`) animated by `motion` and gated by impression / mood filters.
+fn draw_declarative_fx_layers(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    skin: &SwarmSkinSpec,
+    scale: f32,
+) {
+    if skin.effects.fx_layers.is_empty() || node.opacity <= 0.03 {
+        return;
+    }
+    for layer in &skin.effects.fx_layers {
+        if !fx_layer_matches(layer, c) {
+            continue;
+        }
+        let el = &layer.element;
+        let (r, g, b) = el
+            .color
+            .as_deref()
+            .and_then(agent_buddy_protocol::skin::parse_hex_rgb)
+            .unwrap_or(c.rgb);
+        let alpha = (255.0 * el.opacity * node.opacity).clamp(0.0, 255.0) as u8;
+        if alpha == 0 {
+            continue;
+        }
+        let color = Rgba::new(r, g, b, alpha);
+        let cx = node.cx + el.offset[0] * node.r;
+        let cy = node.cy + el.offset[1] * node.r;
+        let radius = (node.r * el.radius_ratio).max(2.0);
+        let t = c.elapsed_secs * el.speed;
+        let count = el.count.max(1);
+        match el.shape {
+            SwarmFxShape::Ring => {
+                let pulse = match el.motion {
+                    SwarmFxMotion::Pulse => 1.0 + 0.08 * (t * 3.0).sin(),
+                    SwarmFxMotion::Flash => 1.0 + 0.25 * (t * 6.0).sin().abs(),
+                    _ => 1.0,
+                };
+                canvas.stroke_circle(cx, cy, radius * pulse, (1.6 * scale).max(1.2), color);
+            }
+            SwarmFxShape::Halo => {
+                let wobble = match el.motion {
+                    SwarmFxMotion::Pulse | SwarmFxMotion::Flash => 0.10 * (t * 2.4).sin(),
+                    _ => 0.0,
+                };
+                canvas.stroke_circle(
+                    cx,
+                    cy,
+                    radius * (1.0 + wobble),
+                    (3.2 * scale).max(2.0),
+                    color.with_alpha_scale(0.45),
+                );
+            }
+            SwarmFxShape::Star | SwarmFxShape::Diamond => {
+                for i in 0..count {
+                    let phase = if count == 1 {
+                        0.0
+                    } else {
+                        (i as f32 / count as f32) * std::f32::consts::TAU
+                    };
+                    let (px, py) = match el.motion {
+                        SwarmFxMotion::Orbit => (
+                            cx + (t * 1.4 + phase).cos() * radius,
+                            cy + (t * 1.4 + phase).sin() * radius,
+                        ),
+                        SwarmFxMotion::Rise => {
+                            let rise = (t * 0.6 + phase).sin().abs();
+                            (cx + phase.cos() * radius * 0.6, cy - rise * radius)
+                        }
+                        _ => (cx, cy),
+                    };
+                    let size = (radius * 0.30).max(3.0 * scale);
+                    if el.shape == SwarmFxShape::Star {
+                        canvas.draw_four_point_star(px, py, size, (1.3 * scale).max(1.0), color);
+                    } else {
+                        canvas.draw_line(
+                            px,
+                            py - size,
+                            px + size,
+                            py,
+                            (1.4 * scale).max(1.0),
+                            color,
+                        );
+                        canvas.draw_line(
+                            px + size,
+                            py,
+                            px,
+                            py + size,
+                            (1.4 * scale).max(1.0),
+                            color,
+                        );
+                        canvas.draw_line(
+                            px,
+                            py + size,
+                            px - size,
+                            py,
+                            (1.4 * scale).max(1.0),
+                            color,
+                        );
+                        canvas.draw_line(
+                            px - size,
+                            py,
+                            px,
+                            py - size,
+                            (1.4 * scale).max(1.0),
+                            color,
+                        );
+                    }
+                }
+            }
+            SwarmFxShape::Orbiter => {
+                for i in 0..count {
+                    let phase = (i as f32 / count as f32) * std::f32::consts::TAU;
+                    let ang = match el.motion {
+                        SwarmFxMotion::Static => phase,
+                        _ => t * 1.8 + phase,
+                    };
+                    canvas.fill_circle(
+                        cx + ang.cos() * radius,
+                        cy + ang.sin() * radius,
+                        (node.r * 0.09).max(2.2 * scale),
+                        color,
+                    );
+                }
+            }
+            SwarmFxShape::SparkBurst => {
+                let burst = match el.motion {
+                    SwarmFxMotion::Static => 0.6,
+                    _ => (t * 1.2).fract(),
+                };
+                let fade = 1.0 - burst;
+                if fade > 0.02 {
+                    for i in 0..count {
+                        let ang = (i as f32 / count as f32) * std::f32::consts::TAU;
+                        let inner = radius * (0.55 + burst * 0.25);
+                        let outer = radius * (0.75 + burst * 0.55);
+                        canvas.draw_line(
+                            cx + ang.cos() * inner,
+                            cy + ang.sin() * inner,
+                            cx + ang.cos() * outer,
+                            cy + ang.sin() * outer,
+                            (1.8 * scale).max(1.2),
+                            color.with_alpha_scale(fade),
+                        );
+                    }
+                }
+            }
+            SwarmFxShape::Scanline => {
+                let sweep = match el.motion {
+                    SwarmFxMotion::Sweep | SwarmFxMotion::Orbit => (t * 0.8).fract(),
+                    _ => 0.5,
+                };
+                let y = cy - radius + sweep * radius * 2.0;
+                canvas.draw_line(
+                    cx - radius,
+                    y,
+                    cx + radius,
+                    y,
+                    (1.6 * scale).max(1.1),
+                    color.with_alpha_scale(0.85),
+                );
+            }
+            SwarmFxShape::BadgeDot => {
+                let blink = match el.motion {
+                    SwarmFxMotion::Pulse | SwarmFxMotion::Flash => 0.65 + 0.35 * (t * 4.0).sin(),
+                    _ => 1.0,
+                };
+                canvas.fill_circle(
+                    cx + radius * 0.72,
+                    cy - radius * 0.72,
+                    (node.r * 0.16).max(3.0 * scale),
+                    color.with_alpha_scale(blink),
+                );
+            }
+        }
+    }
+}
+
+/// Anime-style dash curve: wind-up (back + squash), explosive launch with stretch,
+/// overshoot and damped settle. Returns (x offset in radii, stretch).
+fn anime_dash(t: f32) -> (f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.20 {
+        let k = t / 0.20;
+        (-0.30 * k, 1.0 - 0.18 * k)
+    } else if t < 0.42 {
+        let k = (t - 0.20) / 0.22;
+        let e = 1.0 - (1.0 - k).powi(3);
+        (-0.30 + 1.50 * e, 0.82 + 0.58 * e)
+    } else {
+        let k = (t - 0.42) / 0.58;
+        let damp = (1.0 - k).powi(2);
+        (
+            1.20 * damp + (k * 9.0).sin() * 0.10 * damp,
+            1.0 + 0.40 * damp,
+        )
+    }
+}
+
+/// -1 when the body faces left (its `look_at` target lies to the left), else +1.
+fn facing_sign(c: &ActiveSwarmCursor, cx: f32) -> f32 {
+    match c.look_at {
+        Some([tx, _]) if tx < cx - 6.0 => -1.0,
+        Some(_) => 1.0,
+        None if c.look_dx < -0.22 => -1.0,
+        None => 1.0,
+    }
+}
+
+/// Attention beam: a marching dotted line from the body to what it is working on
+/// (`look_at`), ending in a reticle. Answers "where is the agent acting, and facing?".
+fn draw_attention_beam(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    g: BuddyGesture,
+    scale: f32,
+    fade: f32,
+) {
+    use BuddyGesture as G;
+    if !matches!(
+        g,
+        G::Search
+            | G::Read
+            | G::Click
+            | G::Code
+            | G::Delete
+            | G::Clean
+            | G::Tweak
+            | G::Keyframe
+            | G::Build
+            | G::Dash
+    ) {
+        return;
+    }
+    let Some([tx, ty]) = c.look_at else { return };
+    let (cx, cy, r) = (node.cx, node.cy, node.r);
+    let (dx, dy) = (tx - cx, ty - cy);
+    let dist = dx.hypot(dy);
+    if dist < r * 2.2 {
+        return;
+    }
+    let (ux, uy) = (dx / dist, dy / dist);
+    let start = r * 1.25;
+    let end = dist - r * 0.45;
+    let step = (r * 0.55).max(7.0 * scale);
+    let march = (c.gesture_age * 2.4).fract() * step;
+    let op = node.opacity * fade;
+    let col = Rgba::new(
+        c.rgb.0,
+        c.rgb.1,
+        c.rgb.2,
+        (210.0 * op).clamp(0.0, 255.0) as u8,
+    );
+    // Clip the beam to the drawable canvas before iterating: a finite offscreen aim can
+    // otherwise march thousands of invisible dots, and a very distant aim can stall when
+    // adding `step` stops advancing the float.
+    let margin = r * 0.5 + 2.0 * scale;
+    let min_x = -margin;
+    let min_y = -margin;
+    let max_x = canvas.width as f32 + margin;
+    let max_y = canvas.height as f32 + margin;
+    let clipped_end = {
+        let bound = |d: f32, origin: f32, direction: f32| -> f32 {
+            if direction.abs() < 1e-6 {
+                f32::INFINITY
+            } else {
+                (d - origin) / direction
+            }
+        };
+        // Stop at the first canvas edge crossed by the beam in either direction.
+        let x_edge = bound(max_x, cx, ux).min(bound(min_x, cx, ux));
+        let y_edge = bound(max_y, cy, uy).min(bound(min_y, cy, uy));
+        end.min(x_edge).min(y_edge).min(dist)
+    };
+    let count_cap = 256usize;
+    let mut d = start + march;
+    let mut drawn = 0usize;
+    while d < clipped_end && drawn < count_cap {
+        let (px, py) = (cx + ux * d, cy + uy * d);
+        let near = (d / dist).clamp(0.0, 1.0);
+        // Skip reticles outside the drawable bounds rather than relying on the canvas to discard.
+        if px >= min_x && px <= max_x && py >= min_y && py <= max_y {
+            canvas.fill_circle(px, py, (r * 0.07 + r * 0.05 * near).max(1.3 * scale), col);
+        }
+        let next = d + step;
+        if next <= d {
+            break;
+        }
+        d = next;
+        drawn += 1;
+    }
+    let ring = Rgba::new(
+        c.rgb.0,
+        c.rgb.1,
+        c.rgb.2,
+        (235.0 * op).clamp(0.0, 255.0) as u8,
+    );
+    let pulse = 1.0 + 0.18 * (c.gesture_age * 9.0).sin();
+    canvas.stroke_circle(tx, ty, r * 0.42 * pulse, (r * 0.08).max(1.4 * scale), ring);
+    canvas.fill_circle(tx, ty, (r * 0.08).max(1.6 * scale), ring);
+}
+
+/// Work-semantic gesture props (speed lines, magnifier, sparks, ripples...).
+/// Presentation-only and gated by `skin.pet.enabled`.
+fn draw_gesture_fx(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    skin: &SwarmSkinSpec,
+    scale: f32,
+) {
+    let Some(g) = c.gesture.filter(|_| skin.pet.gestures) else {
+        return;
+    };
+    if !skin.pet.enabled || node.opacity <= 0.03 {
+        return;
+    }
+    let t = (c.gesture_age / super::state::GESTURE_DURATION_SECS).clamp(0.0, 1.0);
+    let fade = (1.0 - t).clamp(0.0, 1.0).sqrt();
+    // Props are drawn larger than the body radius so they stay legible at desktop scale.
+    let (cx, cy, r, op) = (node.cx, node.cy, node.r * 1.45, node.opacity);
+    let a = |v: f32| (v * op * fade).clamp(0.0, 255.0) as u8;
+    let th = (r * 0.07).max(1.2 * scale);
+    let age = c.gesture_age;
+    let white = |al: f32| Rgba::new(240, 246, 255, a(al));
+    let accent = |al: f32| Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, a(al));
+    let face = facing_sign(c, cx);
+    draw_attention_beam(canvas, c, node, g, scale, fade);
+    match g {
+        BuddyGesture::Run | BuddyGesture::Dash => {
+            // Horizontal speed lines trailing behind.
+            for i in 0..4 {
+                let y = cy + (i as f32 - 1.5) * r * 0.34;
+                let len = r * (0.7 + 0.5 * ((age * 7.0 + i as f32).sin().abs()));
+                let x0 = cx - face * (r * 1.05 + (i % 2) as f32 * r * 0.25);
+                canvas.draw_line(x0 - face * len, y, x0, y, th, white(190.0));
+            }
+        }
+        BuddyGesture::Brake => {
+            // Dust puffs kicked up at the feet.
+            for i in 0..4 {
+                let k = (t + i as f32 * 0.12).fract();
+                let px = cx + face * (r * (0.6 + k * 1.2) - i as f32 * r * 0.1);
+                let py = cy + r * (0.95 - k * 0.25);
+                canvas.fill_circle(
+                    px,
+                    py,
+                    r * (0.10 + k * 0.16),
+                    Rgba::new(210, 205, 195, a(170.0 * (1.0 - k))),
+                );
+            }
+        }
+        BuddyGesture::Search => {
+            // Magnifier lens sweeping over the target direction.
+            let sweep = (age * 5.0).sin();
+            let lx = cx + sweep * r * 0.45 + face * r * 0.75;
+            let ly = cy - r * 1.15;
+            canvas.stroke_circle(lx, ly, r * 0.30, th * 1.6, white(235.0));
+            canvas.draw_line(
+                lx + r * 0.21,
+                ly + r * 0.21,
+                lx + r * 0.45,
+                ly + r * 0.45,
+                th * 1.8,
+                white(235.0),
+            );
+        }
+        BuddyGesture::Code => {
+            // Rising code glyph sparks: `<` `/` `>` strokes.
+            for i in 0..3 {
+                let k = (age * 1.4 + i as f32 * 0.33).fract();
+                let gx = cx + (i as f32 - 1.0) * r * 0.55;
+                let gy = cy - r * (0.9 + k * 0.9);
+                let s = r * 0.12;
+                let col = accent(230.0 * (1.0 - k));
+                match i {
+                    0 => {
+                        canvas.draw_line(gx + s, gy - s, gx - s, gy, th, col);
+                        canvas.draw_line(gx - s, gy, gx + s, gy + s, th, col);
+                    }
+                    1 => canvas.draw_line(gx + s * 0.6, gy - s, gx - s * 0.6, gy + s, th, col),
+                    _ => {
+                        canvas.draw_line(gx - s, gy - s, gx + s, gy, th, col);
+                        canvas.draw_line(gx + s, gy, gx - s, gy + s, th, col);
+                    }
+                }
+            }
+        }
+        BuddyGesture::Click => {
+            let k = t;
+            canvas.stroke_circle(cx, cy + r * 1.05, r * (0.25 + k * 0.9), th, accent(220.0));
+            canvas.stroke_circle(cx, cy + r * 1.05, r * (0.10 + k * 0.5), th, white(200.0));
+        }
+        BuddyGesture::Delete => {
+            // Debris flying outward + a red cross flash.
+            for i in 0..6 {
+                let ang = i as f32 * std::f32::consts::TAU / 6.0 + 0.4;
+                let d = r * (0.6 + t * 1.3);
+                canvas.fill_circle(
+                    cx + ang.cos() * d,
+                    cy + ang.sin() * d,
+                    r * 0.09 * (1.0 - t * 0.6),
+                    Rgba::new(248, 113, 113, a(220.0)),
+                );
+            }
+            let s = r * 0.22;
+            let (xx, yy) = (cx, cy - r * 1.2);
+            let red = Rgba::new(239, 68, 68, a(235.0));
+            canvas.draw_line(xx - s, yy - s, xx + s, yy + s, th * 1.8, red);
+            canvas.draw_line(xx + s, yy - s, xx - s, yy + s, th * 1.8, red);
+        }
+        BuddyGesture::Clean => {
+            // Sparkle stars along the wipe path.
+            for i in 0..5 {
+                let k = (age * 1.8 + i as f32 * 0.2).fract();
+                let sx = cx + (i as f32 - 2.0) * r * 0.5;
+                let sy = cy - r * (0.2 + k * 0.9);
+                let s = r * 0.11 * (1.0 - k * 0.5);
+                let col = Rgba::new(190, 242, 255, a(230.0 * (1.0 - k)));
+                canvas.draw_line(sx - s, sy, sx + s, sy, th, col);
+                canvas.draw_line(sx, sy - s, sx, sy + s, th, col);
+            }
+        }
+        BuddyGesture::Tweak => {
+            // Slider track with a knob that moves as the body wobbles.
+            let y = cy - r * 1.3;
+            let half = r * 0.75;
+            canvas.draw_line(cx - half, y, cx + half, y, th * 1.4, white(170.0));
+            let kx = cx + (age * 3.2).sin() * half;
+            canvas.fill_circle(kx, y, r * 0.13, accent(240.0));
+        }
+        BuddyGesture::Keyframe => {
+            // Diamond keyframe marker popping above the head.
+            let pop = (t * 4.0).min(1.0);
+            let s = r * 0.24 * (0.4 + 0.6 * pop);
+            let (dx, dy) = (cx, cy - r * 1.35);
+            let col = Rgba::new(250, 204, 21, a(245.0));
+            canvas.draw_line(dx, dy - s, dx + s, dy, s * 0.9, col);
+            canvas.draw_line(dx + s, dy, dx, dy + s, s * 0.9, col);
+            canvas.draw_line(dx, dy + s, dx - s, dy, s * 0.9, col);
+            canvas.draw_line(dx - s, dy, dx, dy - s, s * 0.9, col);
+        }
+        BuddyGesture::Build => {
+            let strike = (age * 8.0).sin().max(0.0);
+            if strike > 0.6 {
+                for i in 0..4 {
+                    let ang = -0.4 - i as f32 * 0.5;
+                    let d = r * (0.5 + (strike - 0.6) * 2.5);
+                    canvas.fill_circle(
+                        cx + face * (r * 0.9 + ang.cos() * d),
+                        cy + r * 0.6 + ang.sin() * d,
+                        r * 0.06,
+                        Rgba::new(252, 211, 77, a(235.0)),
+                    );
+                }
+            }
+        }
+        BuddyGesture::Read => {
+            // Page with scanning text lines.
+            let (px, py) = (cx + face * r * 1.15, cy - r * 0.2);
+            canvas.fill_round_rect(
+                px - r * 0.34,
+                py - r * 0.42,
+                r * 0.68,
+                r * 0.84,
+                r * 0.08,
+                white(215.0),
+            );
+            let scan = ((age * 2.2).sin() * 0.5 + 0.5) * r * 0.6;
+            for i in 0..4 {
+                let ly = py - r * 0.30 + i as f32 * r * 0.18;
+                canvas.draw_line(
+                    px - r * 0.22,
+                    ly,
+                    px + r * 0.22,
+                    ly,
+                    th * 0.9,
+                    Rgba::new(80, 100, 130, a(200.0)),
+                );
+            }
+            canvas.draw_line(
+                px - r * 0.30,
+                py - r * 0.35 + scan,
+                px + r * 0.30,
+                py - r * 0.35 + scan,
+                th,
+                accent(240.0),
+            );
+        }
+        BuddyGesture::Oops => {
+            // Sweat drop sliding down the side of the head.
+            let k = t;
+            let (sx, sy) = (cx - face * r * 0.85, cy - r * 0.6 + k * r * 0.8);
+            canvas.fill_circle(sx, sy, r * 0.11, Rgba::new(147, 197, 253, a(235.0)));
+            canvas.draw_line(
+                sx,
+                sy - r * 0.26,
+                sx,
+                sy - r * 0.05,
+                r * 0.10,
+                Rgba::new(147, 197, 253, a(235.0)),
+            );
+        }
+        BuddyGesture::Stretch => {
+            // Little stretch ticks radiating outward.
+            for i in 0..4 {
+                let ang = -std::f32::consts::FRAC_PI_2 + (i as f32 - 1.5) * 0.45;
+                let (x0, y0) = (cx + ang.cos() * r * 1.15, cy + ang.sin() * r * 1.15);
+                let (x1, y1) = (cx + ang.cos() * r * 1.40, cy + ang.sin() * r * 1.40);
+                canvas.draw_line(x0, y0, x1, y1, th, white(220.0));
+            }
+        }
+        BuddyGesture::Yawn => {
+            // Drifting `...` that turns into zzz territory.
+            for i in 0..3 {
+                canvas.fill_circle(
+                    cx + r * (0.9 + i as f32 * 0.22),
+                    cy - r * (0.7 + i as f32 * 0.22),
+                    r * (0.05 + i as f32 * 0.03),
+                    white(210.0),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Render desktop-pet overlays: producer speech bubbles, sleeping `Z`s, and
+/// the petting reaction. All presentation-only and gated by `skin.pet`.
+#[allow(clippy::too_many_arguments)]
+fn draw_pet_overlays(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    skin: &SwarmSkinSpec,
+    scale: f32,
+    fscale: f32,
+    measure_text: &mut dyn FnMut(&str) -> i32,
+    layouts: &mut Vec<CursorTextLayout>,
+) {
+    if !skin.pet.enabled || node.opacity <= 0.03 {
+        return;
+    }
+    let op = node.opacity;
+    let r = node.r;
+
+    // Sleeping: drifting `Z` glyphs above the dozing body.
+    if node.asleep {
+        for i in 0..3 {
+            let phase = (c.elapsed_secs * 0.55 + i as f32 * 0.33).fract();
+            let zx = node.cx + r * (0.55 + phase * 0.55) + (phase * 6.0).sin() * r * 0.08;
+            let zy = node.cy - r * (0.70 + phase * 0.95);
+            let size = r * (0.16 + phase * 0.14);
+            let alpha = ((1.0 - phase) * 215.0 * op) as u8;
+            let col = Rgba::new(226, 236, 255, alpha);
+            let th = (size * 0.24).max(1.2 * scale);
+            canvas.draw_line(zx - size, zy - size, zx + size, zy - size, th, col);
+            canvas.draw_line(zx + size, zy - size, zx - size, zy + size, th, col);
+            canvas.draw_line(zx - size, zy + size, zx + size, zy + size, th, col);
+        }
+    }
+
+    // Petted: floating hearts while the human rubs the body.
+    if node.petted {
+        for i in 0..3 {
+            let phase = (c.petted_age * 1.6 + i as f32 * 0.37).fract();
+            let hx = node.cx + r * ((i as f32) - 1.0) * 0.55 + (phase * 5.0).sin() * r * 0.10;
+            let hy = node.cy - r * (0.85 + phase * 0.90);
+            let size = r * (0.15 + phase * 0.10);
+            let alpha = ((1.0 - phase) * 235.0 * op) as u8;
+            let col = Rgba::new(251, 113, 133, alpha);
+            canvas.fill_circle(hx - size * 0.5, hy, size * 0.55, col);
+            canvas.fill_circle(hx + size * 0.5, hy, size * 0.55, col);
+            canvas.draw_line(
+                hx - size * 0.98,
+                hy + size * 0.25,
+                hx,
+                hy + size * 1.25,
+                size * 0.75,
+                col,
+            );
+            canvas.draw_line(
+                hx + size * 0.98,
+                hy + size * 0.25,
+                hx,
+                hy + size * 1.25,
+                size * 0.75,
+                col,
+            );
+        }
+    }
+
+    // Speech bubble from `Express { text }`.
+    if skin.pet.speech_bubble
+        && let Some(text) = c.bubble.as_deref()
+        && !text.is_empty()
+    {
+        let fade = if c.bubble_age <= BUBBLE_HOLD_SECS {
+            1.0
+        } else {
+            (1.0 - (c.bubble_age - BUBBLE_HOLD_SECS) / BUBBLE_FADE_SECS).clamp(0.0, 1.0)
+        };
+        if fade > 0.02 {
+            let tw = measure_text(text);
+            let pad_x = (12.0 * fscale).round() as i32;
+            let ph = (26.0 * fscale).round() as i32;
+            let max_pw = ((canvas.width as f32) * 0.70).max(120.0 * fscale).round() as i32;
+            let pw = (tw + pad_x * 2).clamp((56.0 * fscale) as i32, max_pw);
+            let px = (node.cx.round() as i32 - pw / 2).clamp(6, (canvas.width - pw - 6).max(6));
+            let bubble_bottom = (node.cy - r * 1.35 - 6.0 * scale).round() as i32;
+            let py = (bubble_bottom - ph).clamp(6, (canvas.height - ph - 6).max(6));
+            let bop = op * fade;
+            // Tail pointing down at the companion.
+            let tail_x = node
+                .cx
+                .clamp(px as f32 + 12.0 * fscale, (px + pw) as f32 - 12.0 * fscale);
+            canvas.draw_line(
+                tail_x - 5.0 * fscale,
+                py as f32 + ph as f32 - 1.0,
+                node.cx.clamp(px as f32, (px + pw) as f32),
+                node.cy - r * 1.05,
+                (7.0 * fscale).max(4.0),
+                Rgba::new(248, 250, 255, (236.0 * bop) as u8),
+            );
+            canvas.fill_round_rect(
+                px as f32,
+                py as f32,
+                pw as f32,
+                ph as f32,
+                (ph as f32) * 0.42,
+                Rgba::new(248, 250, 255, (240.0 * bop) as u8),
+            );
+            canvas.stroke_round_rect(
+                px as f32,
+                py as f32,
+                pw as f32,
+                ph as f32,
+                (ph as f32) * 0.42,
+                (1.3 * fscale).max(1.1),
+                Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (235.0 * bop) as u8),
+            );
+            layouts.push(CursorTextLayout {
+                title_text: text.to_owned(),
+                title_rect: [
+                    px + pad_x,
+                    py + (3.0 * fscale) as i32,
+                    px + pw - pad_x,
+                    py + ph - (3.0 * fscale) as i32,
+                ],
+                title_color: Some((19, 36, 59)),
+                detail_text: None,
+                detail_rect: None,
+                opacity: bop,
+                detail_opacity: 0.0,
+                compact_font: true,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6158,6 +7127,9 @@ mod tests {
                     ..Default::default()
                 }),
                 keys: Vec::new(),
+                gesture: None,
+                gesture_age_secs: None,
+                bubble: None,
                 ttl_ms: None,
                 remove: false,
             };
@@ -6863,5 +7835,169 @@ mod tests {
                 "{label} already has a dedicated local cue and must NOT duplicate a Dynamic Island"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod work_gesture_tests {
+    use super::*;
+    use crate::renderer::swarm_cursors::state::SwarmSceneState;
+    use agent_buddy_protocol::skin::SwarmCursorEvent;
+    use std::time::Instant;
+
+    fn render(gesture: Option<BuddyGesture>, age: f32) -> Vec<u8> {
+        render_skin(gesture, age, true)
+    }
+
+    fn render_skin(gesture: Option<BuddyGesture>, age: f32, gestures_on: bool) -> Vec<u8> {
+        let now = Instant::now();
+        let bounds = [0, 0, 400, 300];
+        let mut scene = SwarmSceneState::default();
+        scene.skin.pet.gestures = gestures_on;
+        let mut ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"a","name":"Voxy","role":"lead","x":200,"y":150,"space":"window_px","mood":"work","color":"#16B9E6"}"##,
+        )
+        .unwrap();
+        ev.gesture = gesture;
+        scene.apply_event(ev.normalized().unwrap(), bounds, now);
+        scene.cursors.get_mut("a").expect("cursor").gesture_age = age;
+        let mut pixels = vec![0u8; 400 * 300 * 4];
+        let cursors: Vec<_> = scene.cursors.values().collect();
+        let mut canvas = Canvas::new(400, 300, &mut pixels);
+        let _ = draw_goop_scene(
+            &mut canvas,
+            &cursors,
+            &scene.skin,
+            &scene.sprite_cache,
+            1.0,
+            1.0,
+            &mut |_| 40,
+        );
+        pixels
+    }
+
+    #[test]
+    fn pet_gestures_false_disables_gesture_visuals() {
+        let base = render_skin(None, 0.0, false);
+        for gesture in [
+            BuddyGesture::Dash,
+            BuddyGesture::Search,
+            BuddyGesture::Cheer,
+        ] {
+            assert_eq!(render_skin(Some(gesture), 0.4, false), base, "{gesture:?}");
+            assert_ne!(render_skin(Some(gesture), 0.4, true), base, "{gesture:?}");
+        }
+    }
+
+    #[test]
+    fn every_gesture_renders_at_every_phase_and_work_gestures_change_pixels() {
+        let base = render(None, 0.0);
+        for gesture in BuddyGesture::ALL {
+            for age in [0.0f32, 0.2, 0.5, 0.9, 1.3, 1.59] {
+                let frame = render(Some(gesture), age);
+                assert_eq!(frame.len(), base.len(), "{gesture:?}@{age}");
+            }
+        }
+        for name in [
+            "run", "dash", "brake", "search", "code", "click", "delete", "clean", "tweak",
+            "keyframe", "build", "read", "oops", "stretch", "yawn",
+        ] {
+            let gesture: BuddyGesture = name.parse().unwrap();
+            let changed = [0.15f32, 0.4, 0.8]
+                .iter()
+                .any(|age| render(Some(gesture), *age) != base);
+            assert!(changed, "{name} must visibly change the frame");
+        }
+    }
+}
+
+#[cfg(test)]
+mod gesture_sheet_dump {
+    use super::*;
+    use crate::renderer::swarm_cursors::state::SwarmSceneState;
+    use agent_buddy_protocol::skin::SwarmCursorEvent;
+    use std::time::Instant;
+
+    const CW: usize = 210;
+    const CH: usize = 170;
+
+    fn cell(gesture: BuddyGesture, age: f32) -> Vec<u8> {
+        let now = Instant::now();
+        let bounds = [0, 0, CW as i32, CH as i32];
+        let mut scene = SwarmSceneState::default();
+        let mut ev: SwarmCursorEvent = serde_json::from_str(&format!(
+            r##"{{"agent_id":"a","name":"Voxy","role":"lead","x":{},"y":{},"space":"window_px","mood":"work","color":"#16B9E6"}}"##,
+            CW / 2 - 10,
+            CH / 2 + 10
+        ))
+        .unwrap();
+        ev.gesture = Some(gesture);
+        let left = std::env::var("AGENT_BUDDY_DUMP_LEFT").is_ok();
+        ev.look_at = Some(if left {
+            [18.0, CH as f64 / 2.0 + 10.0]
+        } else {
+            [CW as f64 - 18.0, CH as f64 / 2.0 + 10.0]
+        });
+        scene.apply_event(ev.normalized().unwrap(), bounds, now);
+        scene.cursors.get_mut("a").unwrap().gesture_age = age;
+        let mut px = vec![0u8; CW * CH * 4];
+        let cursors: Vec<_> = scene.cursors.values().collect();
+        let mut canvas = Canvas::new(CW as i32, CH as i32, &mut px);
+        let _ = draw_goop_scene(
+            &mut canvas,
+            &cursors,
+            &scene.skin,
+            &scene.sprite_cache,
+            1.0,
+            1.0,
+            &mut |_| 40,
+        );
+        px
+    }
+
+    /// `AGENT_BUDDY_DUMP_SHEET=<file.png> cargo test dump_gesture_sheet -- --ignored`
+    #[test]
+    #[ignore]
+    fn dump_gesture_sheet() {
+        let Ok(path) = std::env::var("AGENT_BUDDY_DUMP_SHEET") else {
+            return;
+        };
+        let names: Vec<&str> = std::env::var("AGENT_BUDDY_DUMP_GESTURES")
+            .unwrap_or_else(|_| "dash,brake,run,search,code,click,delete,clean,tweak,keyframe,build,read,oops,stretch,yawn".into())
+            .split(',')
+            .map(|s| Box::leak(s.to_string().into_boxed_str()) as &str)
+            .collect();
+        let ages = [0.12f32, 0.35, 0.6, 0.95];
+        let (w, h) = (CW * ages.len(), CH * names.len());
+        let mut sheet = vec![0u8; w * h * 4];
+        for (row, name) in names.iter().enumerate() {
+            let g: BuddyGesture = name.parse().unwrap();
+            for (col, age) in ages.iter().enumerate() {
+                let px = cell(g, *age);
+                for y in 0..CH {
+                    for x in 0..CW {
+                        let s = (y * CW + x) * 4;
+                        let d = ((row * CH + y) * w + col * CW + x) * 4;
+                        let bg = [24u8, 28, 40];
+                        let a = px[s + 3] as f32 / 255.0;
+                        for k in 0..3 {
+                            sheet[d + k] = (px[s + k] as f32 * a + bg[k] as f32 * (1.0 - a)) as u8;
+                        }
+                        sheet[d + 3] = 255;
+                        if x == 0 || y == 0 {
+                            sheet[d..d + 3].copy_from_slice(&[60, 66, 84]);
+                        }
+                    }
+                }
+            }
+        }
+        let file = std::fs::File::create(path).unwrap();
+        let mut enc = png::Encoder::new(file, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&sheet)
+            .unwrap();
     }
 }

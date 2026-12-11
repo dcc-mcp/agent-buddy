@@ -92,7 +92,7 @@ def witness(cmd, env, cwd, port, daemon, expected):
             if snapshot["protocol_version"] != 2:
                 raise RuntimeError(f"unexpected snapshot version {snapshot['protocol_version']}")
             sessions = snapshot["sessions"]
-            if any(all(s.get(k) == v for k, v in expected.items()) for s in sessions):
+            if any(all(v(s.get(k)) if callable(v) else s.get(k) == v for k, v in expected.items()) for s in sessions):
                 break
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"expected {expected}; observed sessions: {sessions}")
@@ -139,10 +139,12 @@ def run(daemon, node, home):
                 raise RuntimeError("explicit endpoints must own distinct processes and HTTP ports")
             witness([sys.executable, "-I", "-B", "-S", FIXTURES / "producer.py"],
                     {**env, "AGENT_BUDDY_ENDPOINT": first}, home, a_port, a,
-                    dict(session="python-worker", role="code", label="Python worker", status="busy", progress=0.5))
+                    dict(session="python-worker", role="code", label="Python worker", status="busy", progress=0.5,
+                         expression=lambda e: bool(e) and e.get("gesture") == "cheer" and e.get("text") == "hi from python"))
             witness([node, node_script, f"http://127.0.0.1:{b_port}"],
                     {**env, "AGENT_BUDDY_ENDPOINT": second}, home, b_port, b,
-                    dict(session="node-worker", role="rig", label="Node worker", status="search", progress=0.25))
+                    dict(session="node-worker", role="rig", label="Node worker", status="search", progress=0.25,
+                         expression=lambda e: bool(e) and e.get("gesture") == "cheer" and e.get("text") == "hi from node"))
             for port, session in ((a_port, "python-worker"), (b_port, "node-worker")):
                 sessions = [s["session"] for s in get_json(port, "/v1/snapshot")["sessions"]]
                 if sessions != [session]:

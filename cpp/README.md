@@ -31,6 +31,24 @@ void report_example() {
 
 Use short UTF-8 display labels, never raw commands, private paths or input contents. Progress is optional; when supplied it must be finite in `[0,1]`. Pass `std::nullopt` for optional detail or progress. For events without a typed helper, `emit_raw_event` accepts a trusted, caller-serialized compact v2 event object (not a command envelope). It rejects multiline or oversized frames; it is not a JSON schema validator.
 
+## Attributed interactions and companion expressions
+
+```cpp
+auto buddy = BuddyClient::try_connect();
+const std::string session = "reader-42";
+
+buddy.emit_interaction(session, R"({"kind":"click","button":"left"})",
+                       InteractionPhase::Begin, R"({"label":"Run"})");
+buddy.focus(session, R"({"app":"editor"})");
+buddy.spotlight(true, 0x1A2B, "[6699]");
+
+// One-shot gesture and/or speech bubble. Presentation only.
+buddy.express(session, BuddyGesture::Cheer, "Review complete");
+buddy.say(session, "No blocking issues.");
+```
+
+`express` / `say` never change the reduced status, never report task success, and never grant input authority. Gestures: `Wave`, `Nod`, `Shake`, `Jump`, `Spin`, `Bow`, `Cheer`, `Think`, `Love`, `Shrug`, `Sleep`, `Wake`, `Attention`. `emit_interaction` and `focus` take caller-serialized compact JSON objects for the interaction kind and target.
+
 **Connect and writes are synchronous.** Use one client per worker or serialize access; keep transport off your host's UI thread. `true` means the whole frame was written locally, not acknowledged or rendered. Connection failure, disable, invalid typed input or a broken stream returns `false`; no auto-spawn, retries, or change to the tool's own result. `BuddyClient::noop()` never connects.
 
 ## Endpoints & compatibility

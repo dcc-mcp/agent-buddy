@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
-    BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT, DEFAULT_HTTP_ADDR,
-    DaemonSnapshot, ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION, PongAck,
-    SessionSnapshot, TargetRef, config_flag as env_flag_truthy, resolve_endpoint,
+    BuddyCommand, BuddyEvent, BuddyGesture, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT,
+    DEFAULT_HTTP_ADDR, DaemonSnapshot, ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION,
+    PongAck, SessionSnapshot, TargetRef, config_flag as env_flag_truthy, resolve_endpoint,
     resolve_endpoint_with_source,
 };
 use serde::{Deserialize, Serialize};
@@ -259,6 +259,39 @@ pub struct EmitOptions {
     pub detail: Option<String>,
     pub progress: Option<f32>,
     pub label: Option<String>,
+    /// One-shot `Express` gesture (presentation only).
+    pub gesture: Option<BuddyGesture>,
+    /// One-shot `Express` speech-bubble text.
+    pub say: Option<String>,
+    /// Optional lifetime for an `Express` gesture / bubble, in milliseconds.
+    pub ttl_ms: Option<u64>,
+    /// Screen point the cue is aimed at (`--at X,Y`): the body faces it.
+    pub at: Option<(f64, f64)>,
+    /// Target window handle (`--hwnd N`).
+    pub hwnd: Option<u64>,
+}
+
+/// Sub-action of `agent-buddy skin`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SkinAction {
+    /// List built-in presets, discovered `.skin.json` packs, and installed Codex pets.
+    List,
+    /// Validate one skin spec (preset, slug, `codex:<id>`, inline JSON, or path).
+    Validate { spec: String },
+    /// Print the resolved skin spec as JSON, including its provenance.
+    Show { spec: String },
+    /// Write a starter `agent-buddy.skin.v1` pack to `--output`.
+    Init {
+        output: String,
+        id: String,
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkinOptions {
+    pub action: SkinAction,
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,6 +303,7 @@ pub enum CliCommand {
     Ensure(EnsureOptions),
     Status(StatusOptions),
     Emit(EmitOptions),
+    Skin(SkinOptions),
 }
 
 pub fn default_http_addr() -> String {
@@ -361,7 +395,7 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(
         "-V" | "--version" => return Ok(CliCommand::Version),
         "-h" | "--help" | "help" => return Ok(CliCommand::Help),
         "manifest" => return Ok(CliCommand::Manifest),
-        "daemon" | "ensure" | "status" | "emit" => (first, &raw[1..]),
+        "daemon" | "ensure" | "status" | "emit" | "skin" => (first, &raw[1..]),
         _ if default_to_daemon => ("daemon", &raw[..]),
         other => return Err(format!("unknown subcommand or flag: {other}")),
     };
@@ -371,6 +405,7 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(
         "ensure" => parse_ensure_opts(rest),
         "status" => parse_status_opts(rest),
         "emit" => parse_emit_opts(rest),
+        "skin" => parse_skin_opts(rest),
         _ => unreachable!(),
     }
 }
@@ -590,6 +625,11 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
         detail: None,
         progress: None,
         label: None,
+        gesture: None,
+        say: None,
+        ttl_ms: None,
+        at: None,
+        hwnd: None,
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -618,6 +658,36 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
                 opts.progress = Some(p.clamp(0.0, 1.0));
             }
             "--label" => opts.label = Some(take_opt_val(&mut iter, "--label")?),
+            "--gesture" => {
+                let val = take_opt_val(&mut iter, "--gesture")?;
+                opts.gesture = Some(val.parse::<BuddyGesture>()?);
+            }
+            "--action" => {
+                let val = take_opt_val(&mut iter, "--action")?;
+                opts.gesture = Some(agent_buddy_protocol::gesture_for_action(&val).ok_or_else(
+                    || {
+                        format!(
+                            "unknown --action {val}; run `agent-buddy manifest` for the verb table"
+                        )
+                    },
+                )?);
+            }
+            "--say" => opts.say = Some(take_opt_val(&mut iter, "--say")?),
+            "--at" => {
+                let val = take_opt_val(&mut iter, "--at")?;
+                opts.at = Some(parse_point(&val)?);
+            }
+            "--hwnd" => {
+                let val = take_opt_val(&mut iter, "--hwnd")?;
+                opts.hwnd = Some(val.parse().map_err(|_| format!("invalid --hwnd: {val}"))?);
+            }
+            "--ttl-ms" => {
+                let val = take_opt_val(&mut iter, "--ttl-ms")?;
+                opts.ttl_ms = Some(
+                    val.parse::<u64>()
+                        .map_err(|_| format!("invalid --ttl-ms integer: {val}"))?,
+                );
+            }
             other => {
                 if let Some(v) = other.strip_prefix("--endpoint=") {
                     opts.endpoint = agent_buddy_protocol::expand_tilde(v);
@@ -638,18 +708,124 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
                     opts.progress = Some(p.clamp(0.0, 1.0));
                 } else if let Some(v) = other.strip_prefix("--label=") {
                     opts.label = Some(v.to_owned());
+                } else if let Some(v) = other.strip_prefix("--gesture=") {
+                    opts.gesture = Some(v.parse::<BuddyGesture>()?);
+                } else if let Some(v) = other.strip_prefix("--say=") {
+                    opts.say = Some(v.to_owned());
+                } else if let Some(v) = other.strip_prefix("--ttl-ms=") {
+                    opts.ttl_ms = Some(
+                        v.parse::<u64>()
+                            .map_err(|_| format!("invalid --ttl-ms integer: {v}"))?,
+                    );
                 } else {
                     return Err(format!("unknown argument for emit: {other}"));
                 }
             }
         }
     }
-    if opts.raw_json.is_none() && (opts.status.is_none() || opts.session.is_none()) {
+    let has_express = opts.gesture.is_some() || opts.say.is_some();
+    if opts.raw_json.is_none() && !has_express && (opts.status.is_none() || opts.session.is_none())
+    {
         return Err(
-            "emit requires either --json <FRAME> or --status <STATUS> --session <ID>".into(),
+            "emit requires --json <FRAME>, --status <STATUS> --session <ID>, or --session <ID> with --gesture/--say".into(),
         );
     }
+    if has_express && opts.session.is_none() {
+        return Err("emit --gesture/--say requires --session <ID>".into());
+    }
     Ok(CliCommand::Emit(opts))
+}
+
+fn parse_skin_opts(args: &[String]) -> Result<CliCommand, String> {
+    let mut json = false;
+    let mut positional: Vec<String> = Vec::new();
+    let mut output: Option<String> = None;
+    let mut id: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(CliCommand::Help),
+            "--json" => json = true,
+            "list" | "validate" | "show" | "init" if positional.is_empty() => {
+                positional.push(arg.clone())
+            }
+            "--output" => output = Some(take_opt_val(&mut iter, "--output")?),
+            "--id" => id = Some(take_opt_val(&mut iter, "--id")?),
+            "--name" => name = Some(take_opt_val(&mut iter, "--name")?),
+            other => {
+                if let Some(v) = other.strip_prefix("--output=") {
+                    output = Some(v.to_owned());
+                } else if let Some(v) = other.strip_prefix("--id=") {
+                    id = Some(v.to_owned());
+                } else if let Some(v) = other.strip_prefix("--name=") {
+                    name = Some(v.to_owned());
+                } else if other.starts_with('-') {
+                    return Err(format!("unknown argument for skin: {other}"));
+                } else {
+                    positional.push(other.to_owned());
+                }
+            }
+        }
+    }
+    let verb = positional.first().map(String::as_str).unwrap_or("list");
+    let action = match verb {
+        "list" => SkinAction::List,
+        "validate" => SkinAction::Validate {
+            spec: positional
+                .get(1)
+                .cloned()
+                .ok_or_else(|| "skin validate requires <SPEC>".to_owned())?,
+        },
+        "show" => SkinAction::Show {
+            spec: positional
+                .get(1)
+                .cloned()
+                .ok_or_else(|| "skin show requires <SPEC>".to_owned())?,
+        },
+        "init" => SkinAction::Init {
+            output: output.ok_or_else(|| "skin init requires --output <PATH>".to_owned())?,
+            id: id.unwrap_or_else(|| "studio.my-agent".to_owned()),
+            name: name.unwrap_or_else(|| "My Agent".to_owned()),
+        },
+        other => {
+            return Err(format!(
+                "unknown skin subcommand: {other}; valid values: list, validate, show, init"
+            ));
+        }
+    };
+    Ok(CliCommand::Skin(SkinOptions { action, json }))
+}
+
+fn parse_point(val: &str) -> Result<(f64, f64), String> {
+    let (x, y) = val
+        .split_once(',')
+        .ok_or_else(|| format!("invalid --at {val}; expected X,Y"))?;
+    let parse = |v: &str| {
+        v.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("invalid --at {val}; expected X,Y"))
+    };
+    Ok((parse(x)?, parse(y)?))
+}
+
+/// Build the optional aim target of an `Express` cue from `--at` / `--hwnd`.
+fn express_target(opts: &EmitOptions) -> Option<agent_buddy_protocol::TargetRef> {
+    if opts.at.is_none() && opts.hwnd.is_none() {
+        return None;
+    }
+    Some(agent_buddy_protocol::TargetRef {
+        hwnd: opts.hwnd,
+        rect: opts.at.map(|(x, y)| agent_buddy_protocol::ScreenRect {
+            x,
+            y,
+            width: 0.0,
+            height: 0.0,
+        }),
+        ..Default::default()
+    })
 }
 
 pub fn manifest_json() -> serde_json::Value {
@@ -665,7 +841,12 @@ pub fn manifest_json() -> serde_json::Value {
         "enums": {
             "status": BuddyStatus::value_names(),
             "role": BuddyRole::value_names(),
+            "gesture": BuddyGesture::value_names(),
         },
+        "actions": agent_buddy_protocol::SEMANTIC_ACTIONS
+            .iter()
+            .map(|(verb, gesture)| (verb.to_string(), json!(gesture.as_str())))
+            .collect::<serde_json::Map<String, serde_json::Value>>(),
         "session_binding": {
             "status_flag": "--target",
             "json_field": "session_binding",
@@ -714,6 +895,7 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
         CliCommand::Status(opts) => run_status(opts),
         CliCommand::Ensure(opts) => run_ensure(opts),
         CliCommand::Emit(opts) => run_emit(opts),
+        CliCommand::Skin(opts) => run_skin(opts),
         CliCommand::Daemon(opts) => {
             if opts.stdio {
                 let _lease = if should_use_headless_renderer(opts.headless) {
@@ -776,11 +958,17 @@ fn print_help(bin_name: &str) {
         {bin_name} ensure [--endpoint <PATH>] [--http-addr <ADDR>] [--capture-visible] [--no-guardian] [--skin <SPEC>] [--json]\n    \
         {bin_name} status [--endpoint <PATH>] [--http-addr <ADDR>] [--target <KEY=VALUE,...>] [--json]\n    \
         {bin_name} emit [--endpoint <PATH>] (--json <FRAME> | --status <STATUS> --session <ID> [--role <ROLE>] [--detail <TEXT>] [--progress <0..1>] [--label <LABEL>])\n    \
+        {bin_name} emit --session <ID> (--gesture <GESTURE> | --action <VERB> | --say <TEXT>) [--at <X,Y>] [--hwnd <N>] [--ttl-ms <MS>]\n    \
+        {bin_name} skin list [--json]\n    \
+        {bin_name} skin validate <SPEC> [--json]\n    \
+        {bin_name} skin show <SPEC> [--json]\n    \
+        {bin_name} skin init --output <PATH> [--id <ID>] [--name <NAME>]\n    \
         {bin_name} manifest\n    \
         {bin_name} --version\n\n\
         ENUMS (also available via `{bin_name} manifest`):\n    \
         --status <STATUS>: {statuses}\n    \
-        --role <ROLE>:    {roles}\n\n\
+        --role <ROLE>:    {roles}\n    \
+        --gesture <GESTURE>: {gestures}\n\n\
         SESSION BINDING:\n    \
         status --target session=<ID>,pid=<PID>,hwnd=<HEX_OR_DEC>,app=<NAME> asks the daemon to\n    \
         verify the companion observes the given CUA host target. `status --json` echoes the\n    \
@@ -801,6 +989,7 @@ fn print_help(bin_name: &str) {
         take precedence over legacy DCC_BUDDY_* values. Wire protocol v2 is unchanged.",
         statuses = BuddyStatus::value_names().join(", "),
         roles = BuddyRole::value_names().join(", "),
+        gestures = BuddyGesture::value_names().join(", "),
     );
 }
 
@@ -1145,6 +1334,15 @@ fn run_emit(opts: EmitOptions) -> i32 {
             eprintln!("error: invalid --json BuddyEvent payload");
             return 2;
         }
+    } else if opts.gesture.is_some() || opts.say.is_some() {
+        // Presentation-only expression: a gesture and/or speech bubble.
+        vec![BuddyEvent::Express {
+            session: opts.session.clone().unwrap_or_default(),
+            gesture: opts.gesture.unwrap_or_default(),
+            text: opts.say.clone(),
+            ttl_ms: opts.ttl_ms,
+            target: express_target(&opts),
+        }]
     } else {
         let session = opts.session.clone().unwrap();
         let status = opts.status.unwrap();
@@ -1177,6 +1375,145 @@ fn run_emit(opts: EmitOptions) -> i32 {
         let _ = client.emit_sync(ev, Duration::from_millis(200));
     }
     0
+}
+
+/// `agent-buddy skin` — discover, validate, inspect, and scaffold companion skin packs.
+fn run_skin(opts: SkinOptions) -> i32 {
+    use crate::renderer::swarm_cursors::{
+        CliConfigOverrides, discover_available_skins, load_skin_spec_source, resolve_cua_config,
+    };
+    use agent_buddy_protocol::skin::{BUDDY_SKIN_SCHEMA, SwarmSkinSpec};
+
+    match opts.action {
+        SkinAction::List => {
+            let resolved = match resolve_cua_config(&CliConfigOverrides::default()) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
+            };
+            let skins = discover_available_skins(&resolved);
+            if opts.json {
+                let pretty = serde_json::to_string_pretty(&skins).unwrap_or_else(|_| "[]".into());
+                println!("{pretty}");
+            } else {
+                for skin in &skins {
+                    let path = skin
+                        .path
+                        .as_ref()
+                        .map(|p| format!("  ({})", p.display()))
+                        .unwrap_or_default();
+                    println!("{:<24} {:<18} {}{}", skin.id, skin.kind, skin.name, path);
+                }
+            }
+            0
+        }
+        SkinAction::Validate { spec } => match load_skin_spec_source(&spec) {
+            Ok(skin) => {
+                if opts.json {
+                    println!(
+                        "{}",
+                        json!({
+                            "valid": true,
+                            "id": skin.id,
+                            "name": skin.name,
+                            "body_shape": format!("{:?}", skin.body_shape),
+                            "schema": skin.schema,
+                        })
+                    );
+                } else {
+                    println!("ok: {} ({}) — {}", skin.id, skin.name, skin.schema);
+                }
+                0
+            }
+            Err(err) => {
+                if opts.json {
+                    println!("{}", json!({ "valid": false, "error": err }));
+                } else {
+                    eprintln!("error: {err}");
+                }
+                2
+            }
+        },
+        SkinAction::Show { spec } => {
+            let resolved = match resolve_cua_config(&CliConfigOverrides::default()) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return 2;
+                }
+            };
+            match crate::renderer::swarm_cursors::config::resolve_skin_from_config(&resolved) {
+                Ok((skin, source, explicit)) if spec.is_empty() || spec == "active" => {
+                    let pretty =
+                        serde_json::to_string_pretty(&skin).unwrap_or_else(|_| "{}".into());
+                    if opts.json {
+                        println!(
+                            "{}",
+                            json!({ "source": source, "explicit": explicit, "skin": serde_json::from_str::<serde_json::Value>(&pretty).unwrap_or(serde_json::Value::Null) })
+                        );
+                    } else {
+                        println!("source: {source}");
+                        println!("{pretty}");
+                    }
+                    0
+                }
+                _ => match load_skin_spec_source(&spec) {
+                    Ok(skin) => {
+                        let pretty =
+                            serde_json::to_string_pretty(&skin).unwrap_or_else(|_| "{}".into());
+                        println!("{pretty}");
+                        0
+                    }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        2
+                    }
+                },
+            }
+        }
+        SkinAction::Init { output, id, name } => {
+            let path = std::path::PathBuf::from(&output);
+            if path.exists() {
+                eprintln!(
+                    "error: '{}' already exists; choose a new --output path",
+                    path.display()
+                );
+                return 2;
+            }
+            let skin = SwarmSkinSpec {
+                schema: BUDDY_SKIN_SCHEMA.to_owned(),
+                id: id.clone(),
+                name: name.clone(),
+                author: None,
+                version: Some("1.0.0".to_owned()),
+                ..SwarmSkinSpec::voxy_default()
+            }
+            .normalized();
+            let pretty = match serde_json::to_string_pretty(&skin) {
+                Ok(v) => v,
+                Err(err) => {
+                    eprintln!("error: failed to serialize skin: {err}");
+                    return 2;
+                }
+            };
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+                && let Err(err) = std::fs::create_dir_all(parent)
+            {
+                eprintln!("error: failed to create '{}': {err}", parent.display());
+                return 2;
+            }
+            if let Err(err) = std::fs::write(&path, format!("{pretty}\n")) {
+                eprintln!("error: failed to write '{}': {err}", path.display());
+                return 2;
+            }
+            println!("wrote {}", path.display());
+            println!("edit it, then validate with: agent-buddy skin validate {output}");
+            0
+        }
+    }
 }
 
 fn configure_detached_no_window(cmd: &mut std::process::Command) {
@@ -1832,6 +2169,11 @@ mod tests {
                 detail: None,
                 progress: Some(0.75),
                 label: Some("Rig Agent".into()),
+                gesture: None,
+                say: None,
+                ttl_ms: None,
+                at: None,
+                hwnd: None,
             })
         );
 
@@ -1991,6 +2333,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target,
             spawned_at_ms: 0,
             updated_at_ms: 0,

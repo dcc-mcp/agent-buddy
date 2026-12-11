@@ -19,7 +19,98 @@ function tags(...values) {
 const BuddyRole = tags("lead", "model", "rig", "skin", "anim", "param", "lookdev", "code");
 const BuddyStatus = tags("idle", "capture", "search", "busy", "connecting", "done", "failed");
 const OravPhase = tags("observe", "reflect", "act", "verify");
-const eventTypes = new Set(["session_start", "session_end", "status", "interaction", "orav", "focus", "spotlight"]);
+const BuddyGesture = tags("wave", "nod", "shake", "jump", "spin", "bow", "cheer", "think", "love", "shrug", "sleep", "wake", "attention", "run", "dash", "brake", "search", "code", "click", "delete", "clean", "tweak", "keyframe", "build", "read", "oops", "stretch", "yawn");
+const SEMANTIC_ACTIONS = Object.freeze({
+  "search": "search",
+  "web_search": "search",
+  "grep": "search",
+  "find": "search",
+  "lookup": "search",
+  "browse": "read",
+  "open_url": "read",
+  "navigate": "read",
+  "read": "read",
+  "read_file": "read",
+  "inspect": "read",
+  "click": "click",
+  "press": "click",
+  "tap": "click",
+  "select": "click",
+  "type": "code",
+  "edit": "code",
+  "write": "code",
+  "code": "code",
+  "refactor": "code",
+  "run": "run",
+  "execute": "run",
+  "run_script": "run",
+  "launch": "run",
+  "accelerate": "dash",
+  "speed_up": "dash",
+  "batch": "dash",
+  "upload": "dash",
+  "download": "dash",
+  "handoff": "dash",
+  "transfer": "dash",
+  "slow_down": "brake",
+  "settle": "brake",
+  "wait": "brake",
+  "delete": "delete",
+  "remove": "delete",
+  "uninstall": "delete",
+  "discard": "delete",
+  "clean": "clean",
+  "cleanup": "clean",
+  "prune": "clean",
+  "tidy": "clean",
+  "format": "clean",
+  "lint": "clean",
+  "tweak": "tweak",
+  "set_param": "tweak",
+  "adjust": "tweak",
+  "tune": "tweak",
+  "keyframe": "keyframe",
+  "set_key": "keyframe",
+  "animate": "keyframe",
+  "build": "build",
+  "compile": "build",
+  "bake": "build",
+  "render": "build",
+  "simulate": "build",
+  "install": "build",
+  "think": "think",
+  "plan": "think",
+  "reason": "think",
+  "error": "oops",
+  "fail": "oops",
+  "retry": "oops",
+  "oops": "oops",
+  "success": "cheer",
+  "done": "cheer",
+  "complete": "cheer",
+  "rest": "sleep",
+  "sleep": "sleep",
+  "wake": "wake",
+  "resume": "wake",
+  "stretch": "stretch",
+  "warmup": "stretch",
+  "yawn": "yawn",
+  "break": "yawn",
+  "greet": "wave",
+  "hello": "wave",
+  "confirm": "nod",
+  "approve": "nod",
+  "reject": "shake",
+  "deny": "shake",
+  "unsure": "shrug",
+  "ask": "shrug",
+  "thank": "bow",
+  "notify": "attention",
+  "need_input": "attention",
+  "like": "love",
+});
+
+const eventTypes = new Set(["session_start", "session_end", "status", "interaction", "orav", "focus", "spotlight", "express"]);
 
 function setting(name) {
   const suffix = name.slice("AGENT_BUDDY_".length);
@@ -170,6 +261,48 @@ class BuddyClient {
     return this.emit({ type: "orav", session, phase, ok, detail, target });
   }
 
+  /** One-shot companion gesture and/or speech bubble. Presentation only. */
+  express(session, gesture = BuddyGesture.WAVE, { text, ttlMs, target } = {}) {
+    if (typeof session !== "string" || !isTag(BuddyGesture, gesture)) return false;
+    if (text !== undefined && typeof text !== "string") return false;
+    if (ttlMs !== undefined && !uint(ttlMs)) return false;
+    if (target !== undefined && (target === null || typeof target !== "object")) return false;
+    return this.emit({ type: "express", session, gesture, text, ttl_ms: ttlMs, target });
+  }
+
+  /** Speech-bubble-only convenience wrapper over `express`. */
+  say(session, text, { ttlMs } = {}) {
+    if (typeof text !== "string" || !text) return false;
+    return this.express(session, BuddyGesture.WAVE, { text, ttlMs });
+  }
+
+  /** Agent-attributed UI interaction (click / drag / type / scrub / gizmo / ...). */
+  emitInteraction(session, kind, target = {}, phase = "begin") {
+    if (typeof session !== "string" || !kind || typeof kind !== "object") return false;
+    if (!["begin", "update", "end", "cancel"].includes(phase)) return false;
+    return this.emit({ type: "interaction", session, kind, target, phase });
+  }
+
+  /** Declare the window / element an agent is focusing. */
+  focus(session, target = {}) {
+    if (typeof session !== "string") return false;
+    return this.emit({ type: "focus", session, target });
+  }
+
+  /** Privacy spotlight: keep `focusHwnd` clear and blur the listed windows. */
+  spotlight(active, { focusHwnd, blurHwnds } = {}) {
+    if (typeof active !== "boolean") return false;
+    return this.emit({ type: "spotlight", active, focus_hwnd: focusHwnd, blur_hwnds: blurHwnds });
+  }
+
+  /** Body language for a semantic work verb (`search`, `delete`, `keyframe`, ...). */
+  act(session, verb, { text, ttlMs, target } = {}) {
+    if (typeof verb !== "string") return false;
+    const key = verb.trim().toLowerCase().replace(/[-\s]+/g, "_");
+    const gesture = SEMANTIC_ACTIONS[key] || (isTag(BuddyGesture, key) ? key : undefined);
+    return gesture ? this.express(session, gesture, { text, ttlMs, target }) : false;
+  }
+
   async ping(timeoutMs = DEFAULT_QUERY_TIMEOUT_MS) {
     const ack = await this._request({ cmd: "ping", token: this._nextToken++ }, "pong", timeoutMs);
     return ack?.protocol_version === PROTOCOL_VERSION;
@@ -196,7 +329,7 @@ class BuddyClient {
 }
 
 module.exports = {
-  BuddyClient, BuddyRole, BuddyStatus, OravPhase, DEFAULT_ENDPOINT,
+  BuddyClient, BuddyRole, BuddyStatus, OravPhase, BuddyGesture, SEMANTIC_ACTIONS, DEFAULT_ENDPOINT,
   DEFAULT_QUERY_TIMEOUT_MS, DEFAULT_YIELD_TIMEOUT_MS, DEFAULT_YIELD_TTL_MS, ENV_DISABLE,
   ENV_ENDPOINT, PROTOCOL_VERSION, resolveEndpoint,
 };

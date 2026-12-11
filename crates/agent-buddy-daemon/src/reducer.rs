@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use agent_buddy_protocol::{
-    BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_DONE_DECAY_MS, DEFAULT_FAILED_DECAY_MS,
-    DEFAULT_INTERACTION_TTL_MS, DEFAULT_SPAWN_STAGGER_MS, DEFAULT_YIELD_TTL_MS, DaemonSnapshot,
-    InteractionPhase, InteractionState, PROTOCOL_VERSION, RECENT_EVENTS_CAPACITY, SessionSnapshot,
-    TargetRef, TimestampedBuddyEvent, YieldOverlayRequest,
+    BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_DONE_DECAY_MS, DEFAULT_EXPRESSION_TTL_MS,
+    DEFAULT_FAILED_DECAY_MS, DEFAULT_INTERACTION_TTL_MS, DEFAULT_SPAWN_STAGGER_MS,
+    DEFAULT_YIELD_TTL_MS, DaemonSnapshot, ExpressionState, InteractionPhase, InteractionState,
+    MAX_EXPRESSION_TEXT_CHARS, MAX_EXPRESSION_TTL_MS, PROTOCOL_VERSION, RECENT_EVENTS_CAPACITY,
+    SessionSnapshot, TargetRef, TimestampedBuddyEvent, YieldOverlayRequest,
 };
 
 use crate::renderer::{CHILD_REVEAL_DELAY_MS, SESSION_ARRIVAL_NOTICE_MS};
@@ -46,6 +47,12 @@ struct SessionRecord {
     tracked_pid: Option<(u32, bool)>,
     last_pid_check_ms: u64,
     focus: Option<(u64, TargetRef)>,
+    /// True when this record was created solely to display a one-shot cue, so it can be
+    /// reaped once the cue expires unless ordinary session telemetry took ownership.
+    cue_only: bool,
+    /// Freshness of the last real work-status update, independent of presentation cues.
+    /// The fail-safe active-status clock must use this and not `snapshot.updated_at_ms`.
+    status_updated_at_ms: u64,
 }
 
 // None represents the shared detached lifetime used by one-shot, stdio and HTTP clients.
@@ -73,6 +80,7 @@ impl Actor {
                 orav_phase: None,
                 orav_ok: None,
                 active_interaction: None,
+                expression: None,
                 target: None,
                 spawned_at_ms: now,
                 updated_at_ms: now,
@@ -81,6 +89,8 @@ impl Actor {
             tracked_pid: None,
             last_pid_check_ms: now,
             focus: None,
+            cue_only: false,
+            status_updated_at_ms: now,
         };
         Self {
             session: session.to_owned(),
@@ -192,6 +202,8 @@ impl Actor {
                 tracked_pid: None,
                 last_pid_check_ms: now,
                 focus: None,
+                cue_only: false,
+                status_updated_at_ms: now,
             },
         );
     }
@@ -433,8 +445,18 @@ impl BuddyReducer {
                 None
             }
         });
+        // One-shot expressions expire independently of work status; force a replan so the
+        // cue disappears on time even when no session field changes.
+        let expression_expiry = self.sessions.values().filter_map(|rec| {
+            rec.visible()
+                .expression
+                .as_ref()
+                .filter(|expr| !expr.gesture.is_sustained())
+                .map(|expr| expr.expires_at_ms)
+        });
         self.replan_deadline_ms = arrival_expiry
             .chain(child_reveal)
+            .chain(expression_expiry)
             .filter(|&deadline| deadline > now_ms)
             .min();
     }
@@ -545,8 +567,7 @@ impl BuddyReducer {
                     && self.config.active_status_ttl_ms > 0
                     && now_ms
                         >= rec
-                            .snapshot
-                            .updated_at_ms
+                            .status_updated_at_ms
                             .saturating_add(self.config.active_status_ttl_ms)
                 {
                     reset_session_to_idle(&mut rec.snapshot, now_ms);
@@ -561,6 +582,20 @@ impl BuddyReducer {
                     rec.snapshot.active_interaction = None;
                     rec.snapshot.updated_at_ms = now_ms;
                     changed = true;
+                }
+                // Expire one-shot presentation cues. Sustained cues (sleep) live until a
+                // later Express or SessionEnd; transient cues fall back to their TTL.
+                let cue_expired = rec.snapshot.expression.as_ref().is_some_and(|expr| {
+                    !expr.gesture.is_sustained() && now_ms >= expr.expires_at_ms
+                });
+                if cue_expired {
+                    rec.snapshot.expression = None;
+                    changed = true;
+                }
+                // A record created only to display a cue is reaped when the cue is gone,
+                // unless ordinary session telemetry has since taken ownership.
+                if cue_expired && rec.cue_only {
+                    return false;
                 }
                 true
             });
@@ -643,9 +678,17 @@ impl BuddyReducer {
                 let session = update.session_id().expect("actor update");
                 // Detached producers may report without starting. Managed streams
                 // must claim an actor before writing its work, including after EOF/reconnect.
-                if self.actor_mut(session).is_none() && owner.is_none() {
+                let fresh_session = self.actor_mut(session).is_none();
+                if fresh_session && owner.is_none() {
                     self.sessions
                         .insert(session.to_owned(), Actor::new(session, owner, now_ms));
+                    // A standalone cue on a brand-new ID creates a record solely for display.
+                    if matches!(update, BuddyEvent::Express { .. })
+                        && let Some(actor) = self.actor_mut(session)
+                        && let Some(rec) = actor.work.get_mut(&owner)
+                    {
+                        rec.cue_only = true;
+                    }
                 }
                 if owner.is_none()
                     && let Some(actor) = self.actor_mut(session)
@@ -668,6 +711,8 @@ impl BuddyReducer {
                         }
                         BuddyEvent::Interaction { target, .. }
                         | BuddyEvent::Focus { target, .. } => Some(target),
+                        // A cue's aim is presentation-only; never bind it to the session target.
+                        BuddyEvent::Express { .. } => None,
                         _ => unreachable!(),
                     }
                     .map(|t| actor.bind(owner, t.clone(), now_ms));
@@ -689,8 +734,17 @@ impl BuddyReducer {
                                 if status == BuddyStatus::Idle {
                                     reset_session_to_idle(&mut rec.snapshot, now_ms);
                                 }
+                                if status == BuddyStatus::Failed {
+                                    // A terminal failure must not keep a prior Verify(ok) badge.
+                                    rec.snapshot.orav_phase = None;
+                                    rec.snapshot.orav_ok = None;
+                                }
                             }
                             apply_status_update(rec, status, detail, progress, now_ms, &config);
+                            // Only real work-status updates renew the fail-safe deadline.
+                            rec.status_updated_at_ms = now_ms;
+                            // Real telemetry takes ownership away from a cue-only record.
+                            rec.cue_only = false;
                         }
                         BuddyEvent::Interaction { kind, phase, .. } => {
                             rec.snapshot.updated_at_ms = now_ms;
@@ -727,6 +781,35 @@ impl BuddyReducer {
                         BuddyEvent::Focus { .. } => {
                             rec.snapshot.updated_at_ms = now_ms;
                             rec.focus = target.map(|target| (seq, target));
+                        }
+                        BuddyEvent::Express {
+                            gesture,
+                            text,
+                            ttl_ms,
+                            target: aim,
+                            ..
+                        } => {
+                            // Presentation only: never touch status, work target, or the status
+                            // freshness clock. The aim lives on the expression so a point-only
+                            // cue cannot replace a window-bound session target.
+                            let ttl = if gesture.is_sustained() {
+                                ttl_ms.unwrap_or(MAX_EXPRESSION_TTL_MS)
+                            } else {
+                                ttl_ms.unwrap_or(DEFAULT_EXPRESSION_TTL_MS)
+                            };
+                            rec.snapshot.expression = Some(ExpressionState {
+                                gesture,
+                                text: text
+                                    .as_deref()
+                                    .map(|v| sanitize_expression_text(v, MAX_EXPRESSION_TEXT_CHARS))
+                                    .filter(|v| !v.is_empty()),
+                                aim,
+                                started_at_ms: now_ms,
+                                expires_at_ms: now_ms
+                                    .saturating_add(ttl.min(MAX_EXPRESSION_TTL_MS)),
+                            });
+                            // An ordinary session telemetry update promotes a cue-only record.
+                            rec.cue_only = false;
                         }
                         _ => unreachable!(),
                     }
@@ -844,6 +927,27 @@ fn reset_session_to_idle(snapshot: &mut SessionSnapshot, at_ms: u64) {
     snapshot.orav_ok = None;
     snapshot.active_interaction = None;
     snapshot.updated_at_ms = at_ms;
+}
+
+/// Strip control / bidi-override characters and bound an `Express` speech bubble text.
+fn sanitize_expression_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|character| {
+            !character.is_control()
+                && !matches!(
+                    *character,
+                    '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 fn accepts_status(current: BuddyStatus, incoming: BuddyStatus, owner: Owner) -> bool {
@@ -1566,5 +1670,160 @@ mod tests {
             601,
         );
         assert_eq!(r.snapshot(601, None).sessions[0].target, Some(replacement));
+    }
+
+    #[test]
+    fn express_is_presentation_only_and_expires() {
+        use agent_buddy_protocol::BuddyGesture;
+        let mut r = BuddyReducer::default();
+        r.apply_event(
+            BuddyEvent::SessionStart {
+                session: "lead".into(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: "Lead".into(),
+                dcc_type: None,
+                target: None,
+            },
+            1_000,
+        );
+        r.apply_event(
+            BuddyEvent::Express {
+                session: "lead".into(),
+                gesture: BuddyGesture::Wave,
+                text: Some("hello".into()),
+                ttl_ms: None,
+                target: None,
+            },
+            1_100,
+        );
+        let s = r.snapshot(1_100, None).sessions.remove(0);
+        assert_eq!(
+            s.status,
+            BuddyStatus::Idle,
+            "a cue never changes work status"
+        );
+        let expr = s.expression.expect("expression recorded");
+        assert_eq!(expr.gesture, BuddyGesture::Wave);
+        assert_eq!(expr.text.as_deref(), Some("hello"));
+        assert_eq!(expr.expires_at_ms, 1_100 + DEFAULT_EXPRESSION_TTL_MS);
+        assert!(!r.tick(1_100 + DEFAULT_EXPRESSION_TTL_MS - 1));
+        assert!(r.tick(1_100 + DEFAULT_EXPRESSION_TTL_MS));
+        assert!(r.take_replan_due(), "expiry forces exactly one replan");
+        assert!(
+            r.snapshot(1_100 + DEFAULT_EXPRESSION_TTL_MS, None).sessions[0]
+                .expression
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn point_only_express_keeps_window_bound_target() {
+        use agent_buddy_protocol::BuddyGesture;
+        let mut r = BuddyReducer::default();
+        let target = TargetRef {
+            pid: Some(std::process::id()),
+            hwnd: Some(42),
+            ..Default::default()
+        };
+        claim(&mut r, "a", Some(1), "Worker", Some(target.clone()), 0);
+        let aim = TargetRef {
+            pid: None,
+            hwnd: None,
+            rect: Some(agent_buddy_protocol::ScreenRect {
+                x: 0.5,
+                y: 0.5,
+                width: 0.0,
+                height: 0.0,
+            }),
+            ..Default::default()
+        };
+        r.reduce(
+            BuddyEvent::Express {
+                session: "a".into(),
+                gesture: BuddyGesture::Wave,
+                text: None,
+                ttl_ms: None,
+                target: Some(aim.clone()),
+            },
+            Some(1),
+            10,
+        );
+        let s = r.snapshot(10, None).sessions.remove(0);
+        assert_eq!(
+            s.target,
+            Some(target),
+            "work target survives a point-only cue"
+        );
+        assert_eq!(s.expression.unwrap().aim, Some(aim), "aim kept on the cue");
+    }
+
+    #[test]
+    fn cue_only_session_is_reaped_on_expiry() {
+        use agent_buddy_protocol::BuddyGesture;
+        let mut r = BuddyReducer::default();
+        r.apply_event(
+            BuddyEvent::Express {
+                session: "cue".into(),
+                gesture: BuddyGesture::Wave,
+                text: None,
+                ttl_ms: Some(500),
+                target: None,
+            },
+            0,
+        );
+        assert_eq!(r.snapshot(0, None).sessions.len(), 1);
+        // Real telemetry takes ownership before expiry, so the record must survive.
+        r.apply_event(
+            BuddyEvent::Status {
+                session: "cue".into(),
+                status: BuddyStatus::Busy,
+                detail: None,
+                progress: None,
+                target: None,
+            },
+            100,
+        );
+        assert!(r.tick(600));
+        assert_eq!(
+            r.snapshot(600, None).sessions.len(),
+            1,
+            "owned session retained"
+        );
+    }
+
+    #[test]
+    fn cue_does_not_renew_active_status_deadline() {
+        use agent_buddy_protocol::BuddyGesture;
+        let mut r = BuddyReducer::default();
+        claim(&mut r, "a", None, "Lead", None, 0);
+        r.reduce(
+            BuddyEvent::Status {
+                session: "a".into(),
+                status: BuddyStatus::Busy,
+                detail: None,
+                progress: None,
+                target: None,
+            },
+            None,
+            0,
+        );
+        // A cue long after the status must not keep stale Busy alive.
+        r.reduce(
+            BuddyEvent::Express {
+                session: "a".into(),
+                gesture: BuddyGesture::Wave,
+                text: None,
+                ttl_ms: None,
+                target: None,
+            },
+            None,
+            11_000,
+        );
+        assert!(r.tick(DEFAULT_ACTIVE_STATUS_TTL_MS + 1));
+        assert_eq!(
+            r.snapshot(DEFAULT_ACTIVE_STATUS_TTL_MS + 1, None).sessions[0].status,
+            BuddyStatus::Idle
+        );
     }
 }

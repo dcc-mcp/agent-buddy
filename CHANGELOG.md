@@ -1,5 +1,21 @@
 # Release notes
 
+## Unreleased — companion interactions, extensibility and choreographed recordings
+
+### Added (work-semantic behaviors)
+- 15 gestures (`run`, `dash`, `brake`, `search`, `code`, `click`, `delete`, `clean`, `tweak`, `keyframe`, `build`, `read`, `oops`, `stretch`, `yawn`) with anime-style squash/stretch, anticipation/overshoot and prop effects.
+- Facing and aim: `emit --at X,Y|--hwnd N`, `target` on `express`/`act` (Python/Node); the body turns toward its target, gesture props/speed lines flip to the correct side, and a marching attention beam with a reticle marks the acted-on point.
+- Semantic action verbs: `emit --action`, `act()` in Python/Node, manifest `actions` table.
+- `agent-buddy-driver` skill and a stdlib stdio MCP server (`python -m agent_buddy.mcp_server`); `python -m agent_buddy.choreo play|check`.
+
+- **Companion expressions (`express`):** a new presentation-only v2 event asks a companion for a one-shot gesture and/or speech bubble. Gestures are `wave`, `nod`, `shake`, `jump`, `spin`, `bow`, `cheer`, `think`, `love`, `shrug`, `sleep`, `wake`, `attention`; only `sleep` is sustained, the rest expire on their own. An `express` frame never changes the reduced status, never reports task success, and never grants input authority. Speech-bubble text is bounded to 96 characters and stripped of control and bidi-override characters. Every SDK exposes it — `BuddyClient::express` / `say` (Rust), `express` / `say` (Python, Node, C++), and `agent-buddy emit --gesture` / `--say`.
+- **Triggers that used to be dropped now reach the body:** a resting session performing an `express` keeps a body; an ORAV phase on an otherwise idle session drives a real reaction (`observe` scans, `reflect` / `act` work, `verify` shows its result); an explicit expression is never swallowed by the silent-background-RPC filter; and an attributed interaction on an idle session is no longer parked at the resting perch.
+- **Desktop-pet behaviors:** the companion now dozes off after a long idle, glances around when bored, leans in with hearts when the human pointer rubs its body, renders speech bubbles, and plays producer gestures. All are opt-out through `skin.pet` and the overlay stays 100% click-through — it senses the pointer passively and never intercepts input.
+- **Open skins and brand packs:** `skin.pet`, `skin.brand` (`hud_title` replaces the on-screen HUD prefix; organization, tagline, logo and homepage are validated metadata, not drawn yet) and `effects.fx_layers` (up to 8 composable, impression/mood-gated FX elements) extend the `agent-buddy.skin.v1` contract. Out-of-range values are clamped and unsafe sources are dropped fail-closed, so a malformed pack degrades instead of breaking. New `agent-buddy skin list|validate|show|init` subcommands discover, validate, inspect and scaffold packs; `skin init` refuses to overwrite an existing file.
+- **Choreographed recordings:** `agent_buddy.choreo` plays a validated JSON timeline of v2 events on an exact, repeatable schedule, with `speed` to compress or stretch it and `frames(fps)` for frame-accurate capture. Playing a choreography only emits presentation events.
+- **SDK coverage:** Node and C++ gained the previously missing typed helpers (`emitInteraction`, `focus`, `spotlight`, `express`, `say`); C++ also gained an `InteractionPhase` enum.
+- **Schemas:** [`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) and [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json) document both contracts. See [Build your own companion](docs/EXTENSIBILITY.md).
+
 ## 0.3.0 — Agent Buddy
 
 - **Install names:** the CLI is `agent-buddy`; the companion service is `agent-buddy-daemon`. Rust crates use the `agent-buddy-` prefix, Python imports `agent_buddy`, Node imports `agent-buddy`, and C++ includes `<agent_buddy/client.hpp>`.

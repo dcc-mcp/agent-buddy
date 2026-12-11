@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use agent_buddy_protocol::BuddyGesture;
 use agent_buddy_protocol::skin::{
     DEFAULT_CURSOR_TTL_MS, SwarmCursorEffect, SwarmCursorEvent, SwarmCursorImpression,
     SwarmCursorLod, SwarmCursorSpace, SwarmCursorStyle, SwarmCursorTool, SwarmDockMode,
@@ -21,6 +22,18 @@ const PULSE_DURATION_SECS: f32 = 0.52;
 const HANDOFF_DURATION_SECS: f32 = 1.65;
 const MERGE_DURATION_SECS: f32 = 0.55;
 const FADE_OUT_SECS: f32 = 0.45;
+/// Seconds a producer gesture keeps animating before the body returns to rest.
+pub(crate) const GESTURE_DURATION_SECS: f32 = 1.6;
+/// Seconds a speech bubble stays fully visible before it fades.
+pub(crate) const BUBBLE_HOLD_SECS: f32 = 3.2;
+/// Seconds a speech bubble takes to fade out.
+pub(crate) const BUBBLE_FADE_SECS: f32 = 0.5;
+/// Seconds of idle time before the companion starts glancing around.
+const LOOK_AROUND_AFTER_SECS: f32 = 9.0;
+/// Seconds a petting reaction keeps the body happy.
+pub(crate) const PETTING_DURATION_SECS: f32 = 1.4;
+/// Pointer travel (px/s) inside the body that counts as rubbing / petting.
+const PETTING_SPEED_PX: f32 = 55.0;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TrailSample {
@@ -136,6 +149,24 @@ pub(crate) struct ActiveSwarmCursor {
     pub scan_bounds: Option<[f32; 4]>,
     pub scan_progress: Option<f32>,
     pub rest: RestMotion,
+
+    // Autonomous desktop-pet state (sleep, petting, gestures, speech bubbles)
+    /// Active one-shot producer gesture and how long it has been playing.
+    pub gesture: Option<BuddyGesture>,
+    pub gesture_age: f32,
+    /// Speech-bubble text plus its own lifetime clock.
+    pub bubble: Option<String>,
+    pub bubble_age: f32,
+    /// Seconds the body has rested without any new producer event.
+    pub idle_secs: f32,
+    /// `true` while the companion has dozed off after a long idle.
+    pub asleep: bool,
+    /// Seconds since the human pointer last rubbed the body (drives the petting reaction).
+    pub petted_age: f32,
+    /// Last sampled pointer position used to detect rubbing motion.
+    last_pointer: Option<[f32; 2]>,
+    /// Accumulated pointer travel inside the body (decays when the pointer stops).
+    petting_travel: f32,
 }
 
 #[derive(Debug)]
@@ -708,6 +739,32 @@ impl SwarmSceneState {
                 }
             }
             cursor.keys = event.keys;
+            // Desktop-pet expressions: a new gesture restarts its clock; a sleep gesture
+            // latches until the producer replaces it or the session goes away.
+            if let Some(gesture) = event.gesture {
+                cursor.gesture = Some(gesture);
+                // The planner sends the cue's current age on every replan. Preserve it so an
+                // unrelated snapshot refresh does not restart a gesture from zero; a fresh cue
+                // (or a deliberate repeat of the same gesture) arrives with age ~0.
+                cursor.gesture_age = event.gesture_age_secs.unwrap_or(0.0).max(0.0);
+                cursor.asleep = gesture == BuddyGesture::Sleep;
+                if gesture == BuddyGesture::Wake {
+                    cursor.wake_pop_age = 0.0;
+                }
+            } else if cursor.gesture.is_some_and(|g| !g.is_sustained())
+                && cursor.gesture_age >= GESTURE_DURATION_SECS
+            {
+                cursor.gesture = None;
+            }
+            if let Some(text) = event.bubble.clone() {
+                if cursor.bubble.as_deref() != Some(text.as_str()) {
+                    cursor.bubble_age = 0.0;
+                }
+                cursor.bubble = Some(text);
+            }
+            // Any producer event wakes the body and restarts the idle clock.
+            cursor.idle_secs = 0.0;
+            cursor.asleep = false;
             if path_points.len() >= 2 && path_duration > 0.0 {
                 cursor.path_points = path_points;
                 cursor.path_elapsed = 0.0;
@@ -891,6 +948,15 @@ impl SwarmSceneState {
                     progress_ramp_duration: ramp_dur,
                     display_progress: init_progress,
                     keys: event.keys,
+                    gesture: event.gesture,
+                    gesture_age: 0.0,
+                    bubble: event.bubble.clone(),
+                    bubble_age: 0.0,
+                    idle_secs: 0.0,
+                    asleep: event.gesture == Some(BuddyGesture::Sleep),
+                    petted_age: 10.0,
+                    last_pointer: None,
+                    petting_travel: 0.0,
                     x: init_x,
                     y: init_y,
                     vx: 0.0,
@@ -972,11 +1038,23 @@ impl SwarmSceneState {
     ) {
         let id = event.agent_id.clone();
         let clear_signal = event.signal.is_none();
+        let clear_gesture = event.gesture.is_none();
+        let clear_bubble = event.bubble.is_none();
         self.apply_event(event, bounds, now);
         if let Some(cursor) = self.cursors.get_mut(&id) {
             cursor.lifecycle_bound = true;
             if clear_signal {
                 cursor.signal = None;
+            }
+            // A planned snapshot is authoritative: an expired cue arrives with no gesture or
+            // bubble, so drop the local copy instead of animating a stale expression.
+            if clear_gesture {
+                cursor.gesture = None;
+                cursor.asleep = false;
+            }
+            if clear_bubble {
+                cursor.bubble = None;
+                cursor.bubble_age = 0.0;
             }
         }
     }
@@ -1007,6 +1085,7 @@ impl SwarmSceneState {
         let dpi_scale = (f32::from(dpi.clamp(96, 384) as u16) / 96.0).clamp(1.0, 4.0);
         let spring_omega = f64::from(self.skin.motion.spring_omega.clamp(8.0, 48.0));
         let blink_interval = self.skin.motion.blink_interval_secs;
+        let pet = self.skin.pet.clone();
         let mut expired = Vec::new();
         let positions: BTreeMap<String, (f64, f64, f32)> = self
             .cursors
@@ -1031,6 +1110,54 @@ impl SwarmSceneState {
             cursor.anim_phase = (cursor.anim_phase + dt_secs * 3.0) % std::f32::consts::TAU;
             cursor.elapsed_secs += dt_secs;
             cursor.wake_pop_age = (cursor.wake_pop_age + dt_secs).min(10.0);
+
+            // Desktop-pet clocks: gesture, speech bubble, idle / sleep, petting.
+            cursor.gesture_age = (cursor.gesture_age + dt_secs).min(60.0);
+            cursor.bubble_age = (cursor.bubble_age + dt_secs).min(60.0);
+            cursor.petted_age = (cursor.petted_age + dt_secs).min(60.0);
+            // Transient expression cleanup applies regardless of autonomous pet behavior:
+            // a producer gesture must still stop after its duration when pet.enabled=false.
+            if cursor.bubble_age >= BUBBLE_HOLD_SECS + BUBBLE_FADE_SECS {
+                cursor.bubble = None;
+            }
+            if cursor.gesture.is_some_and(|g| !g.is_sustained())
+                && cursor.gesture_age >= GESTURE_DURATION_SECS
+            {
+                cursor.gesture = None;
+            }
+            if pet.enabled {
+                cursor.idle_secs = (cursor.idle_secs + dt_secs).min(3_600.0);
+                let resting = cursor.mood == SwarmGoopMood::Idle && cursor.merge_age.is_none();
+                if pet.sleep_after_secs > 0.0
+                    && resting
+                    && cursor.idle_secs >= pet.sleep_after_secs
+                    && cursor.gesture.is_none()
+                {
+                    cursor.asleep = true;
+                } else if !resting || cursor.gesture.is_some() {
+                    cursor.asleep = false;
+                }
+                // Petting: rubbing the pointer back and forth across the body.
+                if pet.react_to_petting {
+                    let body_r = cursor.goop_radius * 1.25;
+                    let inside = local_mouse.is_some_and(|[mx, my]| {
+                        (mx - cursor.x as f32).hypot(my - cursor.y as f32) <= body_r
+                    });
+                    let travelled = match (local_mouse, cursor.last_pointer) {
+                        (Some([mx, my]), Some([px, py])) if inside => (mx - px).hypot(my - py),
+                        _ => 0.0,
+                    };
+                    cursor.last_pointer = local_mouse;
+                    cursor.petting_travel = (cursor.petting_travel * 0.92 + travelled).min(400.0);
+                    if inside && cursor.petting_travel >= PETTING_SPEED_PX * 0.12 {
+                        cursor.petted_age = 0.0;
+                        cursor.asleep = false;
+                        cursor.idle_secs = 0.0;
+                    }
+                } else {
+                    cursor.last_pointer = None;
+                }
+            }
             if cursor.highlight_rect.is_some() {
                 cursor.highlight_age_secs = (cursor.highlight_age_secs + dt_secs).min(10.0);
             } else {
@@ -1241,7 +1368,14 @@ impl SwarmSceneState {
             } else {
                 cursor.blink_timer = 0.0;
             }
-            let (goal_lx, goal_ly) = if cursor.tool == SwarmCursorTool::Type {
+            let (goal_lx, goal_ly) = if cursor.asleep {
+                // Asleep: eyes closed, head drooping gently.
+                (0.0, 0.30)
+            } else if cursor.petted_age < PETTING_DURATION_SECS {
+                // Being petted: lean into the hand with a blissful squint.
+                let lean = (cursor.petted_age * 9.0).sin() * 0.22;
+                (lean, -0.10)
+            } else if cursor.tool == SwarmCursorTool::Type {
                 // Rhythmic slight down-forward gaze while typing into an input field
                 let sway = (cursor.anim_phase * 2.4).sin() * 0.26;
                 if let Some([lx, ly]) = cursor.look_at {
@@ -1267,7 +1401,9 @@ impl SwarmSceneState {
                 let spd = (cursor.vx as f32).hypot(cursor.vy as f32);
                 if spd > 18.0 {
                     ((cursor.vx as f32) / spd, (cursor.vy as f32) / spd)
-                } else if let Some([mx, my]) = local_mouse {
+                } else if pet.gaze_follows_cursor
+                    && let Some([mx, my]) = local_mouse
+                {
                     // Naturally track the live cursor when resting or observing in place!
                     let ddx = mx - cursor.x as f32;
                     let ddy = my - cursor.y as f32;
@@ -1278,6 +1414,11 @@ impl SwarmSceneState {
                     } else {
                         (0.0, 0.08)
                     }
+                } else if pet.idle_look_around && cursor.idle_secs > LOOK_AROUND_AFTER_SECS {
+                    // Bored idle: glance left and right instead of staring ahead.
+                    let glance = (cursor.idle_secs * 0.9).sin();
+                    let lift = (cursor.idle_secs * 0.37).cos() * 0.18;
+                    (glance * 0.62, 0.06 + lift)
                 } else {
                     ((cursor.anim_phase * 0.45).sin() * 0.24, 0.12)
                 }
@@ -1568,6 +1709,9 @@ mod tests {
             parent_id: None,
             signal: None,
             keys: vec![],
+            gesture: None,
+            gesture_age_secs: None,
+            bubble: None,
             ttl_ms: Some(3000),
             remove: false,
         }
@@ -1813,6 +1957,169 @@ mod tests {
             c2.opacity > 0.95,
             "active operating agent must not ghost-fade under CUA cursor, got {}",
             c2.opacity
+        );
+    }
+
+    #[test]
+    fn idle_companion_falls_asleep_and_wakes_on_new_work() {
+        let mut scene = SwarmSceneState::default();
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+        let mut ev = base_event("pet", 0.5, 0.5);
+        ev.mood = Some(SwarmGoopMood::Idle);
+        scene.apply_event(ev, bounds, t0);
+        assert!(!scene.cursors["pet"].asleep, "a fresh idle body is awake");
+
+        // Sleep is opt-out and time-based; drive past the configured threshold.
+        let sleep_after = scene.skin.pet.sleep_after_secs;
+        assert!(sleep_after > 0.5, "sleeping is enabled by default");
+        let steps = ((sleep_after + 1.0) / 0.05).ceil() as usize;
+        for _ in 0..steps {
+            scene.step_interactive(0.05, t0, Some(bounds), 96, false, None);
+        }
+        let c = scene.cursors.get("pet").expect("pet");
+        assert!(c.asleep, "idle body must doze off after {sleep_after}s");
+
+        // Any producer event wakes it back up.
+        let mut work = base_event("pet", 0.5, 0.5);
+        work.mood = Some(SwarmGoopMood::Work);
+        scene.apply_event(work, bounds, t0);
+        assert!(!scene.cursors["pet"].asleep, "new work must wake the body");
+    }
+
+    #[test]
+    fn sleeping_can_be_disabled_by_the_skin() {
+        let mut scene = SwarmSceneState::default();
+        let mut skin = SwarmSkinSpec::voxy_default();
+        skin.pet.sleep_after_secs = 0.0;
+        scene.apply_settings(SwarmOverlaySettings {
+            skin: Some(skin),
+            ..SwarmOverlaySettings::default()
+        });
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+        let mut ev = base_event("pet", 0.5, 0.5);
+        ev.mood = Some(SwarmGoopMood::Idle);
+        scene.apply_event(ev, bounds, t0);
+        for _ in 0..400 {
+            scene.step_interactive(0.05, t0, Some(bounds), 96, false, None);
+        }
+        assert!(
+            !scene.cursors["pet"].asleep,
+            "sleep_after_secs = 0 must disable sleeping"
+        );
+    }
+
+    #[test]
+    fn rubbing_the_body_pets_it_and_petting_can_be_disabled() {
+        let mut scene = SwarmSceneState::default();
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+        let mut ev = base_event("pet", 0.5, 0.5);
+        ev.mood = Some(SwarmGoopMood::Idle);
+        scene.apply_event(ev, bounds, t0);
+        let home = [scene.cursors["pet"].x as f32, scene.cursors["pet"].y as f32];
+
+        // Rub the pointer back and forth across the body.
+        for i in 0..40 {
+            let dx = if i % 2 == 0 { 6.0 } else { -6.0 };
+            scene.step_interactive(
+                0.016,
+                t0,
+                Some(bounds),
+                96,
+                false,
+                Some([home[0] + dx, home[1]]),
+            );
+        }
+        let c = scene.cursors.get("pet").expect("pet");
+        assert!(
+            c.petted_age < PETTING_DURATION_SECS,
+            "rubbing the body must register as petting, got age {}",
+            c.petted_age
+        );
+
+        // With petting disabled the same motion does nothing.
+        let mut scene2 = SwarmSceneState::default();
+        let mut skin = SwarmSkinSpec::voxy_default();
+        skin.pet.react_to_petting = false;
+        scene2.apply_settings(SwarmOverlaySettings {
+            skin: Some(skin),
+            ..SwarmOverlaySettings::default()
+        });
+        let mut ev2 = base_event("pet", 0.5, 0.5);
+        ev2.mood = Some(SwarmGoopMood::Idle);
+        scene2.apply_event(ev2, bounds, t0);
+        for i in 0..40 {
+            let dx = if i % 2 == 0 { 6.0 } else { -6.0 };
+            scene2.step_interactive(
+                0.016,
+                t0,
+                Some(bounds),
+                96,
+                false,
+                Some([home[0] + dx, home[1]]),
+            );
+        }
+        assert!(
+            scene2.cursors["pet"].petted_age >= PETTING_DURATION_SECS,
+            "react_to_petting = false must suppress the reaction"
+        );
+    }
+
+    #[test]
+    fn producer_gesture_plays_then_expires_and_bubble_fades() {
+        let mut scene = SwarmSceneState::default();
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+        let mut ev = base_event("pet", 0.5, 0.5);
+        ev.mood = Some(SwarmGoopMood::Idle);
+        ev.gesture = Some(BuddyGesture::Wave);
+        ev.gesture_age_secs = Some(0.0);
+        ev.bubble = Some("hello".into());
+        scene.apply_event(ev, bounds, t0);
+
+        let c = scene.cursors.get("pet").expect("pet");
+        assert_eq!(c.gesture, Some(BuddyGesture::Wave));
+        assert_eq!(c.bubble.as_deref(), Some("hello"));
+
+        // A transient gesture stops after its duration.
+        let steps = ((GESTURE_DURATION_SECS + 0.3) / 0.05).ceil() as usize;
+        for _ in 0..steps {
+            scene.step_interactive(0.05, t0, Some(bounds), 96, false, None);
+        }
+        assert!(
+            scene.cursors["pet"].gesture.is_none(),
+            "a transient gesture must expire"
+        );
+
+        // The bubble outlives the gesture, then fades and is dropped.
+        let steps = ((BUBBLE_HOLD_SECS + BUBBLE_FADE_SECS + 0.3) / 0.05).ceil() as usize;
+        for _ in 0..steps {
+            scene.step_interactive(0.05, t0, Some(bounds), 96, false, None);
+        }
+        assert!(
+            scene.cursors["pet"].bubble.is_none(),
+            "a speech bubble must not stick forever"
+        );
+    }
+
+    #[test]
+    fn sustained_sleep_gesture_keeps_playing() {
+        let mut scene = SwarmSceneState::default();
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+        let mut ev = base_event("pet", 0.5, 0.5);
+        ev.mood = Some(SwarmGoopMood::Idle);
+        ev.gesture = Some(BuddyGesture::Sleep);
+        scene.apply_event(ev, bounds, t0);
+        for _ in 0..200 {
+            scene.step_interactive(0.05, t0, Some(bounds), 96, false, None);
+        }
+        assert_eq!(
+            scene.cursors["pet"].gesture,
+            Some(BuddyGesture::Sleep),
+            "sleep is a resting state and must not expire on its own"
         );
     }
 }

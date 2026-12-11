@@ -1400,13 +1400,18 @@ impl NativeOverlayRenderer {
                 let active = Self::display_status(other) != BuddyStatus::Idle;
                 let independent_work =
                     !is_sub && active && parents.contains(primary_session.session.as_str());
-                if independent_work || (is_sub && (attached(other) || active)) {
+                // An idle sub-agent that is currently performing an `Express` gesture or
+                // showing a speech bubble must still get a body, otherwise `wave` / `say`
+                // on a resting specialist silently disappears.
+                let presenting = Self::presentation_signal(other);
+                if independent_work || (is_sub && (attached(other) || active || presenting)) {
                     slot_counter = slot_counter.saturating_add(1).min(10);
                     let mut ev = Self::session_to_cursor_event_with_slot_and_bounds(
                         other,
                         slot_counter,
                         win_rect,
                         dpi_scale,
+                        snapshot.timestamp_ms,
                     );
                     if (attached(other) || independent_work)
                         && (ev.x.is_nan()
@@ -1457,20 +1462,24 @@ impl NativeOverlayRenderer {
         });
         // The generic desktop transport and an attached window can report the same work.
         // Draw a second conductor only for an explicitly dispatched group of window agents.
+        let desktop_lead_presenting = chosen_desktop_lead.is_some_and(Self::presentation_signal);
         let desktop_lead_active = chosen_desktop_lead.is_some_and(|lead| {
-            Self::display_status(lead) != BuddyStatus::Idle
+            (Self::display_status(lead) != BuddyStatus::Idle || desktop_lead_presenting)
                 && (!any_active_window
                     || sessions_by_hwnd
                         .values()
                         .flatten()
                         .any(|session| session.parent.as_deref() == Some(lead.session.as_str())))
         });
-        let any_active_anywhere = any_active_window || desktop_lead_active;
+        let any_active_anywhere = any_active_window
+            || desktop_lead_active
+            // A resting session that was asked to gesture / speak still needs its body.
+            || desktop_lead_presenting;
 
         if let Some(d_lead) = chosen_desktop_lead
-            && desktop_lead_active
+            && (desktop_lead_active || desktop_lead_presenting)
         {
-            let mut ev = Self::session_to_cursor_event(d_lead);
+            let mut ev = Self::session_to_cursor_event(d_lead, snapshot.timestamp_ms);
             ev.agent_id = Self::lead_agent_id_for_hwnd(DESKTOP_STAGE_HWND);
             ev.window_handle = Some(DESKTOP_STAGE_HWND);
             ev.parent_id = None;
@@ -1576,6 +1585,9 @@ impl NativeOverlayRenderer {
                                 parent_id: Some(Self::lead_agent_id_for_hwnd(DESKTOP_STAGE_HWND)),
                                 signal: None,
                                 keys: Vec::new(),
+                                gesture: None,
+                                gesture_age_secs: None,
+                                bubble: None,
                                 ttl_ms: Some(1_000),
                                 remove: false,
                             });
@@ -1608,14 +1620,22 @@ impl NativeOverlayRenderer {
                 || window_has_active_subs
                 || stationed_under_active_parent
                 || recent_arrivals.contains(primary.session.as_str())
+                // An idle window agent with an `Express` cue or an ORAV phase still
+                // needs a body; neither changes the reduced work status.
+                || Self::presentation_signal(primary)
                 || resting_idle_hwnd == Some(hwnd);
             if !should_render {
                 continue;
             }
             let win_rect = window_rects.get(&hwnd).copied().flatten();
             let dpi_scale = query_window_dpi_scale(hwnd);
-            let mut ev =
-                Self::session_to_cursor_event_with_slot_and_bounds(primary, 1, win_rect, dpi_scale);
+            let mut ev = Self::session_to_cursor_event_with_slot_and_bounds(
+                primary,
+                1,
+                win_rect,
+                dpi_scale,
+                snapshot.timestamp_ms,
+            );
             ev.agent_id = Self::lead_agent_id_for_hwnd(hwnd);
             ev.parent_id = None;
             if ev.x.is_nan() {
@@ -1707,8 +1727,76 @@ impl NativeOverlayRenderer {
         format!("{PRIMARY_COMPANION_AGENT_ID}-{hwnd:x}")
     }
 
-    fn session_to_cursor_event(session: &SessionSnapshot) -> SwarmCursorEvent {
-        Self::session_to_cursor_event_with_slot_and_bounds(session, 1, None, 1.0)
+    fn session_to_cursor_event(session: &SessionSnapshot, now_ms: u64) -> SwarmCursorEvent {
+        Self::session_to_cursor_event_with_slot_and_bounds(session, 1, None, 1.0, now_ms)
+    }
+
+    /// Map a reduced `ExpressionState` into the cursor event's gesture / bubble fields.
+    fn expression_fields(
+        session: &SessionSnapshot,
+        now_ms: u64,
+    ) -> (
+        Option<agent_buddy_protocol::BuddyGesture>,
+        Option<f32>,
+        Option<String>,
+    ) {
+        let Some(expr) = session.expression.as_ref() else {
+            return (None, None, None);
+        };
+        let age = now_ms.saturating_sub(expr.started_at_ms) as f32 / 1000.0;
+        (
+            Some(expr.gesture),
+            Some(age),
+            expr.text.clone().filter(|text| !text.is_empty()),
+        )
+    }
+
+    /// Resolve the presentation-only aim carried by an `Express` cue into a point in
+    /// `space`. Uses the aim's own coordinate space and DPI/window context, never the
+    /// session's work target, so a point-only cue cannot be mistaken for a work target and
+    /// a window-fraction aim is not mistaken for a screen pixel.
+    fn cue_aim(
+        session: &SessionSnapshot,
+        space: SwarmCursorSpace,
+        window_rect: Option<ScreenRect>,
+        dpi_scale: f64,
+    ) -> Option<[f64; 2]> {
+        let aim = session.expression.as_ref()?.aim.as_ref()?;
+        let r = aim.rect?;
+        if !r.x.is_finite() || !r.y.is_finite() {
+            return None;
+        }
+        // A zero-size rect is a point; use its origin. Otherwise use its center.
+        let (px, py) = if r.width <= 0.0 && r.height <= 0.0 {
+            (r.x, r.y)
+        } else {
+            (r.x + r.width * 0.5, r.y + r.height * 0.5)
+        };
+        let (rx, ry, aim_space) = resolve_target_point(
+            ScreenPoint { x: px, y: py },
+            aim.coord_space,
+            window_rect,
+            dpi_scale,
+        );
+        Some(if aim_space == space {
+            [rx, ry]
+        } else {
+            // Convert between WindowNormalized and ScreenPx using the live window bounds.
+            match (aim_space, space, window_rect) {
+                (SwarmCursorSpace::WindowNormalized, SwarmCursorSpace::ScreenPx, Some(wr))
+                    if wr.width > 0.0 && wr.height > 0.0 =>
+                {
+                    [wr.x + rx * wr.width, wr.y + ry * wr.height]
+                }
+                (SwarmCursorSpace::ScreenPx, SwarmCursorSpace::WindowNormalized, Some(wr))
+                    if wr.width > 0.0 && wr.height > 0.0 =>
+                {
+                    [(rx - wr.x) / wr.width, (ry - wr.y) / wr.height]
+                }
+                // Desktop origin (0, 0) stays a valid aim; an unconvertible space is dropped.
+                _ => return None,
+            }
+        })
     }
 
     fn display_status(session: &SessionSnapshot) -> BuddyStatus {
@@ -1719,11 +1807,19 @@ impl NativeOverlayRenderer {
         }
     }
 
+    /// Whether a resting session has a presentation-only signal worth drawing a body for.
+    /// ORAV phases and one-shot expressions keep an otherwise Idle session eligible without
+    /// changing its reduced work status.
+    fn presentation_signal(session: &SessionSnapshot) -> bool {
+        session.expression.is_some() || session.orav_phase.is_some()
+    }
+
     fn session_to_cursor_event_with_slot_and_bounds(
         session: &SessionSnapshot,
         sub_header_slot: u8,
         window_rect: Option<ScreenRect>,
         dpi_scale: f64,
+        now_ms: u64,
     ) -> SwarmCursorEvent {
         let spec = session.role.spec();
         let is_sub = session.role != BuddyRole::Lead || session.parent.is_some();
@@ -1765,7 +1861,14 @@ impl NativeOverlayRenderer {
                 });
         let element_rect = element_rect_resolved.map(|(r, _)| r);
 
-        if status == BuddyStatus::Idle {
+        // A resting Idle session parks quietly at the perch, but only when nothing
+        // observable is in flight: an ORAV phase or an attributed interaction on an
+        // Idle session must still reach the body instead of being dropped here.
+        if status == BuddyStatus::Idle
+            && session.orav_phase.is_none()
+            && session.active_interaction.is_none()
+        {
+            let (gesture, gesture_age_secs, bubble) = Self::expression_fields(session, now_ms);
             return SwarmCursorEvent {
                 agent_id: session.session.clone(),
                 name: Some(session.label.clone()),
@@ -1795,11 +1898,14 @@ impl NativeOverlayRenderer {
                     RESTING_LATCH_ANCHOR[0] as f64,
                     RESTING_LATCH_ANCHOR[1] as f64,
                 ]),
-                look_at: None,
+                look_at: Self::cue_aim(session, SwarmCursorSpace::WindowNormalized, None, 1.0),
                 radius: Some(f32::from(spec.default_radius_pt)),
                 parent_id: session.parent.clone(),
                 signal: None,
                 keys: Vec::new(),
+                gesture,
+                gesture_age_secs,
+                bubble,
                 ttl_ms: None,
                 remove: false,
             };
@@ -1939,6 +2045,7 @@ impl NativeOverlayRenderer {
         };
 
         let silent_rpc_only = session.active_interaction.is_none()
+            && session.expression.is_none()
             && session
                 .detail
                 .as_deref()
@@ -1958,7 +2065,35 @@ impl NativeOverlayRenderer {
                 BuddyStatus::Failed => SwarmGoopMood::Warn,
             }
         };
+        // An ORAV phase on an otherwise idle session still reads as activity on the body:
+        // `observe` looks, `reflect`/`act` work, and `verify` shows its result.
+        // A terminal failure wins over a stale Verify(true): never draw a completion
+        // badge for a session the producer has since reported as Failed.
+        let orav_eligible = status != BuddyStatus::Failed;
+        let mood = match (
+            orav_eligible && session.active_interaction.is_none(),
+            session.orav_phase,
+        ) {
+            (true, Some(agent_buddy_protocol::OravPhase::Observe)) => SwarmGoopMood::Look,
+            (
+                true,
+                Some(
+                    agent_buddy_protocol::OravPhase::Reflect | agent_buddy_protocol::OravPhase::Act,
+                ),
+            ) => SwarmGoopMood::Work,
+            (true, Some(agent_buddy_protocol::OravPhase::Verify)) if !waiting_for_result => {
+                if session.orav_ok.unwrap_or(false) {
+                    SwarmGoopMood::Happy
+                } else {
+                    SwarmGoopMood::Warn
+                }
+            }
+            _ => mood,
+        };
 
+        // Closed-loop ORAV phase: when no explicit interaction is running, the phase itself
+        // drives a sustained body reaction so `observe / reflect / act / verify` is visible
+        // even for producers that only emit `orav` frames.
         let (tool, effect, signal, keys, rubber_band_from, mut handoff_from) = match session
             .active_interaction
             .as_ref()
@@ -2191,9 +2326,9 @@ impl NativeOverlayRenderer {
                     )
                 }
             },
-            None => match status {
+            None => match (status, session.orav_phase) {
                 // Screenshot / observation: a laser sweep runs across the window.
-                BuddyStatus::Capture => (
+                (BuddyStatus::Capture, _) => (
                     SwarmCursorTool::Inspect,
                     SwarmCursorEffect::Scan,
                     None,
@@ -2202,7 +2337,7 @@ impl NativeOverlayRenderer {
                     None,
                 ),
                 // Searching skills/tools/UI: radar rings + orbiting probes.
-                BuddyStatus::Search => (
+                (BuddyStatus::Search, _) => (
                     SwarmCursorTool::Inspect,
                     SwarmCursorEffect::Seek,
                     None,
@@ -2211,7 +2346,7 @@ impl NativeOverlayRenderer {
                     None,
                 ),
                 // Loading a skill / connecting to an app: voxels assemble into the agent.
-                BuddyStatus::Connecting => (
+                (BuddyStatus::Connecting, _) => (
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::Assemble,
                     None,
@@ -2219,7 +2354,7 @@ impl NativeOverlayRenderer {
                     None,
                     None,
                 ),
-                BuddyStatus::Done => (
+                (BuddyStatus::Done, _) => (
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
                     Some(agent_buddy_protocol::skin::SwarmSignalSlot {
@@ -2230,7 +2365,7 @@ impl NativeOverlayRenderer {
                     None,
                     None,
                 ),
-                BuddyStatus::Failed => (
+                (BuddyStatus::Failed, _) => (
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
                     Some(agent_buddy_protocol::skin::SwarmSignalSlot {
@@ -2241,7 +2376,7 @@ impl NativeOverlayRenderer {
                     None,
                     None,
                 ),
-                BuddyStatus::Busy if waiting_for_result => (
+                (BuddyStatus::Busy, _) if waiting_for_result => (
                     // Waiting for a response is not an input operation.
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
@@ -2253,6 +2388,66 @@ impl NativeOverlayRenderer {
                     None,
                     None,
                 ),
+                // ORAV closed-loop phases with no explicit status of their own:
+                // `observe` sweeps like a capture, `reflect` / `act` show a thinking
+                // or working aura, and `verify` renders the verification result.
+                (BuddyStatus::Idle | BuddyStatus::Busy, Some(phase)) => {
+                    use agent_buddy_protocol::OravPhase;
+                    match phase {
+                        OravPhase::Observe => (
+                            SwarmCursorTool::Inspect,
+                            SwarmCursorEffect::Scan,
+                            Some(agent_buddy_protocol::skin::SwarmSignalSlot {
+                                impression:
+                                    agent_buddy_protocol::skin::SwarmCursorImpression::Extract,
+                                ..Default::default()
+                            }),
+                            Vec::new(),
+                            None,
+                            None,
+                        ),
+                        OravPhase::Reflect => (
+                            SwarmCursorTool::Pointer,
+                            SwarmCursorEffect::Seek,
+                            Some(agent_buddy_protocol::skin::SwarmSignalSlot {
+                                impression: agent_buddy_protocol::skin::SwarmCursorImpression::Wait,
+                                ..Default::default()
+                            }),
+                            Vec::new(),
+                            None,
+                            None,
+                        ),
+                        OravPhase::Act => (
+                            SwarmCursorTool::Pointer,
+                            SwarmCursorEffect::None,
+                            Some(agent_buddy_protocol::skin::SwarmSignalSlot {
+                                impression: agent_buddy_protocol::skin::SwarmCursorImpression::Grab,
+                                ..Default::default()
+                            }),
+                            Vec::new(),
+                            None,
+                            None,
+                        ),
+                        OravPhase::Verify => {
+                            let verified = session.orav_ok.unwrap_or(false);
+                            (
+                                SwarmCursorTool::Pointer,
+                                SwarmCursorEffect::None,
+                                Some(agent_buddy_protocol::skin::SwarmSignalSlot {
+                                    impression: if verified {
+                                        agent_buddy_protocol::skin::SwarmCursorImpression::Done
+                                    } else {
+                                        agent_buddy_protocol::skin::SwarmCursorImpression::Warn
+                                    },
+                                    ..Default::default()
+                                }),
+                                Vec::new(),
+                                None,
+                                None,
+                            )
+                        }
+                    }
+                }
                 _ => (
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
@@ -2267,7 +2462,10 @@ impl NativeOverlayRenderer {
         let look_at = interaction_rect
             .or(element_rect)
             .map(|r| [r.x + r.width * 0.5, r.y + r.height * 0.5])
-            .or_else(|| explicit_point.map(|(px, py, _)| [px, py]));
+            .or_else(|| explicit_point.map(|(px, py, _)| [px, py]))
+            // A one-shot cue carries its own presentation-only aim, resolved independently
+            // of body placement and in the same space as the emitted event.
+            .or_else(|| Self::cue_aim(session, space, window_rect, dpi_scale));
 
         let display_label = Self::humanize_session_label(session);
         let display_verb = if silent_rpc_only {
@@ -2303,6 +2501,7 @@ impl NativeOverlayRenderer {
         };
         let signal = if silent_rpc_only { None } else { signal };
         let _ = &mut handoff_from;
+        let (gesture, gesture_age_secs, bubble) = Self::expression_fields(session, now_ms);
 
         SwarmCursorEvent {
             agent_id: session.session.clone(),
@@ -2343,6 +2542,9 @@ impl NativeOverlayRenderer {
             parent_id: session.parent.clone(),
             signal,
             keys,
+            gesture,
+            gesture_age_secs,
+            bubble,
             ttl_ms: None,
             remove: false,
         }
@@ -2674,6 +2876,9 @@ impl NativeOverlayRenderer {
             parent_id: None,
             signal: None,
             keys: Vec::new(),
+            gesture: None,
+            gesture_age_secs: None,
+            bubble: None,
             ttl_ms: None,
             remove: true,
         }
@@ -2920,6 +3125,7 @@ mod tests {
                 ..Default::default()
             };
             let session = SessionSnapshot {
+                expression: None,
                 session: "native-input".into(),
                 role: BuddyRole::Lead,
                 parent: None,
@@ -2941,7 +3147,7 @@ mod tests {
                 spawned_at_ms: 1,
                 updated_at_ms: 2,
             };
-            let event = NativeOverlayRenderer::session_to_cursor_event(&session);
+            let event = NativeOverlayRenderer::session_to_cursor_event(&session, 0);
             assert_eq!(event.tool, SwarmCursorTool::Type);
             assert_eq!(event.mood, Some(SwarmGoopMood::Work));
             assert_eq!(event.verb.as_deref(), Some("Typing"));
@@ -2970,6 +3176,7 @@ mod tests {
     #[test]
     fn pending_verification_is_visibly_distinct_from_running_or_finished_work() {
         let mut session = SessionSnapshot {
+            expression: None,
             session: "publish".into(),
             role: BuddyRole::Lead,
             parent: None,
@@ -2988,7 +3195,7 @@ mod tests {
             spawned_at_ms: 1,
             updated_at_ms: 2,
         };
-        let waiting = NativeOverlayRenderer::session_to_cursor_event(&session);
+        let waiting = NativeOverlayRenderer::session_to_cursor_event(&session, 0);
         assert_eq!(waiting.tool, SwarmCursorTool::Pointer);
         assert_eq!(waiting.mood, Some(SwarmGoopMood::Look));
         assert_eq!(waiting.effect, SwarmCursorEffect::None);
@@ -3000,7 +3207,7 @@ mod tests {
         assert_eq!(waiting.progress, None);
         session.orav_phase = Some(agent_buddy_protocol::OravPhase::Act);
         assert_eq!(
-            NativeOverlayRenderer::session_to_cursor_event(&session).mood,
+            NativeOverlayRenderer::session_to_cursor_event(&session, 0).mood,
             Some(SwarmGoopMood::Work)
         );
         session.status = BuddyStatus::Done;
@@ -3008,18 +3215,18 @@ mod tests {
         session.orav_phase = Some(agent_buddy_protocol::OravPhase::Verify);
         session.orav_ok = Some(true);
         assert_eq!(
-            NativeOverlayRenderer::session_to_cursor_event(&session).mood,
+            NativeOverlayRenderer::session_to_cursor_event(&session, 0).mood,
             Some(SwarmGoopMood::Happy)
         );
         assert_eq!(
-            NativeOverlayRenderer::session_to_cursor_event(&session)
+            NativeOverlayRenderer::session_to_cursor_event(&session, 0)
                 .verb
                 .as_deref(),
             Some("Completed")
         );
         session.status = BuddyStatus::Failed;
         assert_eq!(
-            NativeOverlayRenderer::session_to_cursor_event(&session)
+            NativeOverlayRenderer::session_to_cursor_event(&session, 0)
                 .verb
                 .as_deref(),
             Some("Failed")
@@ -3065,6 +3272,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(12),
                 ..Default::default()
@@ -3122,6 +3330,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(20),
                 ..Default::default()
@@ -3141,6 +3350,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(21),
                 ..Default::default()
@@ -3226,6 +3436,7 @@ mod tests {
                 1,
                 Some(window),
                 1.0,
+                0,
             );
             assert_eq!(
                 event.space,
@@ -3248,6 +3459,7 @@ mod tests {
             1,
             Some(window),
             1.0,
+            0,
         );
         assert_eq!(click.tool, SwarmCursorTool::Click);
         assert_eq!(click.highlight_rect, Some([1333.0, 1033.0, 282.0, 51.0]));
@@ -3267,6 +3479,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(1234),
                 app: Some("maya".into()),
@@ -3275,11 +3488,178 @@ mod tests {
             spawned_at_ms: 100,
             updated_at_ms: 120,
         };
-        let ev = NativeOverlayRenderer::session_to_cursor_event(&session);
+        let ev = NativeOverlayRenderer::session_to_cursor_event(&session, 0);
         assert_eq!(ev.agent_id, "rig-1");
         assert_eq!(ev.role.as_deref(), Some("rig"));
         assert_eq!(ev.color.as_deref(), Some(BuddyRole::Rig.spec().primary_hex));
         assert_eq!(ev.mood, Some(SwarmGoopMood::Work));
+    }
+
+    #[test]
+    fn express_on_an_idle_session_still_gets_a_body() {
+        // Only one window keeps the quiet resting companion. A second idle window agent
+        // is normally dropped; a live `Express` must keep it on screen.
+        let idle = |session: &str, hwnd: u64, updated_at_ms: u64| SessionSnapshot {
+            session: session.into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: session.into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: None,
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: None,
+            target: Some(TargetRef {
+                hwnd: Some(hwnd),
+                ..Default::default()
+            }),
+            spawned_at_ms: 0,
+            updated_at_ms,
+        };
+        let snapshot = |sessions: Vec<SessionSnapshot>| DaemonSnapshot {
+            protocol_version: 2,
+            seq: 1,
+            timestamp_ms: 60_000,
+            yielded: false,
+            aggregate_status: BuddyStatus::Idle,
+            active_focus: None,
+            sessions,
+            recent_events: vec![],
+        };
+
+        // Two idle windows: only the most recently updated one rests on screen.
+        let quiet = NativeOverlayRenderer::plan_overlay_events_with_resolver(
+            &snapshot(vec![idle("resting", 77, 500), idle("quiet", 78, 100)]),
+            |_| true,
+            |_| None,
+        );
+        assert!(quiet.contains_key(&77), "the resting companion stays");
+        assert!(
+            !quiet.contains_key(&78),
+            "a second quiet idle window agent must not hold a body"
+        );
+
+        // With an expression, the second window gets a body carrying the gesture and bubble.
+        let mut expressing = idle("quiet", 78, 100);
+        expressing.expression = Some(agent_buddy_protocol::ExpressionState {
+            gesture: agent_buddy_protocol::BuddyGesture::Cheer,
+            text: Some("ready".into()),
+            aim: None,
+            started_at_ms: 59_000,
+            expires_at_ms: 61_000,
+        });
+        let planned = NativeOverlayRenderer::plan_overlay_events_with_resolver(
+            &snapshot(vec![idle("resting", 77, 500), expressing]),
+            |_| true,
+            |_| None,
+        );
+        let ev = &planned[&78][0];
+        assert_eq!(
+            ev.gesture,
+            Some(agent_buddy_protocol::BuddyGesture::Cheer),
+            "the gesture must reach the body"
+        );
+        assert_eq!(ev.bubble.as_deref(), Some("ready"));
+        assert_eq!(ev.gesture_age_secs, Some(1.0));
+    }
+
+    #[test]
+    fn orav_phase_drives_a_body_reaction_without_a_status() {
+        // A producer that only emits ORAV frames must still show visible work.
+        let mk = |phase: agent_buddy_protocol::OravPhase, ok: Option<bool>| SessionSnapshot {
+            session: "orav".into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "Loop".into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: None,
+            progress: None,
+            orav_phase: Some(phase),
+            orav_ok: ok,
+            active_interaction: None,
+            expression: None,
+            target: Some(TargetRef {
+                hwnd: Some(88),
+                ..Default::default()
+            }),
+            spawned_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        let plan = |s: SessionSnapshot| {
+            let snapshot = DaemonSnapshot {
+                protocol_version: 2,
+                seq: 1,
+                timestamp_ms: 1_000,
+                yielded: false,
+                aggregate_status: BuddyStatus::Idle,
+                active_focus: None,
+                sessions: vec![s],
+                recent_events: vec![],
+            };
+            NativeOverlayRenderer::plan_overlay_events_with_resolver(&snapshot, |_| true, |_| None)
+        };
+
+        use agent_buddy_protocol::OravPhase;
+        let observe = plan(mk(OravPhase::Observe, None));
+        assert_eq!(observe[&88][0].mood, Some(SwarmGoopMood::Look));
+        assert_eq!(observe[&88][0].effect, SwarmCursorEffect::Scan);
+
+        let reflect = plan(mk(OravPhase::Reflect, None));
+        assert_eq!(reflect[&88][0].mood, Some(SwarmGoopMood::Work));
+        assert_eq!(reflect[&88][0].effect, SwarmCursorEffect::Seek);
+
+        let act = plan(mk(OravPhase::Act, None));
+        assert_eq!(act[&88][0].mood, Some(SwarmGoopMood::Work));
+
+        let verified = plan(mk(OravPhase::Verify, Some(true)));
+        assert_eq!(verified[&88][0].mood, Some(SwarmGoopMood::Happy));
+
+        let failed = plan(mk(OravPhase::Verify, Some(false)));
+        assert_eq!(failed[&88][0].mood, Some(SwarmGoopMood::Warn));
+    }
+
+    #[test]
+    fn an_express_frame_is_not_mistaken_for_a_silent_background_probe() {
+        // `is_silent_background_rpc` suppresses noisy polling probes. An explicit
+        // expression must never be swallowed by that filter.
+        let mut session = SessionSnapshot {
+            session: "probe".into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "Probe".into(),
+            dcc_type: None,
+            status: BuddyStatus::Busy,
+            detail: Some("list_windows".into()),
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: Some(agent_buddy_protocol::ExpressionState {
+                gesture: agent_buddy_protocol::BuddyGesture::Attention,
+                text: None,
+                aim: None,
+                started_at_ms: 0,
+                expires_at_ms: 5_000,
+            }),
+            target: None,
+            spawned_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        let ev = NativeOverlayRenderer::session_to_cursor_event(&session, 100);
+        assert_eq!(
+            ev.mood,
+            Some(SwarmGoopMood::Work),
+            "an explicit expression must defeat the silent-RPC filter"
+        );
+
+        session.expression = None;
+        let silent = NativeOverlayRenderer::session_to_cursor_event(&session, 100);
+        assert_eq!(silent.mood, Some(SwarmGoopMood::Idle));
+        assert!(silent.verb.is_none());
     }
 
     #[test]
@@ -3304,6 +3684,7 @@ mod tests {
                 orav_phase: None,
                 orav_ok: None,
                 active_interaction: None,
+                expression: None,
                 target: None,
                 spawned_at_ms: 100,
                 updated_at_ms: 100,
@@ -3442,6 +3823,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(1001),
                 app: Some("maya".into()),
@@ -3462,6 +3844,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(2002),
                 app: Some("blender".into()),
@@ -3482,6 +3865,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(1001),
                 ..Default::default()
@@ -3602,6 +3986,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: None,
             spawned_at_ms: 100,
             updated_at_ms: 100,
@@ -3640,6 +4025,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(3003),
                 rect: Some(ScreenRect {
@@ -3665,6 +4051,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(2002),
                 ..Default::default()
@@ -3684,6 +4071,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: None,
+            expression: None,
             target: Some(TargetRef {
                 hwnd: Some(1001),
                 ..Default::default()
@@ -3786,6 +4174,7 @@ mod tests {
             orav_phase: None,
             orav_ok: None,
             active_interaction: inter,
+            expression: None,
             spawned_at_ms,
             updated_at_ms,
         };
@@ -4063,6 +4452,9 @@ mod tests {
             parent_id: None,
             signal: None,
             keys: Vec::new(),
+            gesture: None,
+            gesture_age_secs: None,
+            bubble: None,
             ttl_ms: None,
             remove: false,
         });
@@ -4119,6 +4511,7 @@ mod tests {
                 orav_phase: None,
                 orav_ok: None,
                 active_interaction: None,
+                expression: None,
                 target: app.map(|a| TargetRef {
                     app: Some(a.into()),
                     ..Default::default()
@@ -4220,7 +4613,7 @@ mod tests {
             app: Some("maya".into()),
             ..Default::default()
         });
-        let ev = NativeOverlayRenderer::session_to_cursor_event(&rpc_session);
+        let ev = NativeOverlayRenderer::session_to_cursor_event(&rpc_session, 0);
         assert_eq!(ev.name.as_deref(), Some("Maya"));
         assert_eq!(ev.verb, None);
         assert_eq!(ev.detail, None);
@@ -4281,6 +4674,7 @@ mod tests {
                     started_at_ms: 100,
                     updated_at_ms: 200,
                 }),
+                expression: None,
                 target: Some(norm_target.clone()),
                 spawned_at_ms: 100,
                 updated_at_ms: 200,

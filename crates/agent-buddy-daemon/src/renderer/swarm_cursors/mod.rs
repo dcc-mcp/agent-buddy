@@ -275,6 +275,9 @@ mod tests {
             parent_id: None,
             signal: None,
             keys: Vec::new(),
+            gesture: None,
+            gesture_age_secs: None,
+            bubble: None,
             ttl_ms: None,
             remove: false,
         };

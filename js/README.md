@@ -25,6 +25,24 @@ try {
 
 `sessionStart(session)` defaults to the lead role and uses the session ID as its label. The boolean returned by `sessionStart`, `emitStatus`, `emitOrav`, `sessionEnd`, `emit` and `restoreOverlay` means **queued locally**, not acknowledged or rendered. The raw `emit(event)` accepts protocol-v2 events (e.g. `{ type: 'focus', session, target: { app: 'editor' } }`). Use `ping()` for a bounded v2 liveness check, `query(session?)` to read reduced state, and `yieldOverlay({ hwnd, timeoutMs, ttlMs })` / `restoreOverlay(token)` for capture handoff. A connected yield timeout returns `yielded: false`; on a no-op client it returns `true` because there is no connected overlay to hide.
 
+## Node.js: attributed interactions and companion expressions
+
+```js
+import { BuddyClient, BuddyGesture } from 'agent-buddy';
+
+const buddy = await BuddyClient.tryConnect();
+buddy.emitInteraction('review-1', { kind: 'click', button: 'left' }, { label: 'Run' }, 'begin');
+buddy.focus('review-1', { app: 'editor' });
+// Telemetry only: spotlight() broadcasts an event; it does not blur or mask captured pixels.
+buddy.spotlight(true, { focusHwnd: 0x1A2B, blurHwnds: [0x1A2C] });
+
+// One-shot gesture and/or speech bubble. Presentation only.
+buddy.express('review-1', BuddyGesture.CHEER, { text: 'Review complete' });
+buddy.say('review-1', 'No blocking issues.');
+```
+
+`express` / `say` never change the reduced status, never report task success, and never grant input authority. Gestures: `wave`, `nod`, `shake`, `jump`, `spin`, `bow`, `cheer`, `think`, `love`, `shrug`, `sleep`, `wake`, `attention`.
+
 ## Browser: observe, never publish
 
 ```js

@@ -42,6 +42,43 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 
 - **Status** (`--status`): `idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`
 - **Role** (`--role`, optional, defaults to `lead`): `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`
+- **Gesture** (`--gesture`): `wave`, `nod`, `shake`, `jump`, `spin`, `bow`, `cheer`, `think`, `love`, `shrug`, `sleep`, `wake`, `attention`
+
+### Companion expressions
+
+An agent can ask the companion for a one-shot gesture and/or a speech bubble. This is presentation only: it never changes the reduced status, never reports task success, and never grants input authority.
+
+```sh
+agent-buddy emit --session lead --gesture cheer --say "Mesh ready!"
+agent-buddy emit --session lead --say "Checking the topology…" --ttl-ms 4000
+```
+
+### Skin packs: build your own companion
+
+The companion is a data-driven skin, not hard-coded art. Ship your own parametric body, PNG mascot, animated spritesheet, or a Codex pet — and put your own brand on it — with no Rust recompilation.
+
+```sh
+agent-buddy skin init --output .dcc-mcp/cua-skin.json --id studio.my-agent --name "My Agent"
+agent-buddy skin validate .dcc-mcp/cua-skin.json
+agent-buddy skin list
+agent-buddy daemon --skin .dcc-mcp/cua-skin.json
+```
+
+See [Build your own companion](docs/EXTENSIBILITY.md) for the full contract, and
+[`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) for the formal schema.
+
+### Choreographed recordings
+
+For demo and showcase videos, a choreography file drives the companion on an exact, repeatable schedule instead of hoping live telemetry looks good:
+
+```python
+from agent_buddy.choreo import play_file
+
+play_file("examples/choreography/brand-showcase.choreo.json", speed=1.0)
+```
+
+See [examples/choreography](examples/choreography/README.md) and
+[`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json).
 
 Verify that the companion observes the exact CUA host session you are driving with `status --target`. The request is echoed in `status --json` as `session_binding`, but the authoritative result is `binding_verification`: the daemon compares every supplied field against the session target it reports, and only `matched` confirms the link. There are four results — `not_requested`, `matched`, `mismatch`, and `unverifiable`. Echoing the query flags alone is never reported as a match, and an unreachable daemon yields `unverifiable`. `hwnd` accepts a `0x`-prefixed hex or decimal value; `pid` must fit in `u32` (out-of-range values are rejected).
 
@@ -144,6 +181,7 @@ The GitHub release assets above work without PyPI. For an index release, the own
 ![Voxy desk choreography](docs/assets/voxy/desk-pose-study.webp)
 
 - [Portability guide](docs/PORTABILITY.md) · [portable skills](skills/README.md) · [standalone atlas viewer](examples/portable/atlas-viewer.html)
+- [Build your own companion](docs/EXTENSIBILITY.md) · [choreographed recordings](examples/choreography/README.md)
 - [Design handbook](docs/design/README.md) · [sprite and FX workbench](docs/design/sprites/index.html) · [brand kit](brand/README.md) · [illustrated specification](docs/agent-buddy-spec.html)
 - [Protocol architecture RFC](docs/RFC-0001-agent-buddy-architecture.md) · [distribution RFC](docs/RFC-0002-product-distribution-and-cli.md)
 

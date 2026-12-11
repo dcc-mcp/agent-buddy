@@ -11,9 +11,15 @@ type Tags<T extends string> = { readonly [V in T as Uppercase<V>]: V };
 export type BuddyRole = "lead" | "model" | "rig" | "skin" | "anim" | "param" | "lookdev" | "code";
 export type BuddyStatus = "idle" | "capture" | "search" | "busy" | "connecting" | "done" | "failed";
 export type OravPhase = "observe" | "reflect" | "act" | "verify";
+export type BuddyGesture =
+  | "wave" | "nod" | "shake" | "jump" | "spin" | "bow" | "cheer"
+  | "think" | "love" | "shrug" | "sleep" | "wake" | "attention"
+  | "run" | "dash" | "brake" | "search" | "code" | "click" | "delete" | "clean" | "tweak" | "keyframe" | "build" | "read" | "oops" | "stretch" | "yawn";
 export const BuddyRole: Tags<BuddyRole>;
 export const BuddyStatus: Tags<BuddyStatus>;
 export const OravPhase: Tags<OravPhase>;
+export const BuddyGesture: Tags<BuddyGesture>;
+export const SEMANTIC_ACTIONS: Readonly<Record<string, BuddyGesture>>;
 
 export interface ScreenPoint { x: number; y: number; }
 export interface ScreenRect extends ScreenPoint { width: number; height: number; }
@@ -35,14 +41,19 @@ export type InteractionKind =
 export interface SessionOptions { parent?: string; dccType?: string; target?: TargetRef; }
 export interface StatusOptions { detail?: string; progress?: number; target?: TargetRef; }
 export interface OravOptions { ok?: boolean; detail?: string; target?: TargetRef; }
+export interface ExpressOptions { text?: string; ttlMs?: number; /** Aim the cue: the body faces and beams toward this target. */ target?: TargetRef; }
+export interface SpotlightOptions { focusHwnd?: number; blurHwnds?: number[]; }
 export type BuddyEvent =
   | { type: "session_start"; session: string; role?: BuddyRole; label: string; parent?: string; dcc_type?: string; target?: TargetRef }
   | { type: "session_end"; session: string }
   | ({ type: "status"; session: string; status: BuddyStatus } & StatusOptions)
   | ({ type: "orav"; session: string; phase: OravPhase } & OravOptions)
+  | ({ type: "express"; session: string; gesture?: BuddyGesture } & ExpressOptions)
   | { type: "interaction"; session: string; kind: InteractionKind; phase: InteractionPhase; target: TargetRef }
   | { type: "focus"; session: string; target: TargetRef }
   | { type: "spotlight"; active: boolean; focus_hwnd?: number; blur_hwnds?: number[] };
+
+export interface ExpressionState { gesture: BuddyGesture; text?: string; started_at_ms: number; expires_at_ms: number; }
 
 export interface TimestampedBuddyEvent { seq: number; timestamp_ms: number; event: BuddyEvent; }
 export interface InteractionState {
@@ -51,7 +62,8 @@ export interface InteractionState {
 export interface SessionSnapshot {
   session: string; role: BuddyRole; parent?: string; label: string; dcc_type?: string;
   status: BuddyStatus; detail?: string; progress?: number; orav_phase?: OravPhase; orav_ok?: boolean;
-  active_interaction?: InteractionState; target?: TargetRef; spawned_at_ms: number; updated_at_ms: number;
+  active_interaction?: InteractionState; expression?: ExpressionState;
+  target?: TargetRef; spawned_at_ms: number; updated_at_ms: number;
 }
 export interface DaemonSnapshot {
   protocol_version: number; seq: number; timestamp_ms: number; yielded: boolean;
@@ -72,6 +84,12 @@ export class BuddyClient {
   sessionEnd(session: string): boolean;
   emitStatus(session: string, status: BuddyStatus, options?: StatusOptions): boolean;
   emitOrav(session: string, phase: OravPhase, options?: OravOptions): boolean;
+  express(session: string, gesture?: BuddyGesture, options?: ExpressOptions): boolean;
+  say(session: string, text: string, options?: { ttlMs?: number }): boolean;
+  act(session: string, verb: string, options?: ExpressOptions): boolean;
+  emitInteraction(session: string, kind: InteractionKind, target?: TargetRef, phase?: InteractionPhase): boolean;
+  focus(session: string, target?: TargetRef): boolean;
+  spotlight(active: boolean, options?: SpotlightOptions): boolean;
   ping(timeoutMs?: number): Promise<boolean>;
   query(session?: string, timeoutMs?: number): Promise<DaemonSnapshot | null>;
   yieldOverlay(options?: YieldOverlayOptions): Promise<YieldOverlayAck>;

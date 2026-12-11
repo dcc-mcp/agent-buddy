@@ -38,6 +38,16 @@ int main(int argc, char** argv) {
   CHECK(buddy.emit_orav("test", OravPhase::Act));
   CHECK(buddy.emit_orav("test", OravPhase::Verify, false, "failed"));
   CHECK(buddy.emit_raw_event(R"({"type":"spotlight","active":false})"));
+  CHECK(buddy.express("test", BuddyGesture::Wave, "hello"));
+  CHECK(buddy.express("test", BuddyGesture::Cheer));
+  CHECK(buddy.say("test", "done thinking"));
+  CHECK(!buddy.say("test", ""));
+  CHECK(!buddy.express("test", static_cast<BuddyGesture>(-1)));
+  CHECK(buddy.emit_interaction("test", R"({"kind":"click","button":"left"})", InteractionPhase::Begin,
+                               R"({"hwnd":4242,"label":"OK"})"));
+  CHECK(!buddy.emit_interaction("test", "not-json", InteractionPhase::Begin));
+  CHECK(buddy.focus("test", R"({"hwnd":4242})"));
+  CHECK(buddy.spotlight(true, 4242, "[1,2]"));
   CHECK(buddy.session_end("test"));
   CHECK(buddy.restore_overlay(42));
   std::string signal;

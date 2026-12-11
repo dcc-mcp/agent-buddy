@@ -61,6 +61,15 @@ pub const DEFAULT_FAILED_DECAY_MS: u64 = 6_000;
 /// Safety TTL (milliseconds) for stuck `Interaction` (`Begin`/`Update`) states.
 pub const DEFAULT_INTERACTION_TTL_MS: u64 = 5_000;
 
+/// Default lifetime (milliseconds) of a one-shot `Express` gesture / speech bubble.
+pub const DEFAULT_EXPRESSION_TTL_MS: u64 = 2_400;
+
+/// Maximum lifetime (milliseconds) a producer may request for one `Express` gesture.
+pub const MAX_EXPRESSION_TTL_MS: u64 = 15_000;
+
+/// Maximum characters kept from an `Express` speech bubble text.
+pub const MAX_EXPRESSION_TEXT_CHARS: usize = 96;
+
 /// Bounded ring-buffer capacity for `DaemonSnapshot::recent_events`.
 pub const RECENT_EVENTS_CAPACITY: usize = 128;
 
@@ -366,6 +375,341 @@ pub enum GizmoMode {
     Scale,
 }
 
+/// One-shot expressive gesture a producer asks a companion to perform.
+///
+/// Gestures are presentation-only: they never authorize input, never change the
+/// reduced status, and never imply that an operation succeeded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuddyGesture {
+    /// Friendly paw/hand wave.
+    #[default]
+    Wave,
+    /// Vertical "yes" nod.
+    Nod,
+    /// Horizontal "no" head shake.
+    Shake,
+    /// Single excited hop.
+    Jump,
+    /// Quick 360-degree twirl.
+    Spin,
+    /// Polite bow / squash.
+    Bow,
+    /// Celebration with raised paws.
+    Cheer,
+    /// Puzzled "thinking" look with a raised brow.
+    Think,
+    /// Affection (heart eyes).
+    Love,
+    /// Uncertain shrug.
+    Shrug,
+    /// Drift to sleep (closed eyes, slow breathing).
+    Sleep,
+    /// Wake up from sleep with a pop.
+    Wake,
+    /// Urgent attention ping.
+    Attention,
+    /// Sprint in place: anticipation, fast bob, speed lines, slowing at the end.
+    Run,
+    /// Burst of speed: wind-up squash, stretched launch, overshoot and settle.
+    Dash,
+    /// Decelerate: skid in from speed, dust puff, squash on arrival.
+    Brake,
+    /// Scan left and right with a magnifier (grep, web search, find).
+    Search,
+    /// Rhythmic typing bob with code glyph sparks.
+    Code,
+    /// Poke / press with a click ripple.
+    Click,
+    /// Jolt, shrink and debris poof (remove, uninstall).
+    Delete,
+    /// Wiping sweep with sparkles (cleanup, prune, tidy).
+    Clean,
+    /// Dial / slider wobble for parameter adjustments.
+    Tweak,
+    /// Pop with a keyframe diamond (set key, animate).
+    Keyframe,
+    /// Hammering strikes with sparks (compile, bake, render).
+    Build,
+    /// Slow reading scan with text lines (open page, read file).
+    Read,
+    /// Flinch with a sweat drop (error, retry).
+    Oops,
+    /// Slow full-body stretch (warm up).
+    Stretch,
+    /// Wide yawn before resting.
+    Yawn,
+}
+
+impl BuddyGesture {
+    /// All canonical gestures in declaration order.
+    pub const ALL: [Self; 28] = [
+        Self::Wave,
+        Self::Nod,
+        Self::Shake,
+        Self::Jump,
+        Self::Spin,
+        Self::Bow,
+        Self::Cheer,
+        Self::Think,
+        Self::Love,
+        Self::Shrug,
+        Self::Sleep,
+        Self::Wake,
+        Self::Attention,
+        Self::Run,
+        Self::Dash,
+        Self::Brake,
+        Self::Search,
+        Self::Code,
+        Self::Click,
+        Self::Delete,
+        Self::Clean,
+        Self::Tweak,
+        Self::Keyframe,
+        Self::Build,
+        Self::Read,
+        Self::Oops,
+        Self::Stretch,
+        Self::Yawn,
+    ];
+
+    /// Canonical wire name for this gesture.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wave => "wave",
+            Self::Nod => "nod",
+            Self::Shake => "shake",
+            Self::Jump => "jump",
+            Self::Spin => "spin",
+            Self::Bow => "bow",
+            Self::Cheer => "cheer",
+            Self::Think => "think",
+            Self::Love => "love",
+            Self::Shrug => "shrug",
+            Self::Sleep => "sleep",
+            Self::Wake => "wake",
+            Self::Attention => "attention",
+            Self::Run => "run",
+            Self::Dash => "dash",
+            Self::Brake => "brake",
+            Self::Search => "search",
+            Self::Code => "code",
+            Self::Click => "click",
+            Self::Delete => "delete",
+            Self::Clean => "clean",
+            Self::Tweak => "tweak",
+            Self::Keyframe => "keyframe",
+            Self::Build => "build",
+            Self::Read => "read",
+            Self::Oops => "oops",
+            Self::Stretch => "stretch",
+            Self::Yawn => "yawn",
+        }
+    }
+
+    /// Canonical wire names for all gestures, in declaration order.
+    #[must_use]
+    pub fn value_names() -> &'static [&'static str] {
+        &[
+            "wave",
+            "nod",
+            "shake",
+            "jump",
+            "spin",
+            "bow",
+            "cheer",
+            "think",
+            "love",
+            "shrug",
+            "sleep",
+            "wake",
+            "attention",
+            "run",
+            "dash",
+            "brake",
+            "search",
+            "code",
+            "click",
+            "delete",
+            "clean",
+            "tweak",
+            "keyframe",
+            "build",
+            "read",
+            "oops",
+            "stretch",
+            "yawn",
+        ]
+    }
+
+    /// Whether this gesture is a resting state rather than a transient animation.
+    #[must_use]
+    pub const fn is_sustained(self) -> bool {
+        matches!(self, Self::Sleep)
+    }
+}
+
+impl std::str::FromStr for BuddyGesture {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "wave" => Ok(Self::Wave),
+            "nod" => Ok(Self::Nod),
+            "shake" => Ok(Self::Shake),
+            "jump" => Ok(Self::Jump),
+            "spin" => Ok(Self::Spin),
+            "bow" => Ok(Self::Bow),
+            "cheer" => Ok(Self::Cheer),
+            "think" => Ok(Self::Think),
+            "love" => Ok(Self::Love),
+            "shrug" => Ok(Self::Shrug),
+            "sleep" => Ok(Self::Sleep),
+            "wake" => Ok(Self::Wake),
+            "attention" => Ok(Self::Attention),
+            "run" => Ok(Self::Run),
+            "dash" => Ok(Self::Dash),
+            "brake" => Ok(Self::Brake),
+            "search" => Ok(Self::Search),
+            "code" => Ok(Self::Code),
+            "click" => Ok(Self::Click),
+            "delete" => Ok(Self::Delete),
+            "clean" => Ok(Self::Clean),
+            "tweak" => Ok(Self::Tweak),
+            "keyframe" => Ok(Self::Keyframe),
+            "build" => Ok(Self::Build),
+            "read" => Ok(Self::Read),
+            "oops" => Ok(Self::Oops),
+            "stretch" => Ok(Self::Stretch),
+            "yawn" => Ok(Self::Yawn),
+            other => Err(format!(
+                "unknown BuddyGesture: {other}; valid values: {}",
+                Self::value_names().join(", ")
+            )),
+        }
+    }
+}
+
+/// Semantic agent verbs and the gesture that best expresses each (canonical table).
+/// Mirrored in the SDKs and checked by tests against `agent-buddy manifest`.
+pub const SEMANTIC_ACTIONS: &[(&str, BuddyGesture)] = &[
+    ("search", BuddyGesture::Search),
+    ("web_search", BuddyGesture::Search),
+    ("grep", BuddyGesture::Search),
+    ("find", BuddyGesture::Search),
+    ("lookup", BuddyGesture::Search),
+    ("browse", BuddyGesture::Read),
+    ("open_url", BuddyGesture::Read),
+    ("navigate", BuddyGesture::Read),
+    ("read", BuddyGesture::Read),
+    ("read_file", BuddyGesture::Read),
+    ("inspect", BuddyGesture::Read),
+    ("click", BuddyGesture::Click),
+    ("press", BuddyGesture::Click),
+    ("tap", BuddyGesture::Click),
+    ("select", BuddyGesture::Click),
+    ("type", BuddyGesture::Code),
+    ("edit", BuddyGesture::Code),
+    ("write", BuddyGesture::Code),
+    ("code", BuddyGesture::Code),
+    ("refactor", BuddyGesture::Code),
+    ("run", BuddyGesture::Run),
+    ("execute", BuddyGesture::Run),
+    ("run_script", BuddyGesture::Run),
+    ("launch", BuddyGesture::Run),
+    ("accelerate", BuddyGesture::Dash),
+    ("speed_up", BuddyGesture::Dash),
+    ("batch", BuddyGesture::Dash),
+    ("upload", BuddyGesture::Dash),
+    ("download", BuddyGesture::Dash),
+    ("handoff", BuddyGesture::Dash),
+    ("transfer", BuddyGesture::Dash),
+    ("slow_down", BuddyGesture::Brake),
+    ("settle", BuddyGesture::Brake),
+    ("wait", BuddyGesture::Brake),
+    ("delete", BuddyGesture::Delete),
+    ("remove", BuddyGesture::Delete),
+    ("uninstall", BuddyGesture::Delete),
+    ("discard", BuddyGesture::Delete),
+    ("clean", BuddyGesture::Clean),
+    ("cleanup", BuddyGesture::Clean),
+    ("prune", BuddyGesture::Clean),
+    ("tidy", BuddyGesture::Clean),
+    ("format", BuddyGesture::Clean),
+    ("lint", BuddyGesture::Clean),
+    ("tweak", BuddyGesture::Tweak),
+    ("set_param", BuddyGesture::Tweak),
+    ("adjust", BuddyGesture::Tweak),
+    ("tune", BuddyGesture::Tweak),
+    ("keyframe", BuddyGesture::Keyframe),
+    ("set_key", BuddyGesture::Keyframe),
+    ("animate", BuddyGesture::Keyframe),
+    ("build", BuddyGesture::Build),
+    ("compile", BuddyGesture::Build),
+    ("bake", BuddyGesture::Build),
+    ("render", BuddyGesture::Build),
+    ("simulate", BuddyGesture::Build),
+    ("install", BuddyGesture::Build),
+    ("think", BuddyGesture::Think),
+    ("plan", BuddyGesture::Think),
+    ("reason", BuddyGesture::Think),
+    ("error", BuddyGesture::Oops),
+    ("fail", BuddyGesture::Oops),
+    ("retry", BuddyGesture::Oops),
+    ("oops", BuddyGesture::Oops),
+    ("success", BuddyGesture::Cheer),
+    ("done", BuddyGesture::Cheer),
+    ("complete", BuddyGesture::Cheer),
+    ("rest", BuddyGesture::Sleep),
+    ("sleep", BuddyGesture::Sleep),
+    ("wake", BuddyGesture::Wake),
+    ("resume", BuddyGesture::Wake),
+    ("stretch", BuddyGesture::Stretch),
+    ("warmup", BuddyGesture::Stretch),
+    ("yawn", BuddyGesture::Yawn),
+    ("break", BuddyGesture::Yawn),
+    ("greet", BuddyGesture::Wave),
+    ("hello", BuddyGesture::Wave),
+    ("confirm", BuddyGesture::Nod),
+    ("approve", BuddyGesture::Nod),
+    ("reject", BuddyGesture::Shake),
+    ("deny", BuddyGesture::Shake),
+    ("unsure", BuddyGesture::Shrug),
+    ("ask", BuddyGesture::Shrug),
+    ("thank", BuddyGesture::Bow),
+    ("notify", BuddyGesture::Attention),
+    ("need_input", BuddyGesture::Attention),
+    ("like", BuddyGesture::Love),
+];
+
+/// Resolve a semantic verb (`search`, `delete`, `keyframe`, ...) to a gesture.
+#[must_use]
+pub fn gesture_for_action(verb: &str) -> Option<BuddyGesture> {
+    let key = verb.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    SEMANTIC_ACTIONS
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, g)| *g)
+        // Every canonical gesture name (`dash`, `brake`, `bow`, ...) is also a valid verb.
+        .or_else(|| key.parse::<BuddyGesture>().ok())
+}
+
+/// Active or recently expired one-shot expression tracked per session by the reducer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpressionState {
+    pub gesture: BuddyGesture,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Presentation-only aim for the cue. Stored separately from the session target so a
+    /// point-only `Express` never replaces a window-bound work target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<TargetRef>,
+    pub started_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
 /// Region selection shape for [`InteractionKind::MarqueeSelect`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -490,6 +834,21 @@ pub enum BuddyEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blur_hwnds: Vec<u64>,
     },
+    /// One-shot companion expression: a gesture and/or a speech bubble.
+    ///
+    /// Presentation-only. An `Express` frame never changes the reduced status,
+    /// never grants input authority, and never reports task success.
+    Express {
+        session: String,
+        #[serde(default)]
+        gesture: BuddyGesture,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<TargetRef>,
+    },
 }
 
 impl BuddyEvent {
@@ -501,7 +860,8 @@ impl BuddyEvent {
             | Self::Status { session, .. }
             | Self::Interaction { session, .. }
             | Self::Orav { session, .. }
-            | Self::Focus { session, .. } => Some(session),
+            | Self::Focus { session, .. }
+            | Self::Express { session, .. } => Some(session),
             Self::Spotlight { .. } => None,
         }
     }
@@ -597,6 +957,8 @@ pub struct SessionSnapshot {
     pub orav_ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_interaction: Option<InteractionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<ExpressionState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<TargetRef>,
     pub spawned_at_ms: u64,
@@ -1006,6 +1368,7 @@ mod tests {
                     started_at_ms: 100,
                     updated_at_ms: 110,
                 }),
+                expression: None,
                 target: None,
                 spawned_at_ms: 10,
                 updated_at_ms: 110,
@@ -1038,6 +1401,61 @@ mod tests {
             !out.starts_with('~'),
             "expand_tilde must never leave literal leading '~': got {out}"
         );
+    }
+
+    #[test]
+    fn express_gesture_roundtrips_and_parses_by_name() {
+        for gesture in BuddyGesture::ALL {
+            let cmd = BuddyCommand::emit(BuddyEvent::Express {
+                session: "lead".into(),
+                gesture,
+                text: Some("hello".into()),
+                ttl_ms: Some(1_500),
+                target: None,
+            });
+            let line = cmd.to_jsonl().expect("serialize express");
+            assert_eq!(BuddyCommand::from_jsonl(&line).unwrap(), cmd);
+            assert_eq!(gesture.as_str().parse::<BuddyGesture>().unwrap(), gesture);
+        }
+        assert_eq!(BuddyGesture::value_names().len(), BuddyGesture::ALL.len());
+        // Only `sleep` is a resting state; every other gesture is transient.
+        for gesture in BuddyGesture::ALL {
+            assert_eq!(
+                gesture.is_sustained(),
+                gesture == BuddyGesture::Sleep,
+                "{gesture:?} sustained flag"
+            );
+        }
+    }
+
+    #[test]
+    fn express_omits_absent_optional_fields_on_the_wire() {
+        let cmd = BuddyCommand::emit(BuddyEvent::Express {
+            session: "lead".into(),
+            gesture: BuddyGesture::Wave,
+            text: None,
+            ttl_ms: None,
+            target: None,
+        });
+        let line = cmd.to_jsonl().unwrap();
+        assert!(!line.contains("\"text\""), "absent text must be omitted");
+        assert!(
+            !line.contains("\"ttl_ms\""),
+            "absent ttl_ms must be omitted"
+        );
+        assert!(line.contains("\"type\":\"express\""));
+        assert!(line.contains("\"gesture\":\"wave\""));
+    }
+
+    #[test]
+    fn gesture_parse_error_lists_valid_candidates() {
+        for invalid in ["dance", "wave!", ""] {
+            let err = invalid.parse::<BuddyGesture>().unwrap_err();
+            assert!(err.contains("unknown BuddyGesture"), "{err}");
+            for name in BuddyGesture::value_names() {
+                assert!(err.contains(name), "missing {name} in {err}");
+            }
+        }
     }
 
     #[test]

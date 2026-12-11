@@ -59,6 +59,7 @@ jobs:
           ext=''; if [[ "$RUNNER_OS" == Windows ]]; then ext='.exe'; fi
           daemon="${CARGO_TARGET_DIR:-target}/debug/agent-buddy-daemon${ext}"
           vx python scripts/test_downstream.py --daemon "$daemon"
+          vx python scripts/test_skins_cli.py --bin "$daemon"
           export AGENT_BUDDY_TEST_DAEMON="$(cd "$(dirname "$daemon")" && pwd)/agent-buddy-daemon${ext}"
           if [[ "$RUNNER_OS" == Windows ]]; then export AGENT_BUDDY_TEST_DAEMON="$(cygpath -w "$AGENT_BUDDY_TEST_DAEMON")"; fi
           node --test examples/no-sdk/checksums.test.mjs examples/skills/report-agent-work/reporter.test.mjs
