@@ -492,6 +492,23 @@ pub enum BuddyEvent {
     },
 }
 
+impl BuddyEvent {
+    /// Actor addressed by this event, or None for a global spotlight.
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::SessionStart { session, .. }
+            | Self::SessionEnd { session }
+            | Self::Status { session, .. }
+            | Self::Interaction { session, .. }
+            | Self::Orav { session, .. }
+            | Self::Focus { session, .. } => Some(session),
+            Self::Spotlight { .. } => None,
+        }
+    }
+}
+
+pub const CONNECTION_OWNED_CAPABILITY: &str = "connection_owned";
+
 /// Request asking the daemon to atomically hide occluding overlays before a
 /// `pixels_only` CUA capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
