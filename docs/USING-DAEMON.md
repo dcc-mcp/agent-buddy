@@ -60,6 +60,67 @@ Use the `AGENT_BUDDY_*` spelling for new configuration. For supported environmen
 - In Rust, `BuddyClient::try_connect()` can return a no-op in CI and test processes. To exercise a daemon you started explicitly, pass its native endpoint to `BuddyClient::try_connect_to(endpoint)`; this never starts a guardian. Overriding sidecarkit's host detection does not override `AGENT_BUDDY_DISABLE`, the `AUTO_ENSURE` opt-in, or the interactive-desktop requirement for automatic startup.
 - `--capture-visible` allows recording the native overlay when supported. A daemon `yield_overlay` acknowledgement is not proof that an unrelated viewer disappeared or that a screenshot is clean; verify the intended surface independently.
 
+## Persistent IPC owners
+
+A dispatcher can assign the same actor ID to cooperating producers. Each producer
+holds one native pipe or Unix socket for its local scopes, sends one start with
+the dispatcher role, parent and label, then sends an end after its last scope.
+Repeated starts on one stream share one claim. Disconnect releases that stream's
+claims. Independent work on another stream stays visible.
+
+An attached specialist keeps its body and role chip at the window rim between
+requests, including while its scalar status is idle. Short-lived request owners
+can finish without retracting a longer-lived dispatcher job. A reported
+interaction point takes precedence during the action. Releasing the job's last
+owner retires the specialist; the remaining director can return to rest.
+
+Rust callers use `BuddyClient::emit_owned_sync(event, timeout)` for **every**
+event in that lifetime. The client checks the native pong on that same stream for
+`protocol_version: 2` and `capabilities: ["connection_owned"]` before sending
+an event. On earlier v2 daemons it returns false and leaves the existing actor
+untouched. Treat telemetry as unavailable in that case. After reconnection,
+start the local scopes again.
+
+Raw clients perform that same ping check before writing. On a supported stream,
+set `"connection_owned": true` on the **emit envelope** of the first
+`session_start`. Send updates, ends, and any ordering barriers on that stream.
+A matching pong after an emit confirms processing. An ordinary pong from an
+older daemon confirms liveness only.
+
+On a fresh native stream, plain emit envelopes retain detached lifetimes.
+After the first marked start, all emits on that stream belong to its owner,
+including unmarked updates and ends. Raw clients use a separate stream for
+detached work. The Rust client and the one-shot CLI preserve this separation. A
+start, update and end can arrive on three separate connections. Stdio and HTTP
+retain their existing behavior. Scoped and detached starts may share one actor
+ID; each lifetime releases only its own work.
+
+A managed claim lasts until its stream ends the session or disconnects. If its
+target process exits, the daemon clears that owner's dead binding and work.
+The same claim can report a replacement target. PID-only updates retain a
+window previously supplied by that owner. When other live owners provide a
+single unambiguous window for the same PID, snapshots can display that window
+for status, interaction and focus. That evidence expires with the supplying
+owner.
+
+## Windows presentation geometry
+
+The renderer composites one coordinate plane per target. A frame is presented
+through compact layered windows covering its painted groups, including text,
+animation and frame edges. Empty groups have no visible native root. Window
+bounds and hit-test evidence for one pane describe that pane only.
+
+For capture, enumerate visible `DCC.Buddy.Overlay.v1` roots for the verified
+renderer PID. `GetPropW(hwnd, L"DCC.Buddy.Compositor")` identifies their shared
+compositor HWND. `GetPropW(hwnd, L"DCC.Buddy.TargetHwnd")` identifies the bound
+host HWND and is absent for the desktop stage. Sample actual pane bounds and
+z-order at exposure. Physical desktop recording sees the group together, and
+the optional frame export retains the original full-canvas coordinates.
+
+A visible compact root over a control still counts as an overlap for a
+conservative input check. Cursor transparency alone does not establish that
+the point is unobscured.
+
 ## Choose the reporting boundary
 
 Use a distinct `session` per worker or independent operation. `role` selects an appearance; `code` and `lead` are suitable without a creative host. `parent`, `dcc_type` and `target` are optional; do not invent a DCC type, window handle or coordinate. Send `status` for work milestones (`idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`) and optionally `orav` for observe/reflect/act/verify phases. A phase is not evidence of success. Omit `progress` when the total is unknown; otherwise use a measured fraction from 0 to 1. Only report `done` after checking the actual output. Close the session with `session_end` when it is no longer needed.

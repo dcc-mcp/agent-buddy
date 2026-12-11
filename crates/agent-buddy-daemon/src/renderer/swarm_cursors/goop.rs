@@ -1890,7 +1890,7 @@ pub(crate) fn draw_goop_scene_with_context(
                     | agent_buddy_protocol::skin::SwarmCursorTool::Gizmo
             );
         if node.is_latched
-            || quiet_resting_idle
+            || (quiet_resting_idle && !c.on_rim)
             || has_target_role_pill
             || is_island_hero
             || !show_pills
@@ -1935,6 +1935,11 @@ pub(crate) fn draw_goop_scene_with_context(
             }
             (None, None, None) => clean_name,
         };
+        if c.on_rim {
+            // Peer chips identify the retained job. Per-command details and
+            // progress remain available in the genuine status and ORAV stream.
+            label = sanitize_overlay_label(&c.name).unwrap_or_else(|| "Voxy".into());
+        }
         let mut tw = measure_text(&label);
         if tw + pad_x * 2 > max_chip_w && label.chars().count() > 14 {
             let trimmed: String = label.chars().take(16).collect();

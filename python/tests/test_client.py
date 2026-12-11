@@ -53,6 +53,39 @@ class _MockTransport(_BaseTransport):
 
 
 class TestBuddyClientV2(unittest.TestCase):
+    def test_dispatched_children_keep_distinct_stable_identities(self):
+        parent = BuddyClient.noop().session("director", target=TargetRef(pid=123, hwnd=42))
+        material = parent.child(BuddyRole.LOOKDEV, label="Lookdev")
+        other = parent.child(BuddyRole.LOOKDEV)
+        camera = parent.child("anim", session_id="camera-worker", label="Camera")
+        self.assertNotEqual(material.session_id, other.session_id)
+        self.assertEqual(material.mcp_metadata()["agent_context"]["session_id"], material.session_id)
+        self.assertEqual(material.worker_environment({})["DCC_MCP_AGENT_SESSION_ID"], material.session_id)
+        self.assertEqual(camera.mcp_metadata(), {"agent_context": {
+            "session_id": "camera-worker", "parent_session_id": "director",
+            "role": "anim", "label": "Camera",
+        }})
+        self.assertEqual(camera.child("param").parent, "camera-worker")
+        self.assertIsNone(camera.target)
+        for invalid in ("", "director"):
+            with self.assertRaises(ValueError):
+                parent.child("anim", session_id=invalid)
+
+    def test_worker_environment_rebinds_only_the_dispatched_agent(self):
+        parent = BuddyClient.noop().session("director")
+        base = {"PATH": "tools", "DCC_MCP_AGENT_PARENT_SESSION_ID": "previous"}
+        root_env = parent.worker_environment(base)
+        self.assertEqual(base["DCC_MCP_AGENT_PARENT_SESSION_ID"], "previous")
+        self.assertNotIn("DCC_MCP_AGENT_PARENT_SESSION_ID", root_env)
+        child = parent.child("model", session_id="cabinet", label="Model")
+        handed_off = child.worker_environment(root_env)
+        self.assertEqual(handed_off, {
+            "PATH": "tools", "DCC_MCP_AGENT_SESSION_ID": "cabinet",
+            "DCC_MCP_AGENT_PARENT_SESSION_ID": "director",
+            "DCC_MCP_AGENT_ROLE": "model", "DCC_MCP_AGENT_LABEL": "Model",
+        })
+        self.assertEqual(root_env["DCC_MCP_AGENT_SESSION_ID"], "director")
+
     def tearDown(self) -> None:
         agent_buddy.reset_client()
 

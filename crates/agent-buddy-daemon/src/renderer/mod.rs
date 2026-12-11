@@ -820,6 +820,9 @@ pub mod macos_frame;
 pub trait OverlayRenderer: Send + Sync {
     fn is_headless(&self) -> bool;
     fn on_snapshot(&self, snapshot: &DaemonSnapshot);
+    fn on_owned_snapshot(&self, snapshot: &DaemonSnapshot, _owners: &HashSet<String>) {
+        self.on_snapshot(snapshot);
+    }
     fn yield_overlay(&self, hwnd: Option<u64>, timeout: Duration) -> bool;
     fn restore_overlay(&self);
 }
@@ -1084,7 +1087,7 @@ pub struct NativeOverlayRenderer {
     yielded_hwnds: Mutex<HashSet<u64>>,
     overlays: Mutex<HashMap<u64, SwarmOverlayHandle>>,
     active_agents_by_hwnd: Mutex<HashMap<u64, HashSet<String>>>,
-    last_snapshot: Mutex<Option<DaemonSnapshot>>,
+    last_snapshot: Mutex<Option<(DaemonSnapshot, HashSet<String>)>>,
 }
 
 impl NativeOverlayRenderer {
@@ -1120,6 +1123,7 @@ impl NativeOverlayRenderer {
     /// 3. **Single resting Idle companion**: Once all sessions return to `Idle`, only the
     ///    single focused / most recently updated window retains a quiet resting companion
     ///    at the top-right perch ("原始状态").
+    #[cfg(test)]
     pub(crate) fn plan_overlay_events_with_filter<F>(
         snapshot: &DaemonSnapshot,
         hwnd_valid: F,
@@ -1130,8 +1134,22 @@ impl NativeOverlayRenderer {
         Self::plan_overlay_events_with_resolver(snapshot, hwnd_valid, query_window_rect_screen_px)
     }
 
+    #[cfg(test)]
     pub(crate) fn plan_overlay_events_with_resolver<F, R>(
         snapshot: &DaemonSnapshot,
+        hwnd_valid: F,
+        resolve_window_rect: R,
+    ) -> BTreeMap<u64, Vec<SwarmCursorEvent>>
+    where
+        F: FnMut(u64) -> bool,
+        R: FnMut(u64) -> Option<ScreenRect>,
+    {
+        Self::plan_owned_overlay(snapshot, &HashSet::new(), hwnd_valid, resolve_window_rect)
+    }
+
+    pub(crate) fn plan_owned_overlay<F, R>(
+        snapshot: &DaemonSnapshot,
+        owners: &HashSet<String>,
         mut hwnd_valid: F,
         mut resolve_window_rect: R,
     ) -> BTreeMap<u64, Vec<SwarmCursorEvent>>
@@ -1139,6 +1157,9 @@ impl NativeOverlayRenderer {
         F: FnMut(u64) -> bool,
         R: FnMut(u64) -> Option<ScreenRect>,
     {
+        let attached = |s: &SessionSnapshot| {
+            owners.contains(&s.session) && (s.parent.is_some() || s.role != BuddyRole::Lead)
+        };
         let mut by_hwnd: BTreeMap<u64, Vec<SwarmCursorEvent>> = BTreeMap::new();
         let recent_arrivals: HashSet<&str> = snapshot
             .recent_events
@@ -1201,6 +1222,10 @@ impl NativeOverlayRenderer {
             let dpi_scale = query_window_dpi_scale(hwnd);
             let candidate_ids: HashSet<&str> =
                 candidates.iter().map(|s| s.session.as_str()).collect();
+            let parents: HashSet<&str> = candidates
+                .iter()
+                .filter_map(|s| s.parent.as_deref())
+                .collect();
             let primary = candidates.iter().copied().max_by_key(|s| {
                 let is_local_child = s
                     .parent
@@ -1211,14 +1236,19 @@ impl NativeOverlayRenderer {
                         .as_deref()
                         .is_some_and(|p| active_session_ids.contains(p));
                 (
-                    u8::from(Self::display_status(s) != BuddyStatus::Idle),
+                    u8::from(parents.contains(s.session.as_str())),
+                    u8::from(attached(s) || Self::display_status(s) != BuddyStatus::Idle),
                     u8::from(!is_local_child),
                     u8::from(under_active_parent),
                     // Dispatched persona agents (with an external parent) own the window's body
                     // over generic unparented tool sessions such as `dcc-cua` host sessions.
                     u8::from(s.parent.is_some()),
                     u8::from(s.role == BuddyRole::Lead),
-                    Self::display_status(s).priority(),
+                    if attached(s) {
+                        0
+                    } else {
+                        Self::display_status(s).priority()
+                    },
                     std::cmp::Reverse(s.spawned_at_ms),
                     s.updated_at_ms,
                 )
@@ -1233,7 +1263,10 @@ impl NativeOverlayRenderer {
                     continue;
                 }
                 let is_sub = other.role != BuddyRole::Lead || other.parent.is_some();
-                if is_sub && Self::display_status(other) != BuddyStatus::Idle {
+                let active = Self::display_status(other) != BuddyStatus::Idle;
+                let independent_work =
+                    !is_sub && active && parents.contains(primary_session.session.as_str());
+                if independent_work || (is_sub && (attached(other) || active)) {
                     slot_counter = slot_counter.saturating_add(1).min(10);
                     let mut ev = Self::session_to_cursor_event_with_slot_and_bounds(
                         other,
@@ -1241,16 +1274,41 @@ impl NativeOverlayRenderer {
                         win_rect,
                         dpi_scale,
                     );
+                    if (attached(other) || independent_work)
+                        && (ev.x.is_nan()
+                            || Self::display_status(other) == BuddyStatus::Idle
+                            || (independent_work && other.active_interaction.is_none()))
+                        && ev.highlight_rect.is_none()
+                    {
+                        // A role station is presentation geometry, never a fabricated tool target.
+                        // The same sentinel survives normalized/local/screen projection.
+                        ev.x = f64::NAN;
+                        ev.y = -f64::from(match other.role {
+                            BuddyRole::Anim => 1,
+                            BuddyRole::Lookdev => 2,
+                            BuddyRole::Model => 3,
+                            BuddyRole::Rig => 4,
+                            BuddyRole::Skin => 5,
+                            BuddyRole::Param => 6,
+                            BuddyRole::Code => 7,
+                            BuddyRole::Lead => 8,
+                        });
+                        ev.latch_anchor = None;
+                        ev.name = Some(Self::humanize_session_label(other));
+                        ev.verb = None;
+                        ev.detail = None;
+                        if let Some(signal) = ev.signal.as_mut() {
+                            signal.badge = None;
+                        }
+                    }
                     ev.parent_id = Some(Self::lead_agent_id_for_hwnd(hwnd));
                     by_hwnd.entry(hwnd).or_default().push(ev);
                 }
             }
 
-            if Self::display_status(primary_session) != BuddyStatus::Idle
-                || by_hwnd.contains_key(&hwnd)
-            {
-                any_active_window = true;
-            }
+            any_active_window |= candidates
+                .iter()
+                .any(|s| Self::display_status(s) != BuddyStatus::Idle);
             primary_per_hwnd.insert(hwnd, primary_session);
         }
 
@@ -1411,7 +1469,8 @@ impl NativeOverlayRenderer {
                 .parent
                 .as_deref()
                 .is_some_and(|p| active_session_ids.contains(p));
-            let should_render = Self::display_status(primary) != BuddyStatus::Idle
+            let should_render = attached(primary)
+                || Self::display_status(primary) != BuddyStatus::Idle
                 || window_has_active_subs
                 || stationed_under_active_parent
                 || recent_arrivals.contains(primary.session.as_str())
@@ -1430,7 +1489,16 @@ impl NativeOverlayRenderer {
                 ev.y = 0.0;
             }
             let child_age_ms = snapshot.timestamp_ms.saturating_sub(primary.spawned_at_ms);
-            let arrival_notice = Self::display_status(primary) == BuddyStatus::Idle
+            // A director that has already dispatched children is past its arrival
+            // notice, even if the last short-lived job ends during that notice.
+            let dispatched = owners.contains(&primary.session) && recent_arrivals.contains(primary.session.as_str())
+                && snapshot.recent_events.iter().rev().any(|entry| {
+                    entry.timestamp_ms >= primary.spawned_at_ms && matches!(
+                        &entry.event, agent_buddy_protocol::BuddyEvent::SessionStart { parent: Some(p), .. }
+                        if p == &primary.session)
+                });
+            let arrival_notice = !dispatched
+                && Self::display_status(primary) == BuddyStatus::Idle
                 && primary.active_interaction.is_none()
                 && recent_arrivals.contains(primary.session.as_str());
             if arrival_notice {
@@ -1450,10 +1518,13 @@ impl NativeOverlayRenderer {
             // "Window detected" and become indistinguishable from standby. The
             // reveal delay above still hides the child until it lands.
             if Self::display_status(primary) == BuddyStatus::Idle && !arrival_notice {
-                if stationed_under_active_parent {
+                if stationed_under_active_parent || attached(primary) || window_has_active_subs {
                     // Stationed Standby: keep its distinct role persona, color, and caller detail.
-                    let standby_tag =
-                        Self::humanize_detail_verb(primary.detail.as_deref(), BuddyStatus::Idle);
+                    let standby_tag = if attached(primary) {
+                        Some("Standby".to_owned())
+                    } else {
+                        Self::humanize_detail_verb(primary.detail.as_deref(), BuddyStatus::Idle)
+                    };
                     ev.verb = standby_tag.clone();
                     ev.detail = standby_tag;
                     ev.x = f64::NAN;
@@ -1466,6 +1537,19 @@ impl NativeOverlayRenderer {
             }
             if primary.parent.is_some() && child_age_ms <= ARRIVAL_HANDOFF_WINDOW_MS {
                 ev.handoff_from = Some(ARRIVAL_POINT);
+            }
+            let has_owned_peers = by_hwnd
+                .get(&hwnd)
+                .is_some_and(|peers| peers.iter().any(|peer| owners.contains(&peer.agent_id)));
+            if has_owned_peers
+                && primary.active_interaction.is_none()
+                && ev.highlight_rect.is_none()
+            {
+                ev.space = SwarmCursorSpace::WindowNormalized;
+                ev.x = 0.90;
+                ev.y = 0.075;
+                ev.latch_anchor = None;
+                ev.handoff_from = None;
             }
             by_hwnd.entry(hwnd).or_default().insert(0, ev);
         }
@@ -2468,8 +2552,12 @@ impl OverlayRenderer for NativeOverlayRenderer {
     }
 
     fn on_snapshot(&self, snapshot: &DaemonSnapshot) {
+        self.on_owned_snapshot(snapshot, &HashSet::new());
+    }
+
+    fn on_owned_snapshot(&self, snapshot: &DaemonSnapshot, owners: &HashSet<String>) {
         if let Ok(mut last) = self.last_snapshot.lock() {
-            *last = Some(snapshot.clone());
+            *last = Some((snapshot.clone(), owners.clone()));
         }
         if self.yielded_all.load(Ordering::Acquire) {
             return;
@@ -2488,9 +2576,12 @@ impl OverlayRenderer for NativeOverlayRenderer {
 
         // 1. Reap destroyed OS target windows immediately (preserving Desktop Stage `0`).
         let dead_hwnds: Vec<u64> = overlays
-            .keys()
-            .copied()
-            .filter(|&hwnd| hwnd != DESKTOP_STAGE_HWND && !is_valid_target_window(hwnd))
+            .iter()
+            .filter_map(|(&hwnd, handle)| {
+                (handle.is_finished()
+                    || (hwnd != DESKTOP_STAGE_HWND && !is_valid_target_window(hwnd)))
+                .then_some(hwnd)
+            })
             .collect();
         for hwnd in dead_hwnds {
             if let Some(mut handle) = overlays.remove(&hwnd) {
@@ -2499,8 +2590,12 @@ impl OverlayRenderer for NativeOverlayRenderer {
             active_by_hwnd.remove(&hwnd);
         }
 
-        let desired_by_hwnd =
-            Self::plan_overlay_events_with_filter(snapshot, is_valid_target_window);
+        let desired_by_hwnd = Self::plan_owned_overlay(
+            snapshot,
+            owners,
+            is_valid_target_window,
+            query_window_rect_screen_px,
+        );
 
         // 2. Remove stale agents or clear windows that no longer host any active/focused companion.
         let prev_hwnds: Vec<u64> = active_by_hwnd.keys().copied().collect();
@@ -2633,9 +2728,9 @@ impl OverlayRenderer for NativeOverlayRenderer {
             }
         }
         let snap = self.last_snapshot.lock().ok().and_then(|g| g.clone());
-        if let Some(mut s) = snap {
+        if let Some((mut s, owners)) = snap {
             s.yielded = false;
-            self.on_snapshot(&s);
+            self.on_owned_snapshot(&s, &owners);
         }
     }
 }
@@ -3158,6 +3253,19 @@ mod tests {
         .expect("start overlay");
 
         let overlay_hwnd = HWND(handle.overlay_window_handle() as usize as *mut _);
+        handle
+            .push_event(
+                serde_json::from_value(serde_json::json!({
+                    "agent_id":"yield-test", "x":0.5, "y":0.5, "name":"Test"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let paint_deadline = Instant::now() + Duration::from_secs(2);
+        while !unsafe { IsWindowVisible(overlay_hwnd).as_bool() } && Instant::now() < paint_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(unsafe { IsWindowVisible(overlay_hwnd).as_bool() });
 
         let acked = handle.yield_sync(Duration::from_millis(250));
@@ -4128,3 +4236,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+mod owned_layout_tests;

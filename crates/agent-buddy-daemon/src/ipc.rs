@@ -4,14 +4,15 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
-    BuddyCommand, DEFAULT_ENDPOINT, DaemonSnapshot, MAX_FRAME_BYTES, PROTOCOL_VERSION, PongAck,
-    QuerySnapshotAck, TimestampedBuddyEvent, YieldOverlayAck, resolve_lock_path,
-    resolve_runtime_dir,
+    BuddyCommand, BuddyEvent, DEFAULT_ENDPOINT, DaemonSnapshot, IpcFrame, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION, PongAck, QuerySnapshotAck, TimestampedBuddyEvent, YieldOverlayAck,
+    resolve_lock_path, resolve_runtime_dir,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -45,6 +46,9 @@ pub struct DaemonCore {
     stream_tx: broadcast::Sender<StreamMessage>,
     http_addr: Mutex<Option<String>>,
     pid: u32,
+    next_owner: AtomicU64,
+    // Keep publications in reducer order while allowing snapshot queries during rendering.
+    publication: Mutex<()>,
 }
 
 impl DaemonCore {
@@ -56,6 +60,8 @@ impl DaemonCore {
             stream_tx,
             http_addr: Mutex::new(None),
             pid: std::process::id(),
+            next_owner: AtomicU64::new(1),
+            publication: Mutex::new(()),
         })
     }
 
@@ -79,66 +85,84 @@ impl DaemonCore {
             .reducer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = guard.tick(now);
+        guard.tick_for_query(now);
         guard.snapshot(now, session)
     }
 
     pub fn tick_timers(&self) {
+        let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
         let now = now_ms();
-        let (was_yielded, now_yielded, snapshot) = {
-            let mut guard = self
-                .reducer
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let before_yield = guard.is_yielded();
-            let changed = guard.tick(now);
-            let after_yield = guard.is_yielded();
-            // An arrival notice expiring or a delayed child being revealed must
-            // republish a fresh snapshot even when no session field changed, so
-            // the renderer can drop/add the transient presentation on time. The
-            // sticky flag survives a read-only snapshot() observing the crossing.
-            let replan_due = guard.take_replan_due();
-            let snap = if changed || replan_due {
-                Some(guard.snapshot(now, None))
-            } else {
-                None
-            };
-            (before_yield, after_yield, snap)
+
+        let mut guard = self
+            .reducer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before_yield = guard.take_expired_yield() || guard.is_yielded();
+        let changed = guard.tick(now);
+        let after_yield = guard.is_yielded();
+        // An arrival notice expiring or a delayed child being revealed must
+        // republish a fresh snapshot even when no session field changed, so
+        // the renderer can drop/add the transient presentation on time. The
+        // sticky flag survives a read-only snapshot() observing the crossing.
+        let replan_due = guard.take_replan_due();
+        let snap = if changed || replan_due {
+            Some(guard.snapshot(now, None))
+        } else {
+            None
         };
-        if was_yielded && !now_yielded {
+        let owners = snap.as_ref().map(|_| guard.owned_sessions());
+        drop(guard);
+        if before_yield && !after_yield {
             self.renderer.restore_overlay();
         }
-        if let Some(snap) = snapshot {
-            self.renderer.on_snapshot(&snap);
-            let _ = self.stream_tx.send(StreamMessage::Snapshot {
-                seq: snap.seq,
-                snapshot: snap,
-            });
+        if let Some((snap, owners)) = snap.zip(owners) {
+            self.publish_snapshot(snap, &owners);
         }
     }
 
     /// Process a single JSONL frame and return `Some(response_jsonl)` for
     /// synchronous commands (`YieldOverlay`, `Query`, `Ping`).
     pub fn handle_jsonl(&self, line: &str) -> Result<Option<String>, serde_json::Error> {
-        let cmd = BuddyCommand::from_jsonl(line)?;
+        self.handle_command(BuddyCommand::from_jsonl(line)?, None, false)
+    }
+
+    fn publish_snapshot(
+        &self,
+        snapshot: DaemonSnapshot,
+        owners: &std::collections::HashSet<String>,
+    ) {
+        self.renderer.on_owned_snapshot(&snapshot, owners);
+        let _ = self.stream_tx.send(StreamMessage::Snapshot {
+            seq: snapshot.seq,
+            snapshot,
+        });
+    }
+
+    fn handle_command(
+        &self,
+        cmd: BuddyCommand,
+        owner: Option<u64>,
+        owner_transport: bool,
+    ) -> Result<Option<String>, serde_json::Error> {
         let now = now_ms();
         match cmd {
             BuddyCommand::Emit { event, .. } => {
-                let (stamped, snap) = {
-                    let mut guard = self
-                        .reducer
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let stamped = guard.apply_event(event, now);
-                    let snap = guard.snapshot(now, None);
-                    (stamped, snap)
-                };
-                self.renderer.on_snapshot(&snap);
-                let _ = self.stream_tx.send(StreamMessage::Event {
-                    seq: snap.seq,
-                    event: stamped,
-                    snapshot: snap,
-                });
+                let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+                let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+                let (event, publish_event) = guard.reduce(event, owner, now);
+                let snapshot = guard.snapshot(now, None);
+                let owners = guard.owned_sessions();
+                drop(guard);
+                if publish_event {
+                    self.renderer.on_owned_snapshot(&snapshot, &owners);
+                    let _ = self.stream_tx.send(StreamMessage::Event {
+                        seq: snapshot.seq,
+                        event,
+                        snapshot,
+                    });
+                } else {
+                    self.publish_snapshot(snapshot, &owners);
+                }
                 Ok(None)
             }
             BuddyCommand::YieldOverlay { request, .. } => {
@@ -163,21 +187,22 @@ impl DaemonCore {
                 Ok(Some(json))
             }
             BuddyCommand::RestoreOverlay { token, .. } => {
-                let (changed, still_yielded, snap) = {
-                    let mut guard = self
-                        .reducer
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let changed = guard.restore_yield(token, now);
-                    let still_yielded = guard.is_yielded();
-                    let snap = guard.snapshot(now, None);
-                    (changed, still_yielded, snap)
-                };
+                let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+                let mut guard = self
+                    .reducer
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let changed = guard.restore_yield(token, now);
+                let still_yielded = guard.is_yielded();
+                let snap = guard.snapshot(now, None);
+
+                let owners = guard.owned_sessions();
+                drop(guard);
                 if !still_yielded {
                     self.renderer.restore_overlay();
                 }
                 if changed {
-                    self.renderer.on_snapshot(&snap);
+                    self.renderer.on_owned_snapshot(&snap, &owners);
                     let _ = self.stream_tx.send(StreamMessage::Snapshot {
                         seq: snap.seq,
                         snapshot: snap,
@@ -203,7 +228,12 @@ impl DaemonCore {
                     pid: self.pid,
                     http_addr: self.http_addr(),
                 };
-                let mut json = serde_json::to_string(&ack)?;
+                let mut pong = serde_json::to_value(&ack)?;
+                if owner_transport {
+                    pong["capabilities"] =
+                        serde_json::json!([agent_buddy_protocol::CONNECTION_OWNED_CAPABILITY]);
+                }
+                let mut json = serde_json::to_string(&pong)?;
                 json.push('\n');
                 Ok(Some(json))
             }
@@ -401,10 +431,60 @@ pub fn acquire_or_adopt(endpoint: &str) -> io::Result<LockAcquisition> {
     }
 }
 
+/// A stream opts in on its first marked start. EOF, I/O failure and task
+/// cancellation all take the same release path.
+struct IpcConnection<'a> {
+    core: &'a DaemonCore,
+    owner: Option<u64>,
+}
+
+impl IpcConnection<'_> {
+    fn handle(&mut self, line: &str) -> Result<Option<String>, serde_json::Error> {
+        let frame: IpcFrame = serde_json::from_str(line)?;
+        if frame.connection_owned
+            && matches!(
+                frame.command,
+                BuddyCommand::Emit {
+                    event: BuddyEvent::SessionStart { .. },
+                    ..
+                }
+            )
+        {
+            self.owner
+                .get_or_insert_with(|| self.core.next_owner.fetch_add(1, Ordering::Relaxed));
+        }
+        self.core.handle_command(frame.command, self.owner, true)
+    }
+}
+
+impl Drop for IpcConnection<'_> {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner {
+            let _publication = self
+                .core
+                .publication
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let now = now_ms();
+            let mut guard = self.core.reducer.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.abandon(owner, now) {
+                let snapshot = guard.snapshot(now, None);
+                let owners = guard.owned_sessions();
+                drop(guard);
+                self.core.publish_snapshot(snapshot, &owners);
+            }
+        }
+    }
+}
+
 async fn handle_client_stream<S>(stream: S, core: Arc<DaemonCore>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    let mut connection = IpcConnection {
+        core: &core,
+        owner: None,
+    };
     let (reader, mut writer) = tokio::io::split(stream);
     let mut buf_reader = BufReader::new(reader);
     let mut line_buf = Vec::with_capacity(512);
@@ -428,7 +508,7 @@ where
         if line.trim().is_empty() {
             continue;
         }
-        match core.handle_jsonl(line) {
+        match connection.handle(line) {
             Ok(Some(resp)) => {
                 if let Err(err) = writer.write_all(resp.as_bytes()).await {
                     tracing::debug!("ipc client write error: {err}");
@@ -544,3 +624,6 @@ pub async fn serve_ipc(
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod ownership_tests;

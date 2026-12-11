@@ -492,6 +492,23 @@ pub enum BuddyEvent {
     },
 }
 
+impl BuddyEvent {
+    /// Actor addressed by this event, or None for a global spotlight.
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::SessionStart { session, .. }
+            | Self::SessionEnd { session }
+            | Self::Status { session, .. }
+            | Self::Interaction { session, .. }
+            | Self::Orav { session, .. }
+            | Self::Focus { session, .. } => Some(session),
+            Self::Spotlight { .. } => None,
+        }
+    }
+}
+
+pub const CONNECTION_OWNED_CAPABILITY: &str = "connection_owned";
+
 /// Request asking the daemon to atomically hide occluding overlays before a
 /// `pixels_only` CUA capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -651,6 +668,15 @@ pub enum BuddyCommand {
 
 fn default_protocol_version() -> u32 {
     PROTOCOL_VERSION
+}
+
+/// Optional native IPC metadata. Plain v2 commands retain their detached lifetime.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IpcFrame {
+    #[serde(flatten)]
+    pub command: BuddyCommand,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connection_owned: bool,
 }
 
 impl BuddyCommand {
