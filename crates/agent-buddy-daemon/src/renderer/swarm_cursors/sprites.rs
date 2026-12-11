@@ -15,9 +15,9 @@ use std::process::Command;
 
 use agent_buddy_protocol::skin::{
     MAX_ATLAS_DATA_BYTES, MAX_ATLAS_DIM, MAX_SPRITE_DATA_BYTES, SWARM_SKIN_SCHEMA,
-    SwarmAtlasFormat, SwarmBodyShape, SwarmParticleKind, SwarmSkinEffects, SwarmSkinGeometry,
-    SwarmSkinMotion, SwarmSkinPalette, SwarmSkinParticles, SwarmSkinSpec, SwarmSplitPolicy,
-    SwarmSpriteAtlas,
+    SwarmAtlasFormat, SwarmBodyShape, SwarmParticleKind, SwarmSkinBrand, SwarmSkinEffects,
+    SwarmSkinGeometry, SwarmSkinMotion, SwarmSkinPalette, SwarmSkinParticles, SwarmSkinPet,
+    SwarmSkinSpec, SwarmSplitPolicy, SwarmSpriteAtlas,
 };
 #[cfg(any(windows, test))]
 use agent_buddy_protocol::skin::{MAX_SPRITE_DIM, SwarmGoopMood};
@@ -258,6 +258,8 @@ pub(crate) fn load_codex_pet_manifest(
             ..SwarmSkinMotion::default()
         },
         effects: SwarmSkinEffects::default(),
+        pet: SwarmSkinPet::default(),
+        brand: SwarmSkinBrand::default(),
         sprites: None,
         sprite_atlas: Some(SwarmSpriteAtlas {
             format,

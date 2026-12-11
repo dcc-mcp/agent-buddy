@@ -1,0 +1,631 @@
+{
+  "schema": "agent-buddy.choreography.v1",
+  "name": "Blender: key 10 bouncing balls (agent run-through)",
+  "duration_ms": 32000,
+  "cues": [
+    {
+      "at_ms": 0,
+      "event": {
+        "type": "session_start",
+        "session": "lead",
+        "role": "lead",
+        "label": "Studio Lead"
+      },
+      "note": "Lead arrives"
+    },
+    {
+      "at_ms": 200,
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "wave",
+        "text": "收到：Blender 里 key 10 个小球"
+      },
+      "note": "greet + restate the prompt"
+    },
+    {
+      "at_ms": 1800,
+      "event": {
+        "type": "status",
+        "session": "lead",
+        "status": "search",
+        "detail": "找到 Blender 窗口"
+      }
+    },
+    {
+      "at_ms": 1900,
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "search"
+      },
+      "note": "magnifier sweep"
+    },
+    {
+      "at_ms": 3200,
+      "event": {
+        "type": "orav",
+        "session": "lead",
+        "phase": "reflect"
+      },
+      "note": "plan"
+    },
+    {
+      "at_ms": 3300,
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "think",
+        "text": "规划：建球 → 排布 → 关键帧 → 缓动",
+        "ttl_ms": 2200
+      }
+    },
+    {
+      "at_ms": 5200,
+      "event": {
+        "type": "session_start",
+        "session": "modeler",
+        "role": "model",
+        "label": "Modeler",
+        "parent": "lead"
+      },
+      "note": "dispatch modeler"
+    },
+    {
+      "at_ms": 5300,
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "dash"
+      },
+      "note": "hand-off dash"
+    },
+    {
+      "at_ms": 5500,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建 10 个 UV 球",
+        "progress": 0.0
+      }
+    },
+    {
+      "at_ms": 6000,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "text": "球 1/10",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 6000,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 1/10",
+        "progress": 0.1
+      }
+    },
+    {
+      "at_ms": 6450,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 6450,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 2/10",
+        "progress": 0.2
+      }
+    },
+    {
+      "at_ms": 6900,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 6900,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 3/10",
+        "progress": 0.3
+      }
+    },
+    {
+      "at_ms": 7350,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 7350,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 4/10",
+        "progress": 0.4
+      }
+    },
+    {
+      "at_ms": 7800,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "text": "球 5/10",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 7800,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 5/10",
+        "progress": 0.5
+      }
+    },
+    {
+      "at_ms": 8250,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 8250,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 6/10",
+        "progress": 0.6
+      }
+    },
+    {
+      "at_ms": 8700,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 8700,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 7/10",
+        "progress": 0.7
+      }
+    },
+    {
+      "at_ms": 9150,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 9150,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 8/10",
+        "progress": 0.8
+      }
+    },
+    {
+      "at_ms": 9600,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 9600,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 9/10",
+        "progress": 0.9
+      }
+    },
+    {
+      "at_ms": 10050,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "build",
+        "text": "球 10/10",
+        "ttl_ms": 900
+      }
+    },
+    {
+      "at_ms": 10050,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "创建球 10/10",
+        "progress": 1.0
+      }
+    },
+    {
+      "at_ms": 10800,
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "cheer",
+        "text": "10 个球就位"
+      },
+      "note": "modeling done"
+    },
+    {
+      "at_ms": 11200,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "done",
+        "detail": "10 spheres"
+      }
+    },
+    {
+      "at_ms": 11800,
+      "event": {
+        "type": "session_start",
+        "session": "anim",
+        "role": "anim",
+        "label": "Animator",
+        "parent": "lead"
+      },
+      "note": "dispatch animator"
+    },
+    {
+      "at_ms": 11900,
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "dash"
+      }
+    },
+    {
+      "at_ms": 12100,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "给每个球打关键帧",
+        "progress": 0.0
+      }
+    },
+    {
+      "at_ms": 12300,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "run",
+        "text": "冲刺开始",
+        "ttl_ms": 1200
+      },
+      "note": "fast pass over the scene"
+    },
+    {
+      "at_ms": 13600,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "text": "K 球1  帧 1→25",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 13650,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 1/10 位置+缩放关键帧",
+        "progress": 0.1
+      }
+    },
+    {
+      "at_ms": 14300,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 14350,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 2/10 位置+缩放关键帧",
+        "progress": 0.2
+      }
+    },
+    {
+      "at_ms": 15000,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 15050,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 3/10 位置+缩放关键帧",
+        "progress": 0.3
+      }
+    },
+    {
+      "at_ms": 15700,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 15750,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 4/10 位置+缩放关键帧",
+        "progress": 0.4
+      }
+    },
+    {
+      "at_ms": 16400,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 16450,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 5/10 位置+缩放关键帧",
+        "progress": 0.5
+      }
+    },
+    {
+      "at_ms": 17100,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 17150,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 6/10 位置+缩放关键帧",
+        "progress": 0.6
+      }
+    },
+    {
+      "at_ms": 17800,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 17850,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 7/10 位置+缩放关键帧",
+        "progress": 0.7
+      }
+    },
+    {
+      "at_ms": 18500,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 18550,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 8/10 位置+缩放关键帧",
+        "progress": 0.8
+      }
+    },
+    {
+      "at_ms": 19200,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 19250,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 9/10 位置+缩放关键帧",
+        "progress": 0.9
+      }
+    },
+    {
+      "at_ms": 19900,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "keyframe",
+        "text": "K 球10  帧 37→61",
+        "ttl_ms": 1100
+      }
+    },
+    {
+      "at_ms": 19950,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "球 10/10 位置+缩放关键帧",
+        "progress": 1.0
+      }
+    },
+    {
+      "at_ms": 20800,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "brake"
+      },
+      "note": "decelerate as keys finish"
+    },
+    {
+      "at_ms": 21700,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "tweak",
+        "text": "调缓动曲线 ease-out",
+        "ttl_ms": 1800
+      },
+      "note": "graph-editor tweak"
+    },
+    {
+      "at_ms": 23800,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "busy",
+        "detail": "预览播放",
+        "progress": 0.95
+      }
+    },
+    {
+      "at_ms": 23900,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "read",
+        "text": "检查预览"
+      }
+    },
+    {
+      "at_ms": 25600,
+      "event": {
+        "type": "status",
+        "session": "anim",
+        "status": "done",
+        "detail": "10 balls keyed"
+      }
+    },
+    {
+      "at_ms": 25700,
+      "event": {
+        "type": "express",
+        "session": "anim",
+        "gesture": "cheer"
+      }
+    },
+    {
+      "at_ms": 26500,
+      "event": {
+        "type": "status",
+        "session": "lead",
+        "status": "done",
+        "detail": "动画完成"
+      }
+    },
+    {
+      "at_ms": 26600,
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "bow",
+        "text": "完成，请检查"
+      },
+      "note": "close the loop"
+    },
+    {
+      "at_ms": 29000,
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "yawn"
+      },
+      "note": "idle flavor"
+    },
+    {
+      "at_ms": 30500,
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "sleep"
+      },
+      "note": "rest"
+    }
+  ]
+}

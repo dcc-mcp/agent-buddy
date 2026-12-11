@@ -39,6 +39,9 @@ pub const MAX_SPRITE_DIM: u32 = 256;
 pub const MAX_ATLAS_DATA_BYTES: usize = 4_194_304;
 pub const MAX_ATLAS_DIM: u32 = 4096;
 pub const MAX_IMPRESSION_OVERRIDES: usize = 32;
+pub const MAX_FX_LAYERS: usize = 8;
+pub const MAX_FX_INSTANCES: usize = 16;
+pub const MAX_BRAND_TEXT_CHARS: usize = 48;
 pub const DEFAULT_CURSOR_TTL_MS: u64 = 4_000;
 pub const MAX_CURSOR_TTL_MS: u64 = 60_000;
 pub const MAX_ANIM_DURATION_MS: u32 = 30_000;
@@ -515,6 +518,177 @@ impl Default for SwarmSkinMotion {
     }
 }
 
+/// Autonomous "desktop pet" behaviors layered on top of agent telemetry.
+///
+/// Every field is opt-out and presentation-only: a pet reaction never changes
+/// the reduced status, never implies task success, and never grants input authority.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmSkinPet {
+    /// Master switch for all autonomous pet behaviors.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Seconds of continuous `Idle` before the companion dozes off (`0` disables sleeping).
+    #[serde(default = "default_sleep_after_secs")]
+    pub sleep_after_secs: f32,
+    /// Let the eyes follow the live human pointer while resting.
+    #[serde(default = "default_true")]
+    pub gaze_follows_cursor: bool,
+    /// React with a happy squash + hearts when the human pointer rubs the body.
+    #[serde(default = "default_true")]
+    pub react_to_petting: bool,
+    /// Render producer-requested `Express` speech bubbles above the body.
+    #[serde(default = "default_true")]
+    pub speech_bubble: bool,
+    /// Play producer-requested `Express` gestures (wave, nod, cheer, ...).
+    #[serde(default = "default_true")]
+    pub gestures: bool,
+    /// After a long idle, glance around instead of staring ahead.
+    #[serde(default = "default_true")]
+    pub idle_look_around: bool,
+}
+
+fn default_sleep_after_secs() -> f32 {
+    45.0
+}
+
+impl Default for SwarmSkinPet {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sleep_after_secs: default_sleep_after_secs(),
+            gaze_follows_cursor: true,
+            react_to_petting: true,
+            speech_bubble: true,
+            gestures: true,
+            idle_look_around: true,
+        }
+    }
+}
+
+/// Brand identity a skin pack carries so a studio or product can ship its own companion.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmSkinBrand {
+    /// Studio / product / team name shown in HUD chrome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    /// Short tagline rendered beside the organization name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tagline: Option<String>,
+    /// Overrides the default `AGENT BUDDY` HUD pill prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hud_title: Option<String>,
+    /// Bounded `data:image/png;base64,...` or safe relative `.png` brand mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
+    /// Optional public homepage shown in `agent-buddy skin show`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+}
+
+/// Shape of one declarative FX element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmFxShape {
+    #[default]
+    Ring,
+    Star,
+    Orbiter,
+    SparkBurst,
+    Halo,
+    Scanline,
+    BadgeDot,
+    Diamond,
+}
+
+/// Motion applied to one declarative FX element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmFxMotion {
+    #[default]
+    Static,
+    Pulse,
+    Orbit,
+    Rise,
+    Sweep,
+    Flash,
+}
+
+/// Draw order of one declarative FX element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmFxLayerSide {
+    #[default]
+    Foreground,
+    Background,
+}
+
+/// One composable FX element (`ring`, `star`, `orbiter`, ...) with its motion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwarmFxElement {
+    #[serde(default)]
+    pub shape: SwarmFxShape,
+    #[serde(default)]
+    pub motion: SwarmFxMotion,
+    #[serde(default)]
+    pub layer: SwarmFxLayerSide,
+    /// Optional `#RRGGBB`; falls back to the active agent color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Element radius relative to the companion radius (`0.15..=3.2`).
+    #[serde(default = "default_fx_radius_ratio")]
+    pub radius_ratio: f32,
+    /// Animation speed multiplier (`0.1..=8.0`).
+    #[serde(default = "default_one")]
+    pub speed: f32,
+    /// Instance count for `orbiter` / `spark_burst` / `diamond` / `star` (`1..=16`).
+    #[serde(default = "default_fx_count")]
+    pub count: u8,
+    #[serde(default = "default_fx_opacity")]
+    pub opacity: f32,
+    /// `[dx, dy]` offset in companion-radius units (`-4.0..=4.0`).
+    #[serde(default)]
+    pub offset: [f32; 2],
+}
+
+fn default_fx_radius_ratio() -> f32 {
+    1.55
+}
+fn default_fx_count() -> u8 {
+    1
+}
+fn default_fx_opacity() -> f32 {
+    0.9
+}
+
+impl Default for SwarmFxElement {
+    fn default() -> Self {
+        Self {
+            shape: SwarmFxShape::Ring,
+            motion: SwarmFxMotion::Static,
+            layer: SwarmFxLayerSide::Foreground,
+            color: None,
+            radius_ratio: default_fx_radius_ratio(),
+            speed: 1.0,
+            count: default_fx_count(),
+            opacity: default_fx_opacity(),
+            offset: [0.0, 0.0],
+        }
+    }
+}
+
+/// Conditional FX layer: rendered only when impression / mood filters match.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SwarmFxLayer {
+    /// Render only for these signal impressions (empty = always).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when_impressions: Vec<String>,
+    /// Render only for these moods (empty = always).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when_moods: Vec<String>,
+    #[serde(default)]
+    pub element: SwarmFxElement,
+}
+
 /// Per-impression / per-modifier declarative visual override inside `effects`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SwarmImpressionOverride {
@@ -547,6 +721,9 @@ pub struct SwarmSkinEffects {
     pub pill_text: Option<String>,
     #[serde(default)]
     pub impression_overrides: BTreeMap<String, SwarmImpressionOverride>,
+    /// Up to 8 conditional decorative FX layers composed from declarative primitives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_layers: Vec<SwarmFxLayer>,
 }
 
 fn default_celebrate_count() -> u8 {
@@ -565,6 +742,7 @@ impl Default for SwarmSkinEffects {
             pill_bg: None,
             pill_text: None,
             impression_overrides: BTreeMap::new(),
+            fx_layers: Vec::new(),
         }
     }
 }
@@ -758,6 +936,12 @@ pub struct SwarmSkinSpec {
     pub sprites: Option<SwarmSkinSprites>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sprite_atlas: Option<SwarmSpriteAtlas>,
+    /// Autonomous desktop-pet behaviors (sleep, petting, speech bubbles, gestures).
+    #[serde(default)]
+    pub pet: SwarmSkinPet,
+    /// Brand identity carried by this pack (organization, tagline, HUD title, logo).
+    #[serde(default)]
+    pub brand: SwarmSkinBrand,
 }
 
 fn default_skin_schema() -> String {
@@ -789,6 +973,8 @@ impl SwarmSkinSpec {
             effects: SwarmSkinEffects::default(),
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -822,6 +1008,8 @@ impl SwarmSkinSpec {
             effects: SwarmSkinEffects::default(),
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -856,6 +1044,8 @@ impl SwarmSkinSpec {
             effects: SwarmSkinEffects::default(),
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -904,6 +1094,8 @@ impl SwarmSkinSpec {
             },
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -951,6 +1143,8 @@ impl SwarmSkinSpec {
             },
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -984,6 +1178,8 @@ impl SwarmSkinSpec {
             effects: SwarmSkinEffects::default(),
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -1023,6 +1219,8 @@ impl SwarmSkinSpec {
             effects: SwarmSkinEffects::default(),
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -1075,6 +1273,8 @@ impl SwarmSkinSpec {
             },
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -1126,6 +1326,8 @@ impl SwarmSkinSpec {
             },
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -1180,6 +1382,8 @@ impl SwarmSkinSpec {
             },
             sprites: None,
             sprite_atlas: None,
+            pet: SwarmSkinPet::default(),
+            brand: SwarmSkinBrand::default(),
         }
     }
 
@@ -1302,6 +1506,79 @@ impl SwarmSkinSpec {
             })
             .take(MAX_IMPRESSION_OVERRIDES)
             .collect();
+
+        // Declarative FX layer bounds: bounded count, sanitized filters, clamped geometry.
+        self.effects.fx_layers = self
+            .effects
+            .fx_layers
+            .into_iter()
+            .map(|mut layer| {
+                layer.when_impressions = layer
+                    .when_impressions
+                    .into_iter()
+                    .map(|v| sanitize_display_text(&v, MAX_MODIFIER_CHARS).to_ascii_lowercase())
+                    .filter(|v| !v.is_empty())
+                    .take(8)
+                    .collect();
+                layer.when_moods = layer
+                    .when_moods
+                    .into_iter()
+                    .map(|v| sanitize_display_text(&v, MAX_ROLE_CHARS).to_ascii_lowercase())
+                    .filter(|v| !v.is_empty())
+                    .take(8)
+                    .collect();
+                layer.element.color = layer
+                    .element
+                    .color
+                    .filter(|hex| parse_hex_rgb(hex).is_some());
+                layer.element.radius_ratio =
+                    finite_clamp(layer.element.radius_ratio, 0.15, 3.2, 1.55);
+                layer.element.speed = finite_clamp(layer.element.speed, 0.1, 8.0, 1.0);
+                layer.element.count = layer.element.count.clamp(1, MAX_FX_INSTANCES as u8);
+                layer.element.opacity = finite_clamp(layer.element.opacity, 0.05, 1.0, 0.9);
+                layer.element.offset = [
+                    finite_clamp(layer.element.offset[0], -4.0, 4.0, 0.0),
+                    finite_clamp(layer.element.offset[1], -4.0, 4.0, 0.0),
+                ];
+                layer
+            })
+            .take(MAX_FX_LAYERS)
+            .collect();
+
+        // Pet behavior bounds
+        self.pet.sleep_after_secs = finite_clamp(
+            self.pet.sleep_after_secs,
+            0.0,
+            3_600.0,
+            default_sleep_after_secs(),
+        );
+
+        // Brand text bounds & fail-closed logo sanitization
+        self.brand.organization = self
+            .brand
+            .organization
+            .take()
+            .map(|v| sanitize_display_text(&v, MAX_BRAND_TEXT_CHARS))
+            .filter(|v| !v.is_empty());
+        self.brand.tagline = self
+            .brand
+            .tagline
+            .take()
+            .map(|v| sanitize_display_text(&v, MAX_BRAND_TEXT_CHARS))
+            .filter(|v| !v.is_empty());
+        self.brand.hud_title = self
+            .brand
+            .hud_title
+            .take()
+            .map(|v| sanitize_display_text(&v, MAX_HUD_TEXT_CHARS))
+            .filter(|v| !v.is_empty());
+        self.brand.homepage = self
+            .brand
+            .homepage
+            .take()
+            .map(|v| sanitize_display_text(&v, 256))
+            .filter(|v| !v.is_empty() && !v.chars().any(char::is_whitespace));
+        self.brand.logo = sanitize_sprite_source(self.brand.logo.take());
 
         // Sprite bounds & fail-closed source sanitization
         if let Some(ref mut sprites) = self.sprites {
@@ -2065,6 +2342,12 @@ pub struct SwarmCursorEvent {
     pub latch_anchor: Option<[f64; 2]>,
     #[serde(default)]
     pub look_at: Option<[f64; 2]>,
+    /// Coordinate space of `look_at`, independent of the body placement `space`.
+    /// A screen-point cue aimed from a normalized resting/desktop body needs its own space.
+    /// Optional coordinate space of `look_at`. When absent (older producers), `look_at`
+    /// inherits the body `space`, preserving v2 wire compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_at_space: Option<SwarmCursorSpace>,
     #[serde(default)]
     pub radius: Option<f32>,
     /// Optional parent/mother agent ID when splitting a multi-agent swarm from Mother Voxy.
@@ -2075,6 +2358,19 @@ pub struct SwarmCursorEvent {
     pub signal: Option<SwarmSignalSlot>,
     #[serde(default)]
     pub keys: Vec<String>,
+    /// One-shot producer gesture (`Express`), replayed as a body animation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gesture: Option<crate::BuddyGesture>,
+    /// Seconds since the current `gesture` started (`0.0` on a fresh request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gesture_age_secs: Option<f32>,
+    /// Speech-bubble text from `Express` (bounded, sanitized).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bubble: Option<String>,
+    /// Seconds since the current `bubble` cue started, carried from the producer so a
+    /// repeated cue with identical text starts fresh and a replanned old cue is not revived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bubble_age_secs: Option<f32>,
     #[serde(default)]
     pub ttl_ms: Option<u64>,
     #[serde(default)]
@@ -2170,6 +2466,11 @@ pub fn default_agent_rgb(agent_id: &str) -> (u8, u8, u8) {
 }
 
 impl SwarmCursorEvent {
+    /// Coordinate space actually used for `look_at`: the explicit override when present,
+    /// otherwise the body placement space (legacy v2 behavior).
+    pub fn effective_look_at_space(&self) -> SwarmCursorSpace {
+        self.look_at_space.unwrap_or(self.space)
+    }
     /// Validate and normalize fields in-place before passing to any renderer.
     pub fn normalized(mut self) -> Result<Self, String> {
         self.agent_id = sanitize_display_text(&self.agent_id, MAX_AGENT_ID_CHARS);
@@ -2272,6 +2573,15 @@ impl SwarmCursorEvent {
             .take(MAX_KEYS_COUNT)
             .collect();
         self.ttl_ms = self.ttl_ms.map(|ttl| ttl.clamp(250, MAX_CURSOR_TTL_MS));
+        self.bubble = self
+            .bubble
+            .as_deref()
+            .map(|value| sanitize_display_text(value, MAX_DETAIL_CHARS))
+            .filter(|value| !value.is_empty());
+        self.gesture_age_secs = self
+            .gesture_age_secs
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 30.0));
         Ok(self)
     }
 
@@ -2594,5 +2904,161 @@ mod tests {
         assert!((merged.font_scale.unwrap() - MIN_FONT_SCALE).abs() < 1e-5);
         assert_eq!(merged.reference_height, Some(MAX_REFERENCE_HEIGHT));
         assert_eq!(merged.adaptive_resolution, Some(true));
+    }
+
+    #[test]
+    fn pet_brand_and_fx_layers_parse_with_bounds_and_fail_closed() {
+        let raw = r##"{
+            "schema": "agent-buddy.skin.v1",
+            "id": "studio.brand-bot",
+            "name": "Brand Bot",
+            "pet": {
+                "enabled": true,
+                "sleep_after_secs": 99999.0,
+                "gaze_follows_cursor": false,
+                "react_to_petting": false,
+                "speech_bubble": false,
+                "gestures": false,
+                "idle_look_around": false
+            },
+            "brand": {
+                "organization": "  Studio Nova  ",
+                "tagline": "Crafted companions",
+                "hud_title": "NOVA",
+                "logo": "https://evil.example/logo.png",
+                "homepage": "https://example.test/nova"
+            },
+            "effects": {
+                "fx_layers": [
+                    {
+                        "when_impressions": ["Render"],
+                        "when_moods": ["WORK"],
+                        "element": {
+                            "shape": "orbiter",
+                            "motion": "orbit",
+                            "color": "not-a-color",
+                            "radius_ratio": 99.0,
+                            "speed": 0.0,
+                            "count": 200,
+                            "opacity": 5.0,
+                            "offset": [99.0, -99.0]
+                        }
+                    },
+                    {
+                        "element": { "shape": "ring", "motion": "pulse" }
+                    }
+                ]
+            }
+        }"##;
+        let skin = SwarmSkinSpec::from_json_str(raw).expect("brand skin parses");
+
+        // Pet bounds
+        assert!(skin.pet.enabled);
+        assert!((skin.pet.sleep_after_secs - 3_600.0).abs() < 1e-3);
+        assert!(!skin.pet.gaze_follows_cursor);
+        assert!(!skin.pet.react_to_petting);
+        assert!(!skin.pet.speech_bubble);
+        assert!(!skin.pet.gestures);
+        assert!(!skin.pet.idle_look_around);
+
+        // Brand text is trimmed and bounded; a remote logo fails closed.
+        assert_eq!(skin.brand.organization.as_deref(), Some("Studio Nova"));
+        assert_eq!(skin.brand.tagline.as_deref(), Some("Crafted companions"));
+        assert_eq!(skin.brand.hud_title.as_deref(), Some("NOVA"));
+        assert_eq!(
+            skin.brand.homepage.as_deref(),
+            Some("https://example.test/nova")
+        );
+        assert!(
+            skin.brand.logo.is_none(),
+            "remote brand logos must be rejected fail-closed"
+        );
+
+        // FX layers: filters lowercased, geometry clamped, bad color dropped.
+        assert_eq!(skin.effects.fx_layers.len(), 2);
+        let first = &skin.effects.fx_layers[0];
+        assert_eq!(first.when_impressions, vec!["render"]);
+        assert_eq!(first.when_moods, vec!["work"]);
+        assert_eq!(first.element.shape, SwarmFxShape::Orbiter);
+        assert_eq!(first.element.motion, SwarmFxMotion::Orbit);
+        assert!(
+            first.element.color.is_none(),
+            "non-hex color must be dropped"
+        );
+        assert!((first.element.radius_ratio - 3.2).abs() < 1e-5);
+        assert!((first.element.speed - 0.1).abs() < 1e-5);
+        assert_eq!(first.element.count, MAX_FX_INSTANCES as u8);
+        assert!((first.element.opacity - 1.0).abs() < 1e-5);
+        assert_eq!(first.element.offset, [4.0, -4.0]);
+
+        // A layer with no filters always renders.
+        assert!(skin.effects.fx_layers[1].when_impressions.is_empty());
+        assert!(skin.effects.fx_layers[1].when_moods.is_empty());
+        assert_eq!(skin.effects.fx_layers[1].element.shape, SwarmFxShape::Ring);
+    }
+
+    #[test]
+    fn fx_layers_are_capped_and_legacy_packs_stay_compatible() {
+        // A pack without pet/brand/fx_layers keeps the documented defaults.
+        let legacy = SwarmSkinSpec::from_json_str(
+            r##"{"schema":"dcc-cua.skin.v1","id":"studio.legacy","name":"Legacy"}"##,
+        )
+        .expect("legacy pack parses");
+        assert!(legacy.pet.enabled);
+        assert!(legacy.pet.gaze_follows_cursor);
+        assert!(legacy.pet.react_to_petting);
+        assert!(legacy.pet.speech_bubble);
+        assert!(legacy.brand.organization.is_none());
+        assert!(legacy.effects.fx_layers.is_empty());
+
+        // At most MAX_FX_LAYERS layers survive normalization.
+        let layers: Vec<String> = (0..(MAX_FX_LAYERS + 4))
+            .map(|_| r#"{"element":{"shape":"star"}}"#.to_owned())
+            .collect();
+        let raw = format!(
+            r#"{{"schema":"agent-buddy.skin.v1","id":"studio.many","name":"Many","effects":{{"fx_layers":[{}]}}}}"#,
+            layers.join(",")
+        );
+        let skin = SwarmSkinSpec::from_json_str(&raw).expect("many-layer pack parses");
+        assert_eq!(skin.effects.fx_layers.len(), MAX_FX_LAYERS);
+    }
+
+    #[test]
+    fn express_fields_on_cursor_events_are_sanitized() {
+        let ev: SwarmCursorEvent = serde_json::from_str(
+            r#"{"agent_id":"a","gesture":"wave","gesture_age_secs":99.0,"bubble":"hello"}"#,
+        )
+        .expect("event parses");
+        let norm = ev.normalized().expect("event normalizes");
+        assert_eq!(norm.gesture, Some(crate::BuddyGesture::Wave));
+        assert_eq!(norm.gesture_age_secs, Some(30.0));
+        assert_eq!(norm.bubble.as_deref(), Some("hello"));
+
+        // An empty bubble and a non-finite age are dropped rather than rejected.
+        let ev2: SwarmCursorEvent =
+            serde_json::from_str(r#"{"agent_id":"a","bubble":"   ","gesture_age_secs":null}"#)
+                .expect("event parses");
+        let norm2 = ev2.normalized().expect("event normalizes");
+        assert!(norm2.bubble.is_none());
+        assert!(norm2.gesture_age_secs.is_none());
+    }
+
+    #[test]
+    fn omitted_look_at_space_inherits_body_space() {
+        let ev: SwarmCursorEvent =
+            serde_json::from_str(r#"{"agent_id":"a","space":"window_px","look_at":[200,150]}"#)
+                .expect("legacy event parses");
+        assert!(ev.look_at_space.is_none());
+        assert_eq!(ev.effective_look_at_space(), SwarmCursorSpace::WindowPx);
+
+        // An explicit aim space stays independent of the body space.
+        let explicit: SwarmCursorEvent = serde_json::from_str(
+            r#"{"agent_id":"a","space":"window_px","look_at":[0.5,0.5],"look_at_space":"window_normalized"}"#,
+        )
+        .expect("explicit event parses");
+        assert_eq!(
+            explicit.effective_look_at_space(),
+            SwarmCursorSpace::WindowNormalized
+        );
     }
 }

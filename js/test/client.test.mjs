@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { BuddyClient, BuddyRole, BuddyStatus, OravPhase, DEFAULT_ENDPOINT, resolveEndpoint } from 'agent-buddy';
+import { BuddyClient, BuddyGesture, BuddyRole, BuddyStatus, OravPhase, DEFAULT_ENDPOINT, resolveEndpoint } from 'agent-buddy';
 
 function env(t, values) {
   for (const [key, value] of Object.entries(values)) {
@@ -151,4 +151,34 @@ test('match concurrent and late replies by token across JSONL chunk boundaries',
   t.after(() => client.close());
   assert.equal(await client.query('timeout', 20), null);
   assert.deepEqual(await Promise.all([client.query('ready', 1000), client.ping(1000)]), [{ label: 'Café' }, true]);
+});
+
+test('express, say and presentation helpers emit the documented frames', async t => {
+  const frames = [];
+  const address = await serve(t, (f, socket) => {
+    frames.push(f);
+    if (f.cmd === 'ping') socket.write(JSON.stringify({ pong: f.token, version: '0.3.0', protocol_version: 2, pid: 1 }) + '\n');
+  });
+  env(t, { AGENT_BUDDY_DISABLE: '0', AGENT_BUDDY_ENDPOINT: address });
+  const client = await BuddyClient.tryConnect();
+  t.after(() => client.close());
+  assert.ok(client.express('s', BuddyGesture.CHEER, { text: 'Done!', ttlMs: 3000 }));
+  assert.ok(client.say('s', 'hello'));
+  assert.ok(client.express('s'));
+  assert.equal(client.express('s', 'moonwalk'), false);
+  assert.equal(client.express('s', BuddyGesture.WAVE, { ttlMs: -1 }), false);
+  assert.equal(client.say('s', ''), false);
+  assert.ok(client.focus('s', { hwnd: 7 }));
+  assert.ok(client.spotlight(true, { focusHwnd: 7, blurHwnds: [8] }));
+  assert.equal(client.spotlight('yes'), false);
+  assert.ok(client.emitInteraction('s', { type: 'click' }, { hwnd: 7 }, 'begin'));
+  assert.equal(client.emitInteraction('s', { type: 'click' }, {}, 'nope'), false);
+  assert.equal(await client.ping(1000), true);
+  const events = frames.filter(f => f.cmd === 'emit').map(f => f.event);
+  assert.deepEqual(events.slice(0, 3), [
+    { type: 'express', session: 's', gesture: 'cheer', text: 'Done!', ttl_ms: 3000 },
+    { type: 'express', session: 's', gesture: 'wave', text: 'hello' },
+    { type: 'express', session: 's', gesture: 'wave' },
+  ]);
+  assert.deepEqual(events.map(e => e.type), ['express', 'express', 'express', 'focus', 'spotlight', 'interaction']);
 });

@@ -23,6 +23,17 @@ The session context emits `session_start`, then `done` (or `failed` with only th
 - `AGENT_BUDDY_DISABLE=1` disables the client at connection time. By default it does **not** launch anything. `AGENT_BUDDY_AUTO_ENSURE=1` opts in to a local guardian for an implicit endpoint in an interactive environment; `AGENT_BUDDY_HEADLESS=1` suppresses launch. `AGENT_BUDDY_DAEMON_BIN` selects the executable. Nonblank `AGENT_BUDDY_*` values take precedence over matching `DCC_BUDDY_*` settings; `0` overrides an old `1`.
 - From the older DCC-specific package, switch `from dcc_buddy` to `from agent_buddy`; this wheel does not install a `dcc_buddy` namespace.
 - Existing OBS integrations can explicitly import `agent_buddy.obs_privacy`. Their persisted OBS scene names are unchanged. Neither `yield_overlay()` nor a daemon state ACK verifies captured pixels.
+- Ask the companion for a one-shot gesture and/or speech bubble with `express()` / `say()`. These are presentation only: they never change the reduced status, never report task success, and never grant input authority.
+
+```python
+from agent_buddy import BuddyClient, BuddyGesture
+
+with BuddyClient.try_connect() as buddy:
+    buddy.express("inventory", BuddyGesture.THINK, text="Checking the totals…")
+    buddy.say("inventory", "All records counted.")
+```
+
+- For demo and showcase recordings, `agent_buddy.choreo` plays a deterministic JSON timeline of v2 events so companion visuals can be choreographed instead of hoping live telemetry looks good. See [examples/choreography](../examples/choreography/README.md).
 
 ### Dispatch a DCC worker
 

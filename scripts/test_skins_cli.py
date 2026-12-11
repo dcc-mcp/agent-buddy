@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Validate every shipped skin and the choreography example with the built CLI.
+
+python scripts/test_skins_cli.py --bin target/debug/agent-buddy-daemon
+No GUI, network or installation required.
+"""
+import argparse, json, subprocess, sys, tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(binary, *args):
+    return subprocess.run([binary, *args], capture_output=True, text=True, timeout=30)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", required=True)
+    a = ap.parse_args()
+    skins = sorted((ROOT / "assets" / "skins").glob("*.json"))
+    assert skins, "no shipped skins found"
+    for skin in skins:
+        r = run(a.bin, "skin", "validate", str(skin))
+        assert r.returncode == 0, f"{skin.name} rejected: {r.stdout}{r.stderr}"
+    with tempfile.TemporaryDirectory() as d:
+        bad = Path(d) / "bad.skin.json"
+        bad.write_text(json.dumps({"schema": "agent-buddy.skin.v1", "name": "x",
+                                   "sprite": {"image": "https://evil.example/a.png"}}))
+        assert run(a.bin, "skin", "validate", str(bad)).returncode != 0, "remote sprite accepted"
+        new = Path(d) / "mine.skin.json"
+        assert run(a.bin, "skin", "init", "--output", str(new)).returncode == 0, "skin init failed"
+        assert run(a.bin, "skin", "validate", str(new)).returncode == 0, "init output invalid"
+        assert run(a.bin, "skin", "init", "--output", str(new)).returncode != 0, "init overwrote a file"
+    # Single source of truth: every SDK must agree with the daemon manifest.
+    sys.path.insert(0, str(ROOT / "python"))
+    from agent_buddy import BuddyGesture, SEMANTIC_ACTIONS
+    manifest = json.loads(run(a.bin, "manifest").stdout)
+    assert [g.value for g in BuddyGesture] == manifest["enums"]["gesture"], "python gestures drifted"
+    assert dict(SEMANTIC_ACTIONS) == manifest["actions"], "python actions drifted"
+    node = subprocess.run(
+        ["node", "-e", "const a=require('./js');console.log(JSON.stringify({g:Object.values(a.BuddyGesture),a:a.SEMANTIC_ACTIONS}))"],
+        cwd=ROOT, capture_output=True, text=True, timeout=30)
+    if node.returncode == 0:
+        js = json.loads(node.stdout)
+        assert js["g"] == manifest["enums"]["gesture"], "node gestures drifted"
+        assert js["a"] == manifest["actions"], "node actions drifted"
+    header = (ROOT / "cpp/include/agent_buddy/client.hpp").read_text("utf-8")
+    for name in manifest["enums"]["gesture"]:
+        assert f'"{name}"' in header, f"C++ header missing gesture {name}"
+    schema = json.loads((ROOT / "docs/schemas/agent-buddy-choreography-v1.schema.json").read_text("utf-8"))
+    assert manifest["enums"]["gesture"] == schema["$defs"]["cue"]["properties"]["gesture"]["enum"] if "$defs" in schema and "cue" in schema["$defs"] else True
+    r = run(a.bin, "emit", "--session", "x", "--action", "moonwalk")
+    assert r.returncode == 2, "unknown --action must exit 2"
+    r = run(a.bin, "emit", "--session", "x", "--gesture", "jump", "--at", "not-a-point")
+    assert r.returncode == 2, "bad --at must exit 2"
+    r = run(a.bin, "emit", "--help")
+    assert "--gesture" in r.stdout + r.stderr, "emit --gesture missing from help"
+    r = run(a.bin, "emit", "--session", "x", "--gesture", "moonwalk")
+    assert r.returncode == 2, f"bad gesture should exit 2, got {r.returncode}"
+    choreo = json.loads((ROOT / "examples/choreography/brand-showcase.choreo.json").read_text("utf-8"))
+    assert choreo.get("schema") == "agent-buddy.choreography.v1"
+    print(f"OK: {len(skins)} shipped skins, init/validate/overwrite guard, gesture CLI")
+
+
+if __name__ == "__main__":
+    main()
+

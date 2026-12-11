@@ -99,7 +99,7 @@ def run(exe):
             p = subprocess.Popen([exe, 'send'], stdin=subprocess.PIPE, env=env)
             try:
                 with accept() as stream:
-                    frames = [json.loads(stream.readline()) for _ in range(8)]
+                    frames = [json.loads(stream.readline()) for _ in range(14)]
             except BaseException:
                 p.kill()
                 p.wait()
@@ -119,6 +119,14 @@ def run(exe):
         dict(type='orav', session='test', phase='act'),
         dict(type='orav', session='test', phase='verify', ok=False, detail='failed'),
         dict(type='spotlight', active=False),
+        dict(type='express', session='test', gesture='wave', text='hello'),
+        dict(type='express', session='test', gesture='cheer'),
+        dict(type='express', session='test', gesture='wave', text='done thinking'),
+        dict(type='interaction', session='test',
+             kind={'kind': 'click', 'button': 'left'},
+             target={'hwnd': 4242, 'label': 'OK'}, phase='begin'),
+        dict(type='focus', session='test', target={'hwnd': 4242}),
+        dict(type='spotlight', active=True, focus_hwnd=4242, blur_hwnds=[1, 2]),
         dict(type='session_end', session='test'),
     ]
     assert frames == [dict(cmd='emit', protocol_version=2, event=e) for e in events] + [

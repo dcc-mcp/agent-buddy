@@ -1885,6 +1885,10 @@ pub struct FoldDangoRenderParams<'a> {
     pub desk_mouse_pos: Option<[f32; 2]>,
     pub landing_squash_age: f32,
     pub desk_mouse_cue: Option<MouseActionCue>,
+    /// Render the expression-specific heart eyes while a `Love` cue plays.
+    pub love: bool,
+    /// Seconds since the current `Love` cue started, for the heart beat pulse.
+    pub love_age_secs: f32,
 }
 
 /// Compute area-conserving clay squash-and-stretch (`scale_x * scale_y ≈ 1.0`, within
@@ -2191,7 +2195,44 @@ fn draw_fold_pose(
                 for side in [-1.0f32, 1.0] {
                     let ex_u = face_cx + gx + side * fold.eye_offset_r[0];
                     let ey_u = face_cy + gy + fold.eye_offset_r[1];
-                    if params.mood == SwarmGoopMood::Happy {
+                    if params.love {
+                        // Love cue: pulsing heart eyes, drawn as two lobes and a tapered tip in
+                        // the fold face's own coordinate space so the default profile gets a
+                        // Love-specific result distinct from the classic renderer.
+                        let hs = fold.eye_radii_r[0] * 1.15;
+                        let beat = 1.0 + 0.14 * (params.love_age_secs * 10.0).sin().abs();
+                        let heart = paint_rgba((251, 113, 133), op);
+                        for lobe in [-1.0f32, 1.0] {
+                            if let Some(circle) = PathBuilder::from_circle(
+                                ex_u + lobe * hs * 0.5 * beat,
+                                ey_u - hs * 0.12,
+                                hs * 0.62 * beat,
+                            ) && let Some(p) = circle.transform(body_xf)
+                            {
+                                pixmap.fill_path(
+                                    &p,
+                                    &heart,
+                                    FillRule::Winding,
+                                    Transform::identity(),
+                                    None,
+                                );
+                            }
+                        }
+                        let mut tip = PathBuilder::new();
+                        tip.move_to(ex_u - hs * 1.12 * beat, ey_u + hs * 0.12);
+                        tip.line_to(ex_u, ey_u + hs * 1.35 * beat);
+                        tip.line_to(ex_u + hs * 1.12 * beat, ey_u + hs * 0.12);
+                        tip.close();
+                        if let Some(p) = tip.finish().and_then(|p| p.transform(body_xf)) {
+                            pixmap.fill_path(
+                                &p,
+                                &heart,
+                                FillRule::Winding,
+                                Transform::identity(),
+                                None,
+                            );
+                        }
+                    } else if params.mood == SwarmGoopMood::Happy {
                         let ew = fold.eye_radii_r[0] * 1.25;
                         let eh = fold.eye_radii_r[1] * 0.72;
                         let mut pb = PathBuilder::new();
@@ -2245,7 +2286,8 @@ fn draw_fold_pose(
                 }
             }
             "catchlights"
-                if !matches!(params.mood, SwarmGoopMood::Happy | SwarmGoopMood::Blink)
+                if !params.love
+                    && !matches!(params.mood, SwarmGoopMood::Happy | SwarmGoopMood::Blink)
                     && !params.blink =>
             {
                 let gl_paint = paint_rgba(catchlight_rgb, op);
@@ -7284,6 +7326,8 @@ mod tests {
                 desk_mouse_pos: None,
                 landing_squash_age: 10.0,
                 desk_mouse_cue: None,
+                love: false,
+                love_age_secs: 0.0,
             };
             let (sx, sy) = compute_clay_squash_stretch(&pack, &params);
             let area = sx * sy;
@@ -7434,6 +7478,8 @@ mod tests {
                 desk_mouse_pos: None,
                 landing_squash_age: 10.0,
                 desk_mouse_cue: None,
+                love: false,
+                love_age_secs: 0.0,
             };
             let _ = with_local_pixmap_onto_bgra(
                 &mut bgra,
@@ -7944,6 +7990,8 @@ mod tests {
             desk_mouse_pos: None,
             landing_squash_age: 0.0,
             desk_mouse_cue: None,
+            love: false,
+            love_age_secs: 0.0,
         };
         let (lsx, lsy) = compute_clay_squash_stretch(&pack, &land_params);
         assert!(

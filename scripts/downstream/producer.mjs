@@ -6,6 +6,7 @@ const client = await BuddyClient.tryConnect();
 try {
   assert.ok(client.sessionStart('node-worker', BuddyRole.RIG, 'Node worker'), 'session start');
   assert.ok(client.emitStatus('node-worker', BuddyStatus.SEARCH, { progress: 0.25 }), 'status');
+  assert.ok(client.express('node-worker', 'cheer', { text: 'hi from node', ttlMs: 15000 }), 'express');
   // Allow the SDK to drain its writes. EOF means the independent observer saw our status.
   for await (const _chunk of process.stdin) { /* drain until EOF */ }
   const filtered = await client.query('node-worker', 1000);

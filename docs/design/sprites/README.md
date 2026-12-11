@@ -66,7 +66,7 @@ validateEffects(library);
 const svg = renderEffect({effect:'double-tap',role:'anim',frame:1,size:128}, library);
 ```
 
-每项给 `id/label/description/gate/anchor/frames`。三帧每帧是由后至前的图元数组；`line`、`circle` 或带 `commands` 的 `path`（绝对 `M/L/Q/C/Z`），坐标在 128 单位画布内。`$primary` 和 `$bevel` 从工种取值，`$success/$warning` 只用于对应语义。`gate` 取既有触发条件：`reach/contact/selection/unverified-transform/rotate/graph/verified/mismatch`。同一 gate 可有多个图层；若新图只是旧图的**替代**，应移除或停用旧条目，不要叠两套重复标记。新 gate 必须另写触发逻辑与冲突测试。此配方是素材台格式，不是可以直接填入宿主皮肤的 `fx_layers`。
+每项给 `id/label/description/gate/anchor/frames`。三帧每帧是由后至前的图元数组；`line`、`circle` 或带 `commands` 的 `path`（绝对 `M/L/Q/C/Z`），坐标在 128 单位画布内。`$primary` 和 `$bevel` 从工种取值，`$success/$warning` 只用于对应语义。`gate` 取既有触发条件：`reach/contact/selection/unverified-transform/rotate/graph/verified/mismatch`。同一 gate 可有多个图层；若新图只是旧图的**替代**，应移除或停用旧条目，不要叠两套重复标记。新 gate 必须另写触发逻辑与冲突测试。此配方是素材台格式，不是可以直接填入宿主皮肤的 `fx_layers`；宿主皮肤的 `effects.fx_layers` 使用另一套声明式图元（`ring`/`star`/`orbiter`/`spark_burst`/`halo`/`scanline`/`badge_dot`/`diamond`），见[扩展指南](../../EXTENSIBILITY.md)。
 
 ## 生成、验证、分发
 

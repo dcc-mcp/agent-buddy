@@ -43,6 +43,11 @@ inline constexpr const char* kDefaultEndpoint = "~/.dcc-mcp/buddy.sock";
 enum class BuddyRole { Lead, Model, Rig, Skin, Anim, Param, Lookdev, Code };
 enum class BuddyStatus { Idle, Capture, Search, Busy, Connecting, Done, Failed };
 enum class OravPhase { Observe, Reflect, Act, Verify };
+enum class InteractionPhase { Begin, Update, End, Cancel };
+enum class BuddyGesture {
+  Wave, Nod, Shake, Jump, Spin, Bow, Cheer, Think, Love, Shrug, Sleep, Wake, Attention,
+  Run, Dash, Brake, Search, Code, Click, Delete, Clean, Tweak, Keyframe, Build, Read, Oops, Stretch, Yawn
+};
 struct ScreenPoint { double x = 0.0, y = 0.0; };
 struct YieldOverlayAck { uint64_t token = 0; bool yielded = true; uint64_t elapsed_ms = 0; };
 
@@ -64,6 +69,16 @@ inline const char* to_string(BuddyStatus value) {
 }
 inline const char* to_string(OravPhase value) {
   constexpr const char* names[] = {"observe", "reflect", "act", "verify"};
+  return detail::wire_name(value, names);
+}
+inline const char* to_string(InteractionPhase value) {
+  constexpr const char* names[] = {"begin", "update", "end", "cancel"};
+  return detail::wire_name(value, names);
+}
+inline const char* to_string(BuddyGesture value) {
+  constexpr const char* names[] = {"wave", "nod",   "shake", "jump",     "spin",  "bow",  "cheer",
+                                   "think", "love",  "shrug", "sleep",    "wake",  "attention",
+                                   "run", "dash", "brake", "search", "code", "click", "delete", "clean", "tweak", "keyframe", "build", "read", "oops", "stretch", "yawn"};
   return detail::wire_name(value, names);
 }
 
@@ -324,6 +339,65 @@ class BuddyClient {
     if (!is_connected() || !detail::valid_session(session)) return false;
     auto out = event_builder("session_end", session);
     return finish(out);
+  }
+
+  // One-shot companion gesture and/or speech bubble. Presentation only: it never
+  // changes the reduced status and never reports task success.
+  bool express(const std::string& session, BuddyGesture gesture = BuddyGesture::Wave,
+               const std::optional<std::string>& text = {}, std::optional<uint64_t> ttl_ms = {}) {
+    if (!is_connected() || !detail::valid_session(session) || !to_string(gesture) ||
+        !detail::valid_text(text)) return false;
+    auto out = event_builder("express", session);
+    out << R"(,"gesture":")" << to_string(gesture) << '"';
+    detail::opt_field(out, "text", text);
+    if (ttl_ms) out << R"(,"ttl_ms":)" << *ttl_ms;
+    return finish(out);
+  }
+
+  // Speech-bubble-only convenience wrapper over `express`.
+  bool say(const std::string& session, const std::string& text, std::optional<uint64_t> ttl_ms = {}) {
+    if (text.empty()) return false;
+    return express(session, BuddyGesture::Wave, text, ttl_ms);
+  }
+
+  // Agent-attributed UI interaction. `kind_json` is a caller-serialized compact
+  // InteractionKind object, e.g. {"kind":"click","button":"left"}.
+  bool emit_interaction(const std::string& session, const std::string& kind_json,
+                        InteractionPhase phase = InteractionPhase::Begin,
+                        const std::string& target_json = "{}") {
+    if (!is_connected() || !detail::valid_session(session) || !to_string(phase) ||
+        kind_json.empty() || kind_json.front() != '{' || kind_json.back() != '}' ||
+        kind_json.find_first_of("\r\n") != std::string::npos ||
+        target_json.empty() || target_json.front() != '{' || target_json.back() != '}' ||
+        target_json.find_first_of("\r\n") != std::string::npos ||
+        !detail::valid_text(kind_json) || !detail::valid_text(target_json)) return false;
+    auto out = event_builder("interaction", session);
+    out << R"(,"kind":)" << kind_json << R"(,"target":)" << target_json << R"(,"phase":")"
+        << to_string(phase) << '"';
+    return finish(out);
+  }
+
+  // Declare the window / element an agent is focusing. `target_json` is a compact TargetRef object.
+  bool focus(const std::string& session, const std::string& target_json) {
+    if (!is_connected() || !detail::valid_session(session) || target_json.empty() ||
+        target_json.front() != '{' || target_json.back() != '}' ||
+        target_json.find_first_of("\r\n") != std::string::npos ||
+        !detail::valid_text(target_json)) return false;
+    auto out = event_builder("focus", session);
+    out << R"(,"target":)" << target_json;
+    return finish(out);
+  }
+
+  // Privacy spotlight: keep the focus window clear and blur the listed windows.
+  bool spotlight(bool active, std::optional<uint64_t> focus_hwnd = {},
+                 const std::optional<std::string>& blur_hwnds_json = {}) {
+    if (!is_connected()) return false;
+    auto event = detail::json_stream();
+    event << R"({"type":"spotlight","active":)" << (active ? "true" : "false");
+    if (focus_hwnd) event << R"(,"focus_hwnd":)" << *focus_hwnd;
+    if (blur_hwnds_json && !blur_hwnds_json->empty()) event << R"(,"blur_hwnds":)" << *blur_hwnds_json;
+    event << '}';
+    return write_event(event.str());
   }
 
   // Escape hatch for a caller-serialized, compact v2 BuddyEvent object. Only the

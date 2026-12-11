@@ -27,10 +27,11 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use agent_buddy_protocol::{
-    resolve_endpoint, BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, DaemonSnapshot, GizmoMode,
-    InteractionKind, InteractionPhase, MarqueeShape, OravPhase, PongAck, QuerySnapshotAck,
-    ScreenPoint, TargetRef, YieldOverlayAck, YieldOverlayRequest, DEFAULT_QUERY_TIMEOUT_MS,
-    DEFAULT_YIELD_TIMEOUT_MS, DEFAULT_YIELD_TTL_MS, ENV_DISABLE, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    resolve_endpoint, BuddyCommand, BuddyEvent, BuddyGesture, BuddyRole, BuddyStatus,
+    DaemonSnapshot, GizmoMode, InteractionKind, InteractionPhase, MarqueeShape, OravPhase, PongAck,
+    QuerySnapshotAck, ScreenPoint, TargetRef, YieldOverlayAck, YieldOverlayRequest,
+    DEFAULT_QUERY_TIMEOUT_MS, DEFAULT_YIELD_TIMEOUT_MS, DEFAULT_YIELD_TTL_MS, ENV_DISABLE,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
@@ -525,6 +526,32 @@ impl BuddyClient {
             session: session.to_owned(),
             target,
         })
+    }
+
+    /// Ergonomic v2 helper: emit `BuddyEvent::Express` — a one-shot companion
+    /// gesture and/or speech bubble. Presentation-only: it never changes the
+    /// reduced status and never reports task success.
+    #[inline(always)]
+    pub fn express(
+        &self,
+        session: &str,
+        gesture: BuddyGesture,
+        text: Option<&str>,
+        ttl_ms: Option<u64>,
+    ) -> bool {
+        self.emit_with(|| BuddyEvent::Express {
+            session: session.to_owned(),
+            gesture,
+            text: text.map(str::to_owned),
+            ttl_ms,
+            target: None,
+        })
+    }
+
+    /// Ergonomic v2 helper: emit a speech-bubble-only `BuddyEvent::Express`.
+    #[inline(always)]
+    pub fn say(&self, session: &str, text: &str, ttl_ms: Option<u64>) -> bool {
+        self.express(session, BuddyGesture::Wave, Some(text), ttl_ms)
     }
 
     /// High-level semantic helper: select an object or UI element with an exterior

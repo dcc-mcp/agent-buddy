@@ -16,11 +16,15 @@ from .client import (
     MAX_FRAME_BYTES,
     PROTOCOL_VERSION,
     BuddyClient,
+    BuddyGesture,
+    SEMANTIC_ACTIONS,
+    gesture_for_action,
     BuddyRole,
     BuddySession,
     BuddyStatus,
     CoordSpace,
     DaemonSnapshot,
+    ExpressionState,
     GizmoMode,
     InteractionPhase,
     InteractionState,
@@ -44,6 +48,7 @@ from .client import (
     emit_interaction,
     emit_orav,
     emit_status,
+    express,
     focus,
     get_client,
     make_interaction_click,
@@ -62,6 +67,7 @@ from .client import (
     reset_client,
     resolve_endpoint,
     restore_overlay,
+    say,
     scrub_timeline,
     select_object,
     session,
@@ -85,10 +91,19 @@ def __getattr__(name: str):
     if name in {"ObsPrivacyDirector", "ObsSelectivePrivacyStage", "ObsTransitionPrivacyVeil"}:
         from . import obs_privacy
         return getattr(obs_privacy, name)
+    # Choreography playback is optional: import it only when a consumer asks for it.
+    if name in {"Choreography", "ChoreographyError", "Cue", "play_file", "CHOREOGRAPHY_SCHEMA"}:
+        from . import choreo
+        return getattr(choreo, name)
     raise AttributeError(name)
 
 __all__ = list(_CLIENT_ALL) + [
     "ObsPrivacyDirector",
     "ObsSelectivePrivacyStage",
     "ObsTransitionPrivacyVeil",
+    "CHOREOGRAPHY_SCHEMA",
+    "Choreography",
+    "ChoreographyError",
+    "Cue",
+    "play_file",
 ]

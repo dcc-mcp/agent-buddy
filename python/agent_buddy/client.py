@@ -100,6 +100,146 @@ class InteractionPhase(str, enum.Enum):
     CANCEL = "cancel"
 
 
+class BuddyGesture(str, enum.Enum):
+    """One-shot companion gesture requested through an ``express`` event.
+
+    Presentation only: a gesture never changes the reduced status, never implies
+    task success, and never grants input authority.
+    """
+
+    WAVE = "wave"
+    NOD = "nod"
+    SHAKE = "shake"
+    JUMP = "jump"
+    SPIN = "spin"
+    BOW = "bow"
+    CHEER = "cheer"
+    THINK = "think"
+    LOVE = "love"
+    SHRUG = "shrug"
+    SLEEP = "sleep"
+    WAKE = "wake"
+    ATTENTION = "attention"
+    RUN = "run"
+    DASH = "dash"
+    BRAKE = "brake"
+    SEARCH = "search"
+    CODE = "code"
+    CLICK = "click"
+    DELETE = "delete"
+    CLEAN = "clean"
+    TWEAK = "tweak"
+    KEYFRAME = "keyframe"
+    BUILD = "build"
+    READ = "read"
+    OOPS = "oops"
+    STRETCH = "stretch"
+    YAWN = "yawn"
+
+
+SEMANTIC_ACTIONS: Dict[str, str] = {
+    "search": "search",
+    "web_search": "search",
+    "grep": "search",
+    "find": "search",
+    "lookup": "search",
+    "browse": "read",
+    "open_url": "read",
+    "navigate": "read",
+    "read": "read",
+    "read_file": "read",
+    "inspect": "read",
+    "click": "click",
+    "press": "click",
+    "tap": "click",
+    "select": "click",
+    "type": "code",
+    "edit": "code",
+    "write": "code",
+    "code": "code",
+    "refactor": "code",
+    "run": "run",
+    "execute": "run",
+    "run_script": "run",
+    "launch": "run",
+    "accelerate": "dash",
+    "speed_up": "dash",
+    "batch": "dash",
+    "upload": "dash",
+    "download": "dash",
+    "handoff": "dash",
+    "transfer": "dash",
+    "slow_down": "brake",
+    "settle": "brake",
+    "wait": "brake",
+    "delete": "delete",
+    "remove": "delete",
+    "uninstall": "delete",
+    "discard": "delete",
+    "clean": "clean",
+    "cleanup": "clean",
+    "prune": "clean",
+    "tidy": "clean",
+    "format": "clean",
+    "lint": "clean",
+    "tweak": "tweak",
+    "set_param": "tweak",
+    "adjust": "tweak",
+    "tune": "tweak",
+    "keyframe": "keyframe",
+    "set_key": "keyframe",
+    "animate": "keyframe",
+    "build": "build",
+    "compile": "build",
+    "bake": "build",
+    "render": "build",
+    "simulate": "build",
+    "install": "build",
+    "think": "think",
+    "plan": "think",
+    "reason": "think",
+    "error": "oops",
+    "fail": "oops",
+    "retry": "oops",
+    "oops": "oops",
+    "success": "cheer",
+    "done": "cheer",
+    "complete": "cheer",
+    "rest": "sleep",
+    "sleep": "sleep",
+    "wake": "wake",
+    "resume": "wake",
+    "stretch": "stretch",
+    "warmup": "stretch",
+    "yawn": "yawn",
+    "break": "yawn",
+    "greet": "wave",
+    "hello": "wave",
+    "confirm": "nod",
+    "approve": "nod",
+    "reject": "shake",
+    "deny": "shake",
+    "unsure": "shrug",
+    "ask": "shrug",
+    "thank": "bow",
+    "notify": "attention",
+    "need_input": "attention",
+    "like": "love",
+}
+
+
+def gesture_for_action(verb: str) -> Optional[BuddyGesture]:
+    """Map a semantic verb (``search``, ``delete``, ``keyframe`` ...) to a gesture."""
+    key = verb.strip().lower().replace("-", "_").replace(" ", "_")
+    name = SEMANTIC_ACTIONS.get(key)
+    if name:
+        return BuddyGesture(name)
+    try:  # every gesture name is also a valid verb
+        return BuddyGesture(key)
+    except ValueError:
+        return None
+
+
 class CoordSpace(str, enum.Enum):
     """Coordinate space for ``TargetRef.rect`` and interaction coordinates."""
 
@@ -340,6 +480,29 @@ def make_interaction_relay(
 
 
 @dataclasses.dataclass(frozen=True)
+class ExpressionState:
+    """Active one-shot expression tracked per session by the reducer."""
+
+    gesture: BuddyGesture
+    started_at_ms: int
+    expires_at_ms: int
+    text: Optional[str] = None
+    # Presentation-only aim, kept separate from the session work target.
+    aim: Optional["TargetRef"] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ExpressionState":
+        aim_raw = data.get("aim")
+        return cls(
+            gesture=BuddyGesture(data.get("gesture", "wave")),
+            text=data.get("text"),
+            aim=TargetRef.from_dict(aim_raw) if isinstance(aim_raw, dict) else None,
+            started_at_ms=int(data.get("started_at_ms", 0)),
+            expires_at_ms=int(data.get("expires_at_ms", 0)),
+        )
+
+
+@dataclasses.dataclass(frozen=True)
 class InteractionState:
     kind: Dict[str, Any]
     target: TargetRef
@@ -388,12 +551,14 @@ class SessionSnapshot:
     orav_phase: Optional[OravPhase] = None
     orav_ok: Optional[bool] = None
     active_interaction: Optional[InteractionState] = None
+    expression: Optional[ExpressionState] = None
     target: Optional[TargetRef] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "SessionSnapshot":
         orav_raw = data.get("orav_phase")
         inter_raw = data.get("active_interaction")
+        expr_raw = data.get("expression")
         tgt_raw = data.get("target")
         prog_raw = data.get("progress")
         return cls(
@@ -410,6 +575,11 @@ class SessionSnapshot:
             active_interaction=(
                 InteractionState.from_dict(inter_raw)
                 if isinstance(inter_raw, dict)
+                else None
+            ),
+            expression=(
+                ExpressionState.from_dict(expr_raw)
+                if isinstance(expr_raw, dict)
                 else None
             ),
             target=TargetRef.from_dict(tgt_raw) if isinstance(tgt_raw, dict) else None,
@@ -1957,6 +2127,62 @@ class BuddyClient:
                 event["blur_hwnds"] = blurs
         return self.emit(event)
 
+    def express(
+        self,
+        session: str,
+        gesture: Union[BuddyGesture, str] = BuddyGesture.WAVE,
+        *,
+        text: Optional[str] = None,
+        ttl_ms: Optional[int] = None,
+        target: Optional[TargetLike] = None,
+    ) -> bool:
+        """Ask the companion to perform a one-shot gesture and/or show a speech bubble.
+
+        Presentation only: this never changes the reduced status, never reports
+        task success, and never grants input authority.
+        """
+        if not self._connected:
+            self._maybe_schedule_reconnect()
+            return False
+        gesture_val = gesture.value if isinstance(gesture, BuddyGesture) else str(gesture)
+        event: Dict[str, Any] = {
+            "type": "express",
+            "session": session,
+            "gesture": gesture_val,
+        }
+        if text is not None:
+            event["text"] = str(text)
+        if ttl_ms is not None:
+            event["ttl_ms"] = int(ttl_ms)
+        t_dict = _target_to_dict(target)
+        if t_dict is not None:
+            event["target"] = t_dict
+        return self.emit(event)
+
+    def say(self, session: str, text: str, *, ttl_ms: Optional[int] = None) -> bool:
+        """Show a speech bubble above the companion (shorthand for ``express``)."""
+        if not text:
+            return False
+        return self.express(session, BuddyGesture.WAVE, text=text, ttl_ms=ttl_ms)
+
+    def act(
+        self,
+        session: str,
+        verb: str,
+        *,
+        text: Optional[str] = None,
+        ttl_ms: Optional[int] = None,
+        target: Optional[TargetLike] = None,
+    ) -> bool:
+        """Show the body language for a semantic work verb (``search``, ``delete`` ...).
+
+        Unknown verbs return ``False`` without emitting anything. Presentation only.
+        """
+        gesture = gesture_for_action(verb)
+        if gesture is None:
+            return False
+        return self.express(session, gesture, text=text, ttl_ms=ttl_ms, target=target)
+
     # ------------------------------------------------------------------
     # High-level ergonomic DCC visual interaction helpers (RFC-0002 v2+)
     # ------------------------------------------------------------------
@@ -2575,6 +2801,27 @@ def spotlight(
     return get_client().spotlight(active, focus_hwnd=focus_hwnd, blur_hwnds=blur_hwnds)
 
 
+def express(
+    session: str,
+    gesture: Union[BuddyGesture, str] = BuddyGesture.WAVE,
+    *,
+    text: Optional[str] = None,
+    ttl_ms: Optional[int] = None,
+    target: Optional[TargetLike] = None,
+) -> bool:
+    return get_client().express(
+        session, gesture, text=text, ttl_ms=ttl_ms, target=target
+    )
+
+
+def say(session: str, text: str, *, ttl_ms: Optional[int] = None) -> bool:
+    return get_client().say(session, text, ttl_ms=ttl_ms)
+
+
+def act(session: str, verb: str, *, text: Optional[str] = None, ttl_ms: Optional[int] = None, target: Optional[TargetLike] = None) -> bool:
+    return get_client().act(session, verb, text=text, ttl_ms=ttl_ms, target=target)
+
+
 def select_object(
     session: str,
     target: Optional[TargetLike],
@@ -2804,6 +3051,7 @@ def ping(*, timeout_ms: int = DEFAULT_QUERY_TIMEOUT_MS) -> Optional[PongAck]:
 
 __all__ = [
     "BuddyClient",
+    "BuddyGesture",
     "BuddyRole",
     "BuddySession",
     "BuddyStatus",
@@ -2815,6 +3063,7 @@ __all__ = [
     "DEFAULT_YIELD_TTL_MS",
     "ENV_DISABLE",
     "ENV_ENDPOINT",
+    "ExpressionState",
     "GizmoMode",
     "InteractionPhase",
     "InteractionState",
@@ -2839,6 +3088,7 @@ __all__ = [
     "emit_interaction",
     "emit_orav",
     "emit_status",
+    "express",
     "focus",
     "get_client",
     "make_interaction_click",
@@ -2857,6 +3107,7 @@ __all__ = [
     "reset_client",
     "resolve_endpoint",
     "restore_overlay",
+    "say",
     "scrub_timeline",
     "select_object",
     "session",

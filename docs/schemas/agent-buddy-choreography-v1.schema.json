@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dcc-mcp/agent-buddy/docs/schemas/agent-buddy-choreography-v1.schema.json",
+  "title": "Agent Buddy companion choreography",
+  "description": "A deterministic, time-ordered list of Agent Buddy v2 events for demo and showcase recordings. Playing a choreography only emits presentation events; it never clicks, types, captures, or reports a task result.",
+  "type": "object",
+  "required": ["cues"],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "agent-buddy.choreography.v1"
+    },
+    "name": { "type": "string", "description": "Human-readable title." },
+    "duration_ms": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Optional total playback length; playback otherwise ends at the last cue."
+    },
+    "cues": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "required": ["at_ms", "event"],
+        "properties": {
+          "at_ms": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 3600000,
+            "description": "Offset from the start of playback, in milliseconds."
+          },
+          "note": { "type": "string", "description": "Annotation for the recorder or reviewer." },
+          "event": { "$ref": "#/$defs/buddyEvent" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "targetRef": {
+      "type": "object",
+      "properties": {
+        "pid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "hwnd": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+        "app": { "type": "string" },
+        "rect": {
+          "type": "object",
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number" },
+            "height": { "type": "number" }
+          }
+        },
+        "element_ref": { "type": "string" },
+        "label": { "type": "string" },
+        "coord_space": {
+          "type": "string",
+          "enum": ["screen_physical", "screen_logical", "window_normalized"]
+        },
+        "anchor": { "type": "string" }
+      }
+    },
+    "interactionKind": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "type",
+            "click",
+            "long_press",
+            "drag",
+            "scrub",
+            "gizmo_transform",
+            "marquee_select",
+            "relay"
+          ]
+        },
+        "text_len": { "type": "integer", "minimum": 0 },
+        "button": { "type": "string" },
+        "hold_ms": { "type": "integer", "minimum": 0 },
+        "from": { "type": "object" },
+        "to": { "type": "object" },
+        "value": { "type": "number" },
+        "mode": { "type": "string", "enum": ["translate", "rotate", "scale"] },
+        "axis": { "type": "string" },
+        "delta": { "type": "string" },
+        "shape": { "type": "string", "enum": ["box", "lasso"] },
+        "from_app": { "type": "string" },
+        "to_app": { "type": "string" },
+        "asset_kind": { "type": "string" }
+      }
+    },
+    "buddyEvent": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "session_start",
+            "session_end",
+            "status",
+            "interaction",
+            "orav",
+            "focus",
+            "spotlight",
+            "express"
+          ]
+        },
+        "session": { "type": "string" },
+        "role": {
+          "type": "string",
+          "enum": ["lead", "model", "rig", "skin", "anim", "param", "lookdev", "code"]
+        },
+        "parent": { "type": ["string", "null"] },
+        "label": { "type": "string" },
+        "dcc_type": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["idle", "capture", "search", "busy", "connecting", "done", "failed"]
+        },
+        "detail": { "type": "string" },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+        "phase": { "type": "string", "enum": ["begin", "update", "end", "cancel"] },
+        "ok": { "type": "boolean" },
+        "gesture": {
+          "type": "string",
+          "enum": [
+            "wave",
+            "nod",
+            "shake",
+            "jump",
+            "spin",
+            "bow",
+            "cheer",
+            "think",
+            "love",
+            "shrug",
+            "sleep",
+            "wake",
+            "attention",
+            "run",
+            "dash",
+            "brake",
+            "search",
+            "code",
+            "click",
+            "delete",
+            "clean",
+            "tweak",
+            "keyframe",
+            "build",
+            "read",
+            "oops",
+            "stretch",
+            "yawn"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 96,
+          "description": "Speech-bubble text for an `express` cue."
+        },
+        "ttl_ms": { "type": "integer", "minimum": 0, "maximum": 15000 },
+        "active": { "type": "boolean" },
+        "focus_hwnd": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+        "blur_hwnds": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 } },
+        "kind": { "$ref": "#/$defs/interactionKind" },
+        "target": { "$ref": "#/$defs/targetRef" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "spotlight" } }, "required": ["type"] },
+          "else": { "required": ["session"] }
+        }
+      ]
+    }
+  }
+}

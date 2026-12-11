@@ -43,6 +43,13 @@ build-feedback:
 test-python:
     vx python -m unittest discover -s python/tests -v
 
+# Cross-SDK + skin CLI checks against a freshly built headless daemon (no GUI needed).
+test-sdk:
+    vx cargo build -p agent-buddy-daemon
+    vx python scripts/test_downstream.py --daemon target/debug/agent-buddy-daemon
+    vx python scripts/test_skins_cli.py --bin target/debug/agent-buddy-daemon
+    npm --prefix js test
+
 # Run headless no-op latency benchmark (< 2 ns target)
 bench:
     vx cargo bench -p agent-buddy-client --bench noop_emit

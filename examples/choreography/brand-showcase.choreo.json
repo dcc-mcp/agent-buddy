@@ -1,0 +1,112 @@
+{
+  "schema": "agent-buddy.choreography.v1",
+  "name": "Brand companion showcase",
+  "duration_ms": 9000,
+  "cues": [
+    {
+      "at_ms": 0,
+      "note": "Lead companion arrives on the desktop stage",
+      "event": {
+        "type": "session_start",
+        "session": "lead",
+        "role": "lead",
+        "label": "Studio Lead",
+        "parent": null
+      }
+    },
+    {
+      "at_ms": 400,
+      "note": "Looking for the target application",
+      "event": { "type": "status", "session": "lead", "status": "search", "detail": "Finding Blender" }
+    },
+    {
+      "at_ms": 1200,
+      "note": "Closed-loop observe phase drives a scan sweep",
+      "event": { "type": "orav", "session": "lead", "phase": "observe" }
+    },
+    {
+      "at_ms": 2000,
+      "note": "Specialist dispatched under the lead",
+      "event": {
+        "type": "session_start",
+        "session": "modeler",
+        "role": "model",
+        "label": "Modeler",
+        "parent": "lead"
+      }
+    },
+    {
+      "at_ms": 2400,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "busy",
+        "detail": "Blocking out the hero mesh",
+        "progress": 0.35
+      }
+    },
+    {
+      "at_ms": 3200,
+      "note": "Attributed click on a real UI element",
+      "event": {
+        "type": "interaction",
+        "session": "modeler",
+        "kind": { "kind": "click", "button": "left" },
+        "target": { "label": "Add Cube", "coord_space": "window_normalized", "rect": { "x": 0.2, "y": 0.3, "width": 0.08, "height": 0.05 } },
+        "phase": "begin"
+      }
+    },
+    {
+      "at_ms": 3900,
+      "event": {
+        "type": "interaction",
+        "session": "modeler",
+        "kind": { "kind": "click", "button": "left" },
+        "target": { "label": "Add Cube", "coord_space": "window_normalized", "rect": { "x": 0.2, "y": 0.3, "width": 0.08, "height": 0.05 } },
+        "phase": "end"
+      }
+    },
+    {
+      "at_ms": 4600,
+      "note": "Speech bubble from the producer",
+      "event": {
+        "type": "express",
+        "session": "lead",
+        "gesture": "think",
+        "text": "Checking the topology…"
+      }
+    },
+    {
+      "at_ms": 5600,
+      "event": {
+        "type": "status",
+        "session": "modeler",
+        "status": "done",
+        "detail": "Hero mesh blocked out"
+      }
+    },
+    {
+      "at_ms": 6000,
+      "note": "Celebration gesture with a bubble",
+      "event": {
+        "type": "express",
+        "session": "modeler",
+        "gesture": "cheer",
+        "text": "Mesh ready!"
+      }
+    },
+    {
+      "at_ms": 7200,
+      "note": "Verified readback closes the loop",
+      "event": { "type": "orav", "session": "lead", "phase": "verify", "ok": true }
+    },
+    {
+      "at_ms": 8000,
+      "event": { "type": "express", "session": "lead", "gesture": "wave", "text": "All done." }
+    },
+    {
+      "at_ms": 8800,
+      "event": { "type": "session_end", "session": "modeler" }
+    }
+  ]
+}

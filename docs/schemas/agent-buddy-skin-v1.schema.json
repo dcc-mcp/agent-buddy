@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dcc-mcp/agent-buddy/docs/schemas/agent-buddy-skin-v1.schema.json",
+  "title": "Agent Buddy companion skin pack",
+  "description": "Declarative companion skin. Every object field is optional and defaults to the built-in Voxy pack, so a partial pack is valid. All bounds are enforced fail-closed by SwarmSkinSpec::normalized(); out-of-range numbers are clamped and unsafe sources are dropped rather than rejecting the pack.",
+  "type": "object",
+  "required": ["id", "name"],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "enum": ["agent-buddy.skin.v1", "dcc-cua.skin.v1", "dcc-buddy.skin.v1"],
+      "default": "dcc-cua.skin.v1",
+      "description": "Contract version gate. `agent-buddy.skin.v1` is the canonical spelling; the legacy names stay accepted."
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "Stable machine identifier, e.g. `studio.my-agent`."
+    },
+    "name": { "type": "string", "maxLength": 48, "description": "Display name." },
+    "author": { "type": "string", "maxLength": 64 },
+    "version": { "type": "string", "maxLength": 32 },
+
+    "body_shape": {
+      "type": "string",
+      "enum": [
+        "voxy_subd",
+        "hexie_protocol",
+        "nody_bezier",
+        "orb_bot",
+        "diamond_prism",
+        "custom_sprite",
+        "sprite_atlas",
+        "goop_cat",
+        "classic_pointer"
+      ],
+      "default": "voxy_subd",
+      "description": "Parametric SDF silhouette, or `custom_sprite` / `sprite_atlas` to render your own artwork."
+    },
+
+    "palette": {
+      "type": "object",
+      "properties": {
+        "primary": { "$ref": "#/$defs/hex", "description": "Body identity color." },
+        "secondary": { "$ref": "#/$defs/hex", "description": "Bevel / shadow color." },
+        "accent": { "$ref": "#/$defs/hex" },
+        "navy": { "$ref": "#/$defs/hex" },
+        "eye": { "$ref": "#/$defs/hex" },
+        "pupil": { "$ref": "#/$defs/hex" },
+        "blush": { "$ref": "#/$defs/hex" },
+        "tab": { "$ref": "#/$defs/hex" },
+        "success": { "$ref": "#/$defs/hex" },
+        "warn": { "$ref": "#/$defs/hex" },
+        "swarm_palette": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/hex" },
+          "description": "Per-agent colors for multi-agent swarms."
+        },
+        "role_colors": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/hex" },
+          "description": "Role key (`lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`) to color."
+        }
+      }
+    },
+
+    "geometry": {
+      "type": "object",
+      "properties": {
+        "subd_idle": { "type": "number", "minimum": 0.08, "maximum": 0.92 },
+        "subd_work": { "type": "number", "minimum": 0.08, "maximum": 0.92 },
+        "bevel_depth": { "type": "number", "minimum": 0, "maximum": 0.35 },
+        "eye_style": { "type": "string", "enum": ["voxel_square", "pill", "visor"] },
+        "smin_pair_k": { "type": "number", "minimum": 0, "maximum": 1.2 },
+        "smin_latch_k": { "type": "number", "minimum": 0, "maximum": 1.2 },
+        "breathing_amp": { "type": "number", "minimum": 0, "maximum": 0.08 },
+        "stretch_max": { "type": "number", "minimum": 0, "maximum": 0.4 },
+        "zero_halo": { "type": "boolean", "default": true }
+      }
+    },
+
+    "particles": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["voxels", "vertex_node", "bezier_handles", "none"] },
+        "count": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "orbit_speed": { "type": "number", "minimum": 0, "maximum": 8 }
+      }
+    },
+
+    "swarm_split": {
+      "type": "object",
+      "properties": {
+        "mother_radius": { "type": "number", "minimum": 12, "maximum": 40 },
+        "sub_agent_radius": { "type": "number", "minimum": 10, "maximum": 32 },
+        "inherit_body_shape": { "type": "boolean", "default": true }
+      }
+    },
+
+    "motion": {
+      "type": "object",
+      "properties": {
+        "idle_animation": {
+          "type": "string",
+          "enum": ["orbital_hover", "figure8_float", "bouncy_hop", "gentle_bob", "still"]
+        },
+        "celebrate_animation": {
+          "type": "string",
+          "enum": ["confetti_hop", "ring_burst", "halo_spin", "sparkle_rise", "none"]
+        },
+        "hover_amp": { "type": "number", "minimum": 0, "maximum": 2.5 },
+        "hop_height": { "type": "number", "minimum": 0, "maximum": 2.5 },
+        "gaze_strength": { "type": "number", "minimum": 0, "maximum": 2 },
+        "gaze_ticks": { "type": "boolean", "default": true },
+        "eye_catchlight": { "type": "boolean", "default": true },
+        "focused_brows": { "type": "boolean", "default": true },
+        "blink_interval_secs": { "type": "number", "minimum": 0, "maximum": 12 },
+        "spring_omega": { "type": "number", "minimum": 8, "maximum": 48 },
+        "pulse_pop_scale": { "type": "number", "minimum": 0, "maximum": 0.35 }
+      }
+    },
+
+    "effects": {
+      "type": "object",
+      "properties": {
+        "click_burst": { "type": "string", "enum": ["voxels", "rings", "sparks", "stars", "none"] },
+        "celebrate_colors": { "type": "array", "items": { "$ref": "#/$defs/hex" }, "maxItems": 8 },
+        "celebrate_count": { "type": "integer", "minimum": 0, "maximum": 12 },
+        "done_badge": { "type": "string", "enum": ["check_orb", "star_orb", "halo_ring", "none"] },
+        "aura_style": { "type": "string", "enum": ["adaptive", "ring", "corners", "none"] },
+        "show_label_pill": { "type": "boolean", "default": true },
+        "pill_bg": { "$ref": "#/$defs/hex" },
+        "pill_text": { "$ref": "#/$defs/hex" },
+        "impression_overrides": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "color": { "$ref": "#/$defs/hex" },
+              "badge": { "type": "string", "maxLength": 40 },
+              "radius_scale": { "type": "number", "minimum": 0.5, "maximum": 2 }
+            }
+          },
+          "description": "Bind a color, badge, and size multiplier to a signal impression or modifier key."
+        },
+        "fx_layers": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "Composable decorative FX elements drawn around the body, gated by impression and/or mood.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "when_impressions": { "type": "array", "items": { "type": "string" }, "maxItems": 8 },
+              "when_moods": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["idle", "look", "work", "happy", "shy", "blink", "warn"]
+                },
+                "maxItems": 8
+              },
+              "element": {
+                "type": "object",
+                "properties": {
+                  "shape": {
+                    "type": "string",
+                    "enum": [
+                      "ring",
+                      "star",
+                      "orbiter",
+                      "spark_burst",
+                      "halo",
+                      "scanline",
+                      "badge_dot",
+                      "diamond"
+                    ]
+                  },
+                  "motion": {
+                    "type": "string",
+                    "enum": ["static", "pulse", "orbit", "rise", "sweep", "flash"]
+                  },
+                  "layer": { "type": "string", "enum": ["foreground", "background"] },
+                  "color": { "$ref": "#/$defs/hex" },
+                  "radius_ratio": { "type": "number", "minimum": 0.15, "maximum": 3.2 },
+                  "speed": { "type": "number", "minimum": 0.1, "maximum": 8 },
+                  "count": { "type": "integer", "minimum": 1, "maximum": 16 },
+                  "opacity": { "type": "number", "minimum": 0.05, "maximum": 1 },
+                  "offset": {
+                    "type": "array",
+                    "items": { "type": "number", "minimum": -4, "maximum": 4 },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+
+    "pet": {
+      "type": "object",
+      "description": "Autonomous desktop-pet behaviors. Presentation only: they never change the reduced status, never imply task success, and never grant input authority.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "sleep_after_secs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3600,
+          "default": 45,
+          "description": "Seconds of continuous idle before the companion dozes off; 0 disables sleeping."
+        },
+        "gaze_follows_cursor": { "type": "boolean", "default": true },
+        "react_to_petting": { "type": "boolean", "default": true },
+        "speech_bubble": { "type": "boolean", "default": true },
+        "gestures": { "type": "boolean", "default": true },
+        "idle_look_around": { "type": "boolean", "default": true }
+      }
+    },
+
+    "brand": {
+      "type": "object",
+      "description": "Brand identity carried by the pack so a studio or product can ship its own companion.",
+      "properties": {
+        "organization": { "type": "string", "maxLength": 48 },
+        "tagline": { "type": "string", "maxLength": 48 },
+        "hud_title": { "type": "string", "maxLength": 96 },
+        "logo": { "$ref": "#/$defs/spriteSource" },
+        "homepage": { "type": "string", "maxLength": 256 }
+      }
+    },
+
+    "sprites": {
+      "type": "object",
+      "description": "Bring-your-own-agent sprite pack (use with `body_shape: \"custom_sprite\"`).",
+      "properties": {
+        "idle": { "$ref": "#/$defs/spriteSource" },
+        "work": { "$ref": "#/$defs/spriteSource" },
+        "look": { "$ref": "#/$defs/spriteSource" },
+        "happy": { "$ref": "#/$defs/spriteSource" },
+        "warn": { "$ref": "#/$defs/spriteSource" },
+        "flip_with_gaze": { "type": "boolean", "default": true },
+        "accent_ring": { "type": "boolean", "default": true },
+        "scale": { "type": "number", "minimum": 0.5, "maximum": 2 }
+      }
+    },
+
+    "sprite_atlas": {
+      "type": "object",
+      "description": "Multi-frame animated spritesheet (use with `body_shape: \"sprite_atlas\"`). Directly compatible with Codex Pet v1/v2 packages.",
+      "required": ["image"],
+      "properties": {
+        "format": { "type": "string", "enum": ["codex_v1", "codex_v2", "custom_grid"] },
+        "image": { "$ref": "#/$defs/atlasSource" },
+        "cols": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "fps": { "type": "number", "minimum": 1, "maximum": 30 },
+        "scale": { "type": "number", "minimum": 0.5, "maximum": 2.5 },
+        "accent_ring": { "type": "boolean" },
+        "states": {
+          "type": "object",
+          "maxProperties": 24,
+          "additionalProperties": {
+            "type": "object",
+            "required": ["row", "frames"],
+            "properties": {
+              "row": { "type": "integer", "minimum": 0, "maximum": 31 },
+              "frames": { "type": "integer", "minimum": 1, "maximum": 32 }
+            }
+          }
+        }
+      }
+    }
+  },
+
+  "$defs": {
+    "hex": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "description": "sRGB color in #RRGGBB form. Non-hex values fail closed and are dropped."
+    },
+    "spriteSource": {
+      "type": "string",
+      "description": "Bounded `data:image/png;base64,...` (or `data:image/webp;base64,...`) URI at most 256 KiB encoded and 256x256 px, or a safe relative `.png` path beside the skin JSON. Remote URLs, absolute paths, drive prefixes, and `..` traversal are always rejected.",
+      "maxLength": 262144
+    },
+    "atlasSource": {
+      "type": "string",
+      "description": "Bounded `data:image/png;base64,...` or `data:image/webp;base64,...` URI at most 4 MiB encoded and 4096x4096 px, or a safe relative `.png` / `.webp` path. Remote URLs, absolute paths, and `..` traversal are always rejected.",
+      "maxLength": 4194304
+    }
+  }
+}
