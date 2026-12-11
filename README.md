@@ -45,6 +45,8 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 
 Verify that the companion observes the exact CUA host session you are driving with `status --target`. The request is echoed in `status --json` as `session_binding`, but the authoritative result is `binding_verification`: the daemon compares every supplied field against the session target it reports, and only `matched` confirms the link. There are four results — `not_requested`, `matched`, `mismatch`, and `unverifiable`. Echoing the query flags alone is never reported as a match, and an unreachable daemon yields `unverifiable`. `hwnd` accepts a `0x`-prefixed hex or decimal value; `pid` must fit in `u32` (out-of-range values are rejected).
 
+The `app` field is compared strictly against the daemon-reported application name when one is present; a different name, or any differing `pid`/`hwnd`, is a `mismatch`. Some hosts (for example a browser CUA task) do not report an application name in the daemon snapshot. In that case a request that also supplies `session` and/or `pid`/`hwnd` can still `matched`: the `matched` result carries `app_unavailable: true` to explain that `app` could not be checked and the link was confirmed on the remaining daemon-reported fields. An `app`-only query with no daemon app name and no other field remains a `mismatch`, never a match from flags alone. The semantics are also published in `agent-buddy manifest` under `session_binding.match_semantics`.
+
 ```sh
 agent-buddy status --json --target session=cua-42,pid=1234,hwnd=0x1A2B,app=maya
 ```
@@ -61,6 +63,19 @@ agent-buddy status --json --target session=cua-42,pid=1234,hwnd=0x1A2B,app=maya
   "binding_verification": {
     "result": "matched",
     "observed_target": { "pid": 1234, "hwnd": 6699, "app": "maya" }
+  }
+}
+```
+
+When the daemon reports no application name (common for browser CUA tasks), the same query still matches on `session`/`pid`/`hwnd` and explains the skipped field:
+
+```json
+{
+  "running": true,
+  "binding_verification": {
+    "result": "matched",
+    "observed_target": { "pid": 1234, "hwnd": 6699 },
+    "app_unavailable": true
   }
 }
 ```

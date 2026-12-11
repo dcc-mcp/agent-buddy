@@ -87,6 +87,12 @@ pub enum BindingVerification {
     Matched {
         /// Target as reported by the daemon (never echoed from the query flags).
         observed_target: TargetRef,
+        /// True when the caller requested `app` but the daemon snapshot carried
+        /// no application name. The match then rests on the daemon-reported
+        /// session and pid/window handle; a daemon-reported *different* app is
+        /// still a mismatch.
+        #[serde(default, skip_serializing_if = "is_false")]
+        app_unavailable: bool,
     },
     /// The daemon is reachable but reported no evidence for the requested target.
     Mismatch {
@@ -101,6 +107,10 @@ pub enum BindingVerification {
         /// Why the daemon state could not be obtained.
         reason: String,
     },
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Compare requested fields against the daemon-reported target for a session.
@@ -130,8 +140,9 @@ fn verify_binding(
         };
         return match observe_target(entry) {
             Some(observed) => match compare_target(requested, observed) {
-                Ok(()) => BindingVerification::Matched {
+                Ok(app_unavailable) => BindingVerification::Matched {
                     observed_target: observed.clone(),
+                    app_unavailable,
                 },
                 Err(reason) => BindingVerification::Mismatch {
                     reason,
@@ -148,8 +159,9 @@ fn verify_binding(
     // remaining source of daemon-reported target evidence.
     match snapshot.active_focus.as_ref() {
         Some(observed) => match compare_target(requested, observed) {
-            Ok(()) => BindingVerification::Matched {
+            Ok(app_unavailable) => BindingVerification::Matched {
                 observed_target: observed.clone(),
+                app_unavailable,
             },
             Err(reason) => BindingVerification::Mismatch {
                 reason,
@@ -178,9 +190,15 @@ fn observe_target(entry: &SessionSnapshot) -> Option<&TargetRef> {
         .or(entry.target.as_ref())
 }
 
-/// Strictly compare every field the caller supplied with the daemon-reported
-/// target; missing or differing evidence is a mismatch, never a match.
-fn compare_target(requested: &SessionBinding, observed: &TargetRef) -> Result<(), String> {
+/// Compare every field the caller supplied with the daemon-reported target.
+///
+/// Returns `Ok(app_unavailable)`: true when the caller asked for `app` but the
+/// daemon carried no application name. Such a request can still be confirmed
+/// from stronger evidence (the daemon-reported session plus pid/window handle),
+/// so the absence is reported as `app_unavailable` instead of a mismatch. A
+/// daemon that *does* name a different app remains a strict mismatch, as does
+/// any differing pid or window handle.
+fn compare_target(requested: &SessionBinding, observed: &TargetRef) -> Result<bool, String> {
     if let Some(pid) = requested.pid
         && observed.pid != Some(pid)
     {
@@ -197,15 +215,27 @@ fn compare_target(requested: &SessionBinding, observed: &TargetRef) -> Result<()
             observed.hwnd
         ));
     }
-    if let Some(app) = &requested.app
-        && observed.app.as_deref() != Some(app.as_str())
-    {
-        return Err(format!(
-            "app mismatch: requested {app}, daemon reports {:?}",
-            observed.app
-        ));
+    match (&requested.app, observed.app.as_deref()) {
+        // A different daemon-reported app is a real mismatch.
+        (Some(app), Some(observed_app)) if app != observed_app => Err(format!(
+            "app mismatch: requested {app}, daemon reports {observed_app:?}"
+        )),
+        // The daemon omitted the app name: do not treat None as a mismatch,
+        // but only confirm the link when stronger evidence was supplied
+        // (session and/or pid/window). An `app`-only request has nothing else
+        // to verify and must not become a match from flags alone.
+        (Some(_), None)
+            if requested.session.is_some()
+                || requested.pid.is_some()
+                || requested.hwnd.is_some() =>
+        {
+            Ok(true)
+        }
+        (Some(app), None) => Err(format!(
+            "app mismatch: requested {app}, daemon reports no app and no other target field to verify"
+        )),
+        _ => Ok(false),
     }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -642,6 +672,11 @@ pub fn manifest_json() -> serde_json::Value {
             "verification_field": "binding_verification",
             "target_fields": ["session", "pid", "hwnd", "app"],
             "verification_results": ["not_requested", "matched", "mismatch", "unverifiable"],
+            "match_semantics": {
+                "source": "daemon snapshot target only; query flags are never treated as a match on their own",
+                "missing_app": "when app is requested but the daemon reports no application name, a match on session + pid + hwnd still succeeds and the matched result carries app_unavailable: true",
+                "mismatch": "any daemon-reported pid/hwnd/app that differs from the request is a mismatch"
+            },
         }
     })
 }
@@ -752,7 +787,13 @@ fn print_help(bin_name: &str) {
         request as session_binding and reports the daemon-derived result in binding_verification\n    \
         (not_requested | matched | mismatch | unverifiable); only matched confirms the link.\n    \
         A request is never treated as matched from flags alone; an unreachable daemon yields\n    \
-        unverifiable. hwnd accepts `0x`-prefixed hex or decimal; pid must be <= 4294967295.\n    \
+        unverifiable. Each supplied field is compared strictly against the daemon-reported target;\n    \
+        if `app` is given but the daemon reports no application name, verification falls back to the\n    \
+        daemon-reported session + pid + hwnd and the JSON result carries app_unavailable: true. A\n    \
+        daemon that names a different app, or any differing pid/hwnd, remains a mismatch. An\n    \
+        `app`-only query with no daemon app name and no other field is a mismatch, never a match\n    \
+        from flags alone.\n    \
+        hwnd accepts `0x`-prefixed hex or decimal; pid must be <= 4294967295.\n    \
         Invalid enum values list these candidates.\n\n\
         CONFIGURATION:\n    \
         AGENT_BUDDY_ENDPOINT (native pipe or Unix socket), AGENT_BUDDY_HTTP_ADDR (read-only HTTP),\n    \
@@ -1064,8 +1105,17 @@ fn run_status_with_installed_version_in(
 fn print_binding_verification(verification: &BindingVerification) {
     match verification {
         BindingVerification::NotRequested => {}
-        BindingVerification::Matched { observed_target } => {
-            println!("session binding: MATCH (daemon target: {observed_target:?})");
+        BindingVerification::Matched {
+            observed_target,
+            app_unavailable,
+        } => {
+            if *app_unavailable {
+                println!(
+                    "session binding: MATCH (daemon target: {observed_target:?}; app_unavailable: daemon reported no app name, matched on session/pid/window)"
+                );
+            } else {
+                println!("session binding: MATCH (daemon target: {observed_target:?})");
+            }
         }
         BindingVerification::Mismatch {
             reason,
@@ -1798,6 +1848,13 @@ mod tests {
             m["session_binding"]["verification_field"],
             "binding_verification"
         );
+        // `app` matching semantics are documented for tool consumers.
+        assert!(
+            m["session_binding"]["match_semantics"]["missing_app"]
+                .as_str()
+                .unwrap()
+                .contains("app_unavailable")
+        );
     }
 
     #[test]
@@ -1975,7 +2032,8 @@ mod tests {
         assert_eq!(
             verification,
             BindingVerification::Matched {
-                observed_target: daemon_target.clone()
+                observed_target: daemon_target.clone(),
+                app_unavailable: false,
             }
         );
 
@@ -2061,9 +2119,127 @@ mod tests {
         assert_eq!(
             verify_binding(Some(&own_session), Some(&snapshot)),
             BindingVerification::Matched {
-                observed_target: b_target
+                observed_target: b_target,
+                app_unavailable: false,
             }
         );
+    }
+
+    #[test]
+    fn missing_daemon_app_still_matches_on_session_pid_and_hwnd() {
+        // Reproduces the CUA case: a live dcc-cua browser session reports a
+        // precise pid/window but no application name in the daemon snapshot.
+        let daemon_target = TargetRef {
+            pid: Some(1234),
+            hwnd: Some(0x1A2B),
+            app: None,
+            ..Default::default()
+        };
+        let snapshot = snapshot_with_target("mcp-task-cua-1", daemon_target.clone());
+        let request = SessionBinding {
+            session: Some("mcp-task-cua-1".to_owned()),
+            pid: Some(1234),
+            hwnd: Some(0x1A2B),
+            app: Some("chrome".to_owned()),
+        };
+
+        assert_eq!(
+            verify_binding(Some(&request), Some(&snapshot)),
+            BindingVerification::Matched {
+                observed_target: daemon_target,
+                app_unavailable: true,
+            }
+        );
+
+        // The matched JSON result surfaces the explanation and omits the flag
+        // for ordinary matches, keeping the existing payload shape stable.
+        let json = serde_json::to_value(verify_binding(Some(&request), Some(&snapshot))).unwrap();
+        assert_eq!(json["result"], "matched");
+        assert_eq!(json["app_unavailable"], true);
+        assert!(json["observed_target"]["app"].is_null());
+
+        let no_app_request = SessionBinding {
+            app: None,
+            ..request.clone()
+        };
+        let json =
+            serde_json::to_value(verify_binding(Some(&no_app_request), Some(&snapshot))).unwrap();
+        assert_eq!(json["result"], "matched");
+        assert!(json.get("app_unavailable").is_none());
+    }
+
+    #[test]
+    fn daemon_app_when_present_is_still_compared_strictly() {
+        // A daemon that DOES name an app must still reject a different one;
+        // app_unavailable is only for a daemon that reports no app at all.
+        let daemon_target = TargetRef {
+            pid: Some(1234),
+            hwnd: Some(0x1A2B),
+            app: Some("firefox".to_owned()),
+            ..Default::default()
+        };
+        let snapshot = snapshot_with_target("mcp-task-cua-1", daemon_target);
+        let request = SessionBinding {
+            session: Some("mcp-task-cua-1".to_owned()),
+            pid: Some(1234),
+            hwnd: Some(0x1A2B),
+            app: Some("chrome".to_owned()),
+        };
+        let verification = verify_binding(Some(&request), Some(&snapshot));
+        assert!(matches!(verification, BindingVerification::Mismatch { .. }));
+        assert!(matches!(
+            verification,
+            BindingVerification::Mismatch { ref reason, .. } if reason.contains("app mismatch")
+        ));
+
+        // A pid/window difference remains a mismatch even though app is absent.
+        let snapshot = snapshot_with_target(
+            "mcp-task-cua-1",
+            TargetRef {
+                pid: Some(1234),
+                hwnd: Some(0x1A2B),
+                app: None,
+                ..Default::default()
+            },
+        );
+        let wrong_pid = SessionBinding {
+            pid: Some(9999),
+            ..request
+        };
+        assert!(matches!(
+            verify_binding(Some(&wrong_pid), Some(&snapshot)),
+            BindingVerification::Mismatch { .. }
+        ));
+    }
+
+    #[test]
+    fn app_only_request_without_daemon_app_is_not_a_match() {
+        // There must be no match from flags alone: app-only with no reported
+        // app and no pid/hwnd evidence cannot confirm a binding.
+        let mut snapshot = snapshot_with_target(
+            "mcp-task-cua-1",
+            TargetRef {
+                pid: Some(1234),
+                hwnd: Some(0x1A2B),
+                app: None,
+                ..Default::default()
+            },
+        );
+        // No session requested: compare against the daemon-wide active focus.
+        snapshot.active_focus = Some(TargetRef {
+            pid: Some(1234),
+            hwnd: Some(0x1A2B),
+            app: None,
+            ..Default::default()
+        });
+        let app_only = SessionBinding {
+            app: Some("chrome".to_owned()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            verify_binding(Some(&app_only), Some(&snapshot)),
+            BindingVerification::Mismatch { .. }
+        ));
     }
 
     #[test]
@@ -2296,6 +2472,85 @@ mod tests {
         assert_eq!(pong.pong, 9);
         assert_eq!(pong.protocol_version, 2);
         assert_eq!(pong.http_addr.as_deref(), Some("127.0.0.1:9770"));
+    }
+
+    #[test]
+    fn cua_session_without_daemon_app_matches_with_app_in_target() {
+        // End-to-end reproduction of the reported CUA case: a live session
+        // started by a browser task reports a precise pid/window in its target
+        // but no application name. `status --target ...app=chrome` used to be
+        // judged `mismatch: app mismatch: requested chrome, daemon reports None`.
+        let renderer = Arc::new(HeadlessRenderer::new());
+        let core = DaemonCore::new(renderer);
+
+        // Feed the daemon a session-scoped target with session, pid and hwnd but
+        // no app, exactly as the daemon snapshot reports for the CUA task.
+        let start = BuddyCommand::emit(BuddyEvent::SessionStart {
+            session: "mcp-task-cua-1".into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "CUA browser".into(),
+            dcc_type: None,
+            target: None,
+        })
+        .to_jsonl()
+        .unwrap();
+        assert_eq!(core.handle_jsonl(&start).unwrap(), None);
+
+        let target_cmd = BuddyCommand::emit(BuddyEvent::Status {
+            session: "mcp-task-cua-1".into(),
+            status: BuddyStatus::Done,
+            detail: None,
+            progress: None,
+            target: Some(TargetRef {
+                pid: Some(1234),
+                hwnd: Some(0x1A2B),
+                app: None,
+                ..Default::default()
+            }),
+        })
+        .to_jsonl()
+        .unwrap();
+        assert_eq!(core.handle_jsonl(&target_cmd).unwrap(), None);
+
+        let snapshot = core.snapshot(None);
+        let session = snapshot
+            .sessions
+            .iter()
+            .find(|s| s.session == "mcp-task-cua-1")
+            .expect("session present in daemon snapshot");
+        assert_eq!(session.status, BuddyStatus::Done);
+        assert_eq!(
+            observe_target(session).and_then(|t| t.pid),
+            Some(1234),
+            "daemon reports the CUA pid"
+        );
+        assert!(
+            observe_target(session)
+                .and_then(|t| t.app.as_deref())
+                .is_none(),
+            "daemon reports no app name for the CUA session"
+        );
+
+        // With app=chrome the binding now matches on session+pid+hwnd and the
+        // result explicitly explains the missing application name.
+        let request = SessionBinding {
+            session: Some("mcp-task-cua-1".to_owned()),
+            pid: Some(1234),
+            hwnd: Some(0x1A2B),
+            app: Some("chrome".to_owned()),
+        };
+        let verification = verify_binding(Some(&request), Some(&snapshot));
+        assert_eq!(
+            verification,
+            BindingVerification::Matched {
+                observed_target: observe_target(session).unwrap().clone(),
+                app_unavailable: true,
+            }
+        );
+        let json = serde_json::to_value(&verification).unwrap();
+        assert_eq!(json["result"], "matched");
+        assert_eq!(json["app_unavailable"], true);
     }
 
     #[tokio::test]
