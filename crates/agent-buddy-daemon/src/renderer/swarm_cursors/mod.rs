@@ -197,17 +197,20 @@ pub fn resolve_skin_spec_with_source(
 }
 
 /// Normalize a trusted planner-generated [`SwarmCursorEvent`] while preserving its
-/// internal `x = NaN` hold-position (`y == 0.0`) and parent-orbit (`y >= 1.0`) sentinels.
+/// internal `x = NaN` hold-position (`y == 0.0`) and parent-orbit or reserved-rim slot sentinels.
 pub(crate) fn normalize_planned_event(
     mut event: SwarmCursorEvent,
 ) -> Result<SwarmCursorEvent, String> {
     let preserve_nan_x = !event.remove && event.x.is_nan() && event.y.is_finite();
+    let slot = event.y;
     if preserve_nan_x {
         event.x = 0.0;
+        event.y = 0.0;
     }
     let mut normalized = event.normalized()?;
     if preserve_nan_x {
         normalized.x = f64::NAN;
+        normalized.y = slot;
     }
     Ok(normalized)
 }

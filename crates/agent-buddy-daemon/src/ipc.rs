@@ -110,12 +110,13 @@ impl DaemonCore {
         } else {
             None
         };
+        let owners = snap.as_ref().map(|_| guard.owned_sessions());
         drop(guard);
         if before_yield && !after_yield {
             self.renderer.restore_overlay();
         }
-        if let Some(snap) = snap {
-            self.publish_snapshot(snap);
+        if let Some((snap, owners)) = snap.zip(owners) {
+            self.publish_snapshot(snap, &owners);
         }
     }
 
@@ -125,8 +126,12 @@ impl DaemonCore {
         self.handle_command(BuddyCommand::from_jsonl(line)?, None, false)
     }
 
-    fn publish_snapshot(&self, snapshot: DaemonSnapshot) {
-        self.renderer.on_snapshot(&snapshot);
+    fn publish_snapshot(
+        &self,
+        snapshot: DaemonSnapshot,
+        owners: &std::collections::HashSet<String>,
+    ) {
+        self.renderer.on_owned_snapshot(&snapshot, owners);
         let _ = self.stream_tx.send(StreamMessage::Snapshot {
             seq: snapshot.seq,
             snapshot,
@@ -146,16 +151,17 @@ impl DaemonCore {
                 let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
                 let (event, publish_event) = guard.reduce(event, owner, now);
                 let snapshot = guard.snapshot(now, None);
+                let owners = guard.owned_sessions();
                 drop(guard);
                 if publish_event {
-                    self.renderer.on_snapshot(&snapshot);
+                    self.renderer.on_owned_snapshot(&snapshot, &owners);
                     let _ = self.stream_tx.send(StreamMessage::Event {
                         seq: snapshot.seq,
                         event,
                         snapshot,
                     });
                 } else {
-                    self.publish_snapshot(snapshot);
+                    self.publish_snapshot(snapshot, &owners);
                 }
                 Ok(None)
             }
@@ -190,12 +196,13 @@ impl DaemonCore {
                 let still_yielded = guard.is_yielded();
                 let snap = guard.snapshot(now, None);
 
+                let owners = guard.owned_sessions();
                 drop(guard);
                 if !still_yielded {
                     self.renderer.restore_overlay();
                 }
                 if changed {
-                    self.renderer.on_snapshot(&snap);
+                    self.renderer.on_owned_snapshot(&snap, &owners);
                     let _ = self.stream_tx.send(StreamMessage::Snapshot {
                         seq: snap.seq,
                         snapshot: snap,
@@ -462,8 +469,9 @@ impl Drop for IpcConnection<'_> {
             let mut guard = self.core.reducer.lock().unwrap_or_else(|p| p.into_inner());
             if guard.abandon(owner, now) {
                 let snapshot = guard.snapshot(now, None);
+                let owners = guard.owned_sessions();
                 drop(guard);
-                self.core.publish_snapshot(snapshot);
+                self.core.publish_snapshot(snapshot, &owners);
             }
         }
     }

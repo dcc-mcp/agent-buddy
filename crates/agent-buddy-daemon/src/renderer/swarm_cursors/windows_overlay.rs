@@ -1074,6 +1074,7 @@ fn run_overlay_thread(
     scene.apply_settings(config.initial_settings);
     let init_dpi =
         unsafe { GetDpiForWindow(if is_desktop_stage { hwnd } else { target_hwnd }) }.max(96);
+    scene.dpi = init_dpi;
     let init_scales = super::compute_adaptive_scales(
         init_dpi,
         surface.width,

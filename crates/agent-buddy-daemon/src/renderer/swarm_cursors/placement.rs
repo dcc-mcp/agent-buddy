@@ -91,6 +91,53 @@ impl Placement {
     }
 }
 
+/// Overlay-local body center for a reserved peer. Slots are spaced along the
+/// available rim; a short rim wraps into additional rows clear of the primary.
+pub(crate) fn peer_station(
+    bounds: [i32; 4],
+    target: Option<[i32; 4]>,
+    dock: Option<[f64; 2]>,
+    slot: usize,
+    dpi: u32,
+) -> [f64; 2] {
+    let [x, y, w, h] = target.unwrap_or(bounds);
+    let left = f64::from(x - bounds[0]);
+    let top = f64::from(y - bounds[1]);
+    let w = f64::from(w.max(1));
+    let h = f64::from(h.max(1));
+    let scale = f64::from(dpi.clamp(96, 384)) / 96.0;
+    let home = dock.unwrap_or([left + w * 0.5, top + (84.0 * scale).min(h * 0.24)]);
+    let vertical = home[0] < left || home[0] > left + w;
+    let (start, span, depth, origin, inward) = if vertical {
+        (top, h, w, home[0], if home[0] < left { 1.0 } else { -1.0 })
+    } else {
+        (
+            left,
+            w,
+            h,
+            home[1],
+            if home[1] < top + h * 0.5 { 1.0 } else { -1.0 },
+        )
+    };
+    let pairs = ((span / (320.0 * scale)) as usize).clamp(1, 4);
+    let pair = slot / 2 % pairs;
+    let row = slot / (2 * pairs);
+    let margin = (96.0 * scale).min(span * 0.22);
+    let anchor = (if vertical { home[1] } else { home[0] } - start).clamp(margin, span - margin);
+    let edge = if slot.is_multiple_of(2) {
+        margin
+    } else {
+        span - margin
+    };
+    let along = start + anchor + (edge - anchor) * (pairs - pair) as f64 / pairs as f64;
+    let across = origin + inward * (row as f64 * 100.0 * scale).min(depth * 0.85);
+    if vertical {
+        [across, along]
+    } else {
+        [along, across]
+    }
+}
+
 pub(crate) fn project_event(event: &mut SwarmCursorEvent, target: [i32; 4]) {
     let space = event.space;
     if space == SwarmCursorSpace::ScreenPx {

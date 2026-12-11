@@ -127,6 +127,9 @@ pub(crate) struct ActiveSwarmCursor {
     pub merge_age: Option<f32>,
     /// `Some(slot)` when a helper sub-agent has no own target and should orbit its parent's work point.
     pub follow_slot: Option<u8>,
+    /// Retained through real target interactions, freed when this body retires.
+    pub rim_slot: Option<usize>,
+    pub on_rim: bool,
     /// Sustained activity visual (`Scan` / `Seek` / `Assemble`) or `None`.
     pub activity: SwarmCursorEffect,
     scan: ScanSweep,
@@ -139,6 +142,7 @@ pub(crate) struct ActiveSwarmCursor {
 pub(crate) struct SwarmSceneState {
     pub target_bounds: Option<[i32; 4]>,
     pub exterior_dock: Option<[f64; 2]>,
+    pub dpi: u32,
     pub cursors: BTreeMap<String, ActiveSwarmCursor>,
     pub cursor_style: SwarmCursorStyle,
     pub skin: SwarmSkinSpec,
@@ -158,6 +162,7 @@ impl Default for SwarmSceneState {
         Self {
             target_bounds: None,
             exterior_dock: None,
+            dpi: 96,
             cursors: BTreeMap::new(),
             cursor_style: SwarmCursorStyle::default(),
             skin: SwarmSkinSpec::default(),
@@ -461,13 +466,35 @@ impl SwarmSceneState {
         // `y == 0` = hold the last work position (no jump back to the window header).
         let follow_slot =
             (event.x.is_nan() && event.y >= 1.0).then(|| event.y.clamp(1.0, 10.0) as u8);
-        let hold_position = event.x.is_nan() && event.y < 1.0;
+        let on_rim = event.x.is_nan() && event.y <= -1.0;
+        let hold_position = event.x.is_nan() && event.y == 0.0;
+        let mut rim_slot = self.cursors.get(&event.agent_id).and_then(|c| c.rim_slot);
+        if on_rim && rim_slot.is_none() {
+            let preferred = (-event.y) as usize - 1;
+            // First occupant keeps its role's station. Same-role siblings use
+            // overflow stations without moving other roles when membership changes.
+            rim_slot = std::iter::once(preferred).chain(8..).find(|&n| {
+                !self
+                    .cursors
+                    .values()
+                    .any(|c| c.rim_slot == Some(n) && c.merge_age.is_none())
+            });
+        }
         let parent_pos = event
             .parent_id
             .as_deref()
             .and_then(|pid| self.cursors.get(pid))
             .map(|p| (p.x, p.y));
-        let (mut tx, mut ty) = if follow_slot.is_some() {
+        let (mut tx, mut ty) = if let Some(slot) = rim_slot.filter(|_| on_rim) {
+            let [x, y] = super::placement::peer_station(
+                overlay_rect,
+                self.target_bounds,
+                self.exterior_dock,
+                slot,
+                self.dpi,
+            );
+            (x, y)
+        } else if follow_slot.is_some() {
             parent_pos.unwrap_or((
                 f64::from(overlay_rect[2]) * 0.5,
                 f64::from(overlay_rect[3]) * 0.5,
@@ -567,7 +594,7 @@ impl SwarmSceneState {
             let (px, py) = resolve_point(event.space, rx, ry, overlay_rect);
             [px as f32, py as f32]
         });
-        let handoff_from = event.handoff_from.map(|[hx, hy]| {
+        let handoff_from = event.handoff_from.filter(|_| !on_rim).map(|[hx, hy]| {
             let (px, py) = resolve_point(event.space, hx, hy, overlay_rect);
             [px as f32, py as f32]
         });
@@ -619,6 +646,14 @@ impl SwarmSceneState {
         if let Some(cursor) = self.cursors.get_mut(&event.agent_id) {
             cursor.merge_age = None;
             cursor.follow_slot = follow_slot;
+            cursor.rim_slot = rim_slot;
+            cursor.on_rim = on_rim;
+            if on_rim {
+                cursor.verb = None;
+                cursor.detail = None;
+                cursor.look_at = None;
+                cursor.handoff_from = None;
+            }
             let next_activity = sustained_activity(event.effect);
             if event.effect == SwarmCursorEffect::Scan {
                 cursor.scan_bounds = highlight_rect.or(scan_bounds);
@@ -778,6 +813,7 @@ impl SwarmSceneState {
                 .parent_id
                 .as_deref()
                 .and_then(|pid| self.cursors.get(pid))
+                .filter(|_| !on_rim)
                 .map(|mother| (mother.x, mother.y));
             let (init_x, init_y, goal_x, goal_y) = if path_points.len() >= 2 && path_duration > 0.0
             {
@@ -914,6 +950,8 @@ impl SwarmSceneState {
                     hover_fade: 1.0,
                     merge_age: None,
                     follow_slot,
+                    rim_slot,
+                    on_rim,
                     activity: if scan.progress(now).is_some() {
                         SwarmCursorEffect::Scan
                     } else {
@@ -967,6 +1005,7 @@ impl SwarmSceneState {
         is_maximized: bool,
         local_mouse: Option<[f32; 2]>,
     ) {
+        self.dpi = dpi;
         let dt = f64::from(dt_secs.clamp(0.001, 0.05));
         let dpi_scale = (f32::from(dpi.clamp(96, 384) as u16) / 96.0).clamp(1.0, 4.0);
         let spring_omega = f64::from(self.skin.motion.spring_omega.clamp(8.0, 48.0));
@@ -1023,6 +1062,18 @@ impl SwarmSceneState {
                 }
             }
 
+            if cursor.on_rim
+                && cursor.merge_age.is_none()
+                && let (Some(slot), Some(bounds)) = (cursor.rim_slot, overlay_rect)
+            {
+                [cursor.target_x, cursor.target_y] = super::placement::peer_station(
+                    bounds,
+                    self.target_bounds,
+                    self.exterior_dock,
+                    slot,
+                    dpi,
+                );
+            }
             // Helper sub-agents without their own target orbit the parent's live work point,
             // so the whole team gathers where the operation happens (never parked in the header).
             if cursor.merge_age.is_none()

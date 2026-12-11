@@ -66,6 +66,12 @@ the dispatcher role, parent and label, then sends an end after its last scope.
 Repeated starts on one stream share one claim. Disconnect releases that stream's
 claims. Independent work on another stream stays visible.
 
+An attached specialist keeps its body and role chip at the window rim between
+requests, including while its scalar status is idle. Short-lived request owners
+can finish without retracting a longer-lived dispatcher job. A reported
+interaction point takes precedence during the action. Releasing the job's last
+owner retires the specialist; the remaining director can return to rest.
+
 Rust callers use `BuddyClient::emit_owned_sync(event, timeout)` for **every**
 event in that lifetime. The client checks the native pong on that same stream for
 `protocol_version: 2` and `capabilities: ["connection_owned"]` before sending

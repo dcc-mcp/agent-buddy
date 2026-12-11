@@ -348,6 +348,16 @@ impl BuddyReducer {
         !self.active_yields.is_empty()
     }
 
+    /// Connection ownership is presentation context; the public scalar snapshot
+    /// continues to report the actual per-command status.
+    pub(crate) fn owned_sessions(&self) -> std::collections::HashSet<String> {
+        self.sessions
+            .values()
+            .filter(|a| a.work.keys().any(Option::is_some))
+            .map(|a| a.session.clone())
+            .collect()
+    }
+
     pub fn role_for_session(&self, session: &str) -> BuddyRole {
         if let Some(rec) = self.sessions.get(session) {
             return rec.visible().role;
