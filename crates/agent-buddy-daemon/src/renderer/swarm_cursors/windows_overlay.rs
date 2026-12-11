@@ -40,9 +40,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
     IsWindow, IsWindowVisible, IsZoomed, KillTimer, MSG, PostMessageW, RegisterClassW,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
-    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA,
+    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
     WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -55,6 +55,10 @@ use super::canvas::{
 };
 use super::goop::{GoopSceneContext, draw_goop_scene_with_context};
 use super::state::{SwarmSceneState, resolve_pill_repulsion};
+
+#[cfg(test)]
+mod footprint_tests;
+mod panes;
 
 const OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
 const FRAME_TIMER_ID: usize = 1;
@@ -720,7 +724,7 @@ fn sync_overlay_z_order(
 
     if overlay_topmost == want_topmost
         && let Ok(immediate_above) = unsafe { GetWindow(target_hwnd, GW_HWNDPREV) }
-        && immediate_above == overlay_hwnd
+        && (immediate_above == overlay_hwnd || panes::group(immediate_above) == overlay_hwnd)
     {
         if ensure_shown && unsafe { !IsWindowVisible(overlay_hwnd).as_bool() } {
             unsafe {
@@ -999,8 +1003,8 @@ fn run_overlay_thread(
             WS_POPUP,
             bounds[0],
             bounds[1],
-            init_w,
-            init_h,
+            1,
+            1,
             None,
             None,
             Some(hinstance.into()),
@@ -1014,14 +1018,16 @@ fn run_overlay_thread(
         }
     };
 
-    let affinity = if config.capture_visible {
-        WDA_NONE
-    } else {
-        WDA_EXCLUDEFROMCAPTURE
+    let mut panes = match panes::Panes::new(hwnd, target_hwnd, ex_style, config.capture_visible) {
+        Ok(p) => p,
+        Err(error) => {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            let _ = ready_tx.send(Err(error));
+            return;
+        }
     };
-    unsafe {
-        let _ = SetWindowDisplayAffinity(hwnd, affinity);
-    }
 
     let mut surface = match DibSurface::new(init_w, init_h) {
         Ok(surface) => surface,
@@ -1034,40 +1040,9 @@ fn run_overlay_thread(
         }
     };
     surface.pixels_mut().fill(0);
-    // Commit a fully transparent premultiplied DIB BEFORE showing the layered
-    // window so Windows DWM never flashes an unpainted black rectangle on creation.
-    {
-        let dst_pt = POINT {
-            x: bounds[0],
-            y: bounds[1],
-        };
-        let size = SIZE {
-            cx: surface.width,
-            cy: surface.height,
-        };
-        let src_pt = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        unsafe {
-            let _ = UpdateLayeredWindow(
-                hwnd,
-                None,
-                Some(&dst_pt),
-                Some(&size),
-                Some(surface.dc),
-                Some(&src_pt),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            sync_overlay_z_order(hwnd, target_hwnd, init_geom.is_maximized, false);
-            let _ = SetTimer(Some(hwnd), FRAME_TIMER_ID, FRAME_INTERVAL_MS, None);
-        }
+    // Start hidden and commit a physical rectangle only for painted pixels.
+    unsafe {
+        let _ = SetTimer(Some(hwnd), FRAME_TIMER_ID, FRAME_INTERVAL_MS, None);
     }
 
     let mut scene = SwarmSceneState::default();
@@ -1101,7 +1076,6 @@ fn run_overlay_thread(
     let session_start = Instant::now();
     let mut last_tick = Instant::now();
     let mut last_export = Instant::now() - Duration::from_secs(1);
-    let mut visible = true;
     let mut yielded = false;
     let mut was_non_empty = false;
     let mut prev_dirty: Vec<[i32; 4]> = Vec::new();
@@ -1152,13 +1126,8 @@ fn run_overlay_thread(
                     // velocities, moods, and `surface` pixels in memory so `Restore` never
                     // triggers a spawn pop-in or redraw flash!
                     yielded = true;
-                    if visible {
-                        unsafe {
-                            let _ = ShowWindow(hwnd, SW_HIDE);
-                        }
-                        visible = false;
-                    }
-                    let hidden = unsafe { !IsWindowVisible(hwnd).as_bool() };
+                    panes.hide();
+                    let hidden = panes.all_hidden();
                     let _ = ack_tx.send(hidden);
                 }
                 PendingOp::Restore => {
@@ -1168,21 +1137,9 @@ fn run_overlay_thread(
         }
 
         if yielded || bounds[2] <= 0 || bounds[3] <= 0 {
-            if visible {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
-                visible = false;
-            }
+            panes.hide();
             continue;
         }
-        if !visible {
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            }
-            visible = true;
-        }
-        sync_overlay_z_order(hwnd, target_hwnd, is_maximized, false);
 
         let dt = now.saturating_duration_since(last_tick).as_secs_f32();
         last_tick = now;
@@ -1198,34 +1155,7 @@ fn run_overlay_thread(
                 need_full_clear = true;
                 prev_dirty.clear();
                 was_non_empty = false;
-                let dst_pt = POINT {
-                    x: bounds[0],
-                    y: bounds[1],
-                };
-                let size = SIZE {
-                    cx: surface.width,
-                    cy: surface.height,
-                };
-                let src_pt = POINT { x: 0, y: 0 };
-                let blend = BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 255,
-                    AlphaFormat: AC_SRC_ALPHA as u8,
-                };
-                unsafe {
-                    let _ = UpdateLayeredWindow(
-                        hwnd,
-                        None,
-                        Some(&dst_pt),
-                        Some(&size),
-                        Some(surface.dc),
-                        Some(&src_pt),
-                        COLORREF(0),
-                        Some(&blend),
-                        ULW_ALPHA,
-                    );
-                }
+                panes.hide();
             }
             continue;
         }
@@ -1753,36 +1683,10 @@ fn run_overlay_thread(
 
         prev_dirty = canvas.take_dirty();
 
-        // 5. Push premultiplied ARGB surface atomically to DWM
-        let dst_pt = POINT {
-            x: bounds[0],
-            y: bounds[1],
-        };
-        let size = SIZE {
-            cx: width,
-            cy: height,
-        };
-        let src_pt = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        unsafe {
-            let _ = UpdateLayeredWindow(
-                hwnd,
-                None,
-                Some(&dst_pt),
-                Some(&size),
-                Some(surface.dc),
-                Some(&src_pt),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
+        if let Err(error) = panes.present(&surface, bounds, is_maximized) {
+            tracing::error!("present companion pixels: {error}");
+            break;
         }
-        sync_overlay_z_order(hwnd, target_hwnd, is_maximized, true);
         if let Some(ref export_path) = config.export_frame_path
             && last_export.elapsed() >= Duration::from_millis(30)
         {
@@ -1791,6 +1695,7 @@ fn run_overlay_thread(
         }
     }
 
+    drop(panes);
     unsafe {
         let _ = KillTimer(Some(hwnd), FRAME_TIMER_ID);
         let _ = DestroyWindow(hwnd);
@@ -1826,8 +1731,10 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            unsafe {
-                windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+            if panes::group(hwnd) == hwnd {
+                unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+                }
             }
             LRESULT(0)
         }

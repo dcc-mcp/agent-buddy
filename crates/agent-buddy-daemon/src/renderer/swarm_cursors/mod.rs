@@ -10,6 +10,8 @@ pub mod behavior;
 #[cfg(windows)]
 pub(crate) mod canvas;
 pub mod config;
+#[cfg(any(windows, test))]
+mod footprint;
 #[cfg(windows)]
 pub(crate) mod goop;
 #[cfg(any(windows, test))]

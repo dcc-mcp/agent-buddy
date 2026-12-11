@@ -90,6 +90,24 @@ start, update and end can arrive on three separate connections. Stdio and HTTP
 retain their existing behavior. Scoped and detached starts may share one actor
 ID; each lifetime releases only its own work.
 
+## Windows presentation geometry
+
+The renderer composites one coordinate plane per target. A frame is presented
+through compact layered windows covering its painted groups, including text,
+animation and frame edges. Empty groups have no visible native root. Window
+bounds and hit-test evidence for one pane describe that pane only.
+
+For capture, enumerate visible `DCC.Buddy.Overlay.v1` roots for the verified
+renderer PID. `GetPropW(hwnd, L"DCC.Buddy.Compositor")` identifies their shared
+compositor HWND. `GetPropW(hwnd, L"DCC.Buddy.TargetHwnd")` identifies the bound
+host HWND and is absent for the desktop stage. Sample actual pane bounds and
+z-order at exposure. Physical desktop recording sees the group together, and
+the optional frame export retains the original full-canvas coordinates.
+
+A visible compact root over a control still counts as an overlap for a
+conservative input check. Cursor transparency alone does not establish that
+the point is unobscured.
+
 ## Choose the reporting boundary
 
 Use a distinct `session` per worker or independent operation. `role` selects an appearance; `code` and `lead` are suitable without a creative host. `parent`, `dcc_type` and `target` are optional; do not invent a DCC type, window handle or coordinate. Send `status` for work milestones (`idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`) and optionally `orav` for observe/reflect/act/verify phases. A phase is not evidence of success. Omit `progress` when the total is unknown; otherwise use a measured fraction from 0 to 1. Only report `done` after checking the actual output. Close the session with `session_end` when it is no longer needed.

@@ -1517,8 +1517,11 @@ impl NativeOverlayRenderer {
             if Self::display_status(primary) == BuddyStatus::Idle && !arrival_notice {
                 if stationed_under_active_parent || attached(primary) || window_has_active_subs {
                     // Stationed Standby: keep its distinct role persona, color, and caller detail.
-                    let standby_tag =
-                        Self::humanize_detail_verb(primary.detail.as_deref(), BuddyStatus::Idle);
+                    let standby_tag = if attached(primary) {
+                        Some("Standby".to_owned())
+                    } else {
+                        Self::humanize_detail_verb(primary.detail.as_deref(), BuddyStatus::Idle)
+                    };
                     ev.verb = standby_tag.clone();
                     ev.detail = standby_tag;
                     ev.x = f64::NAN;
@@ -3244,6 +3247,19 @@ mod tests {
         .expect("start overlay");
 
         let overlay_hwnd = HWND(handle.overlay_window_handle() as usize as *mut _);
+        handle
+            .push_event(
+                serde_json::from_value(serde_json::json!({
+                    "agent_id":"yield-test", "x":0.5, "y":0.5, "name":"Test"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let paint_deadline = Instant::now() + Duration::from_secs(2);
+        while !unsafe { IsWindowVisible(overlay_hwnd).as_bool() } && Instant::now() < paint_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(unsafe { IsWindowVisible(overlay_hwnd).as_bool() });
 
         let acked = handle.yield_sync(Duration::from_millis(250));
@@ -4215,5 +4231,5 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod owned_layout_tests;

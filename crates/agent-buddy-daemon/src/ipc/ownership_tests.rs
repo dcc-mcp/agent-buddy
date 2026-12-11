@@ -161,3 +161,86 @@ async fn ipc_query_drives_concurrent_personas_and_preserves_surviving_interactio
     stop.send(true).unwrap();
     server.await.unwrap().unwrap();
 }
+
+#[test]
+fn idle_root_inventory_is_preserved_while_presentation_returns_to_one_lead() {
+    use crate::reducer::BuddyReducer;
+    use std::collections::HashSet;
+    let mut reducer = BuddyReducer::default();
+    // Installed-v2 inventory shape: four idle root leads, exactly one HWND.
+    for index in 0..4 {
+        reducer.apply_event(
+            BuddyEvent::SessionStart {
+                session: format!("root-{index}"),
+                role: BuddyRole::Lead,
+                label: "Director".into(),
+                parent: None,
+                dcc_type: None,
+                target: (index == 0).then_some(TargetRef {
+                    hwnd: Some(42),
+                    ..Default::default()
+                }),
+            },
+            index * 300,
+        );
+    }
+    let snapshot = reducer.snapshot(6000, None);
+    assert_eq!(snapshot.sessions.len(), 4);
+    let plan =
+        NativeOverlayRenderer::plan_owned_overlay(&snapshot, &HashSet::new(), |_| true, |_| None);
+    assert_eq!(plan.values().map(Vec::len).sum::<usize>(), 1);
+    assert_eq!(plan[&42][0].name.as_deref(), Some("Voxy"));
+    reducer.apply_event(
+        BuddyEvent::Status {
+            session: "root-2".into(),
+            status: BuddyStatus::Busy,
+            target: None,
+            progress: None,
+            detail: None,
+        },
+        6010,
+    );
+    let active = reducer.snapshot(6020, None);
+    assert_eq!(active.sessions.len(), 4);
+    assert_eq!(
+        active
+            .sessions
+            .iter()
+            .find(|s| s.session == "root-2")
+            .unwrap()
+            .status,
+        BuddyStatus::Busy
+    );
+    let plan =
+        NativeOverlayRenderer::plan_owned_overlay(&active, &HashSet::new(), |_| true, |_| None);
+    assert!(
+        !plan[&0].is_empty(),
+        "the active desktop director should be presented"
+    );
+
+    // An owned specialist alone in another host remains identifiable in standby.
+    reducer.reduce(
+        BuddyEvent::SessionStart {
+            session: "lighting".into(),
+            role: BuddyRole::Lookdev,
+            label: "Lighting".into(),
+            parent: Some("root-0".into()),
+            dcc_type: Some("unreal".into()),
+            target: Some(TargetRef {
+                hwnd: Some(43),
+                ..Default::default()
+            }),
+        },
+        Some(1),
+        6500,
+    );
+    let snapshot = reducer.snapshot(14000, None);
+    let plan = NativeOverlayRenderer::plan_owned_overlay(
+        &snapshot,
+        &reducer.owned_sessions(),
+        |_| true,
+        |_| None,
+    );
+    assert_eq!(plan[&43][0].verb.as_deref(), Some("Standby"));
+    assert_eq!(plan[&43][0].name.as_deref(), Some("Lighting"));
+}

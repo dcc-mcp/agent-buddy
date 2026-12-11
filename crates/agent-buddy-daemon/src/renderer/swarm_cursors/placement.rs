@@ -181,6 +181,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn assigned_camera_and_material_stations_are_distinct_without_a_target_rect() {
+        let placement = Placement::floating([176, 255, 1536, 1120], [0, 0, 3440, 1440], 144);
+        let pos = |slot| {
+            peer_station(
+                placement.bounds,
+                Some(placement.target),
+                placement.dock,
+                slot,
+                144,
+            )
+        };
+        assert!(pos(1)[0] - pos(0)[0] > 1000.0);
+        assert_eq!(pos(0)[1], pos(1)[1]);
+    }
+
+    #[test]
     fn floating_tool_keeps_the_header_outside_and_the_target_unchanged() {
         let target = [900, 640, 520, 280];
         let placement = Placement::floating(target, [0, 0, 2360, 1600], 192);
