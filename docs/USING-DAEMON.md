@@ -58,6 +58,32 @@ Use the `AGENT_BUDDY_*` spelling for new configuration. For supported environmen
 - In Rust, `BuddyClient::try_connect()` can return a no-op in CI and test processes. To exercise a daemon you started explicitly, pass its native endpoint to `BuddyClient::try_connect_to(endpoint)`; this never starts a guardian. Overriding sidecarkit's host detection does not override `AGENT_BUDDY_DISABLE`, the `AUTO_ENSURE` opt-in, or the interactive-desktop requirement for automatic startup.
 - `--capture-visible` allows recording the native overlay when supported. A daemon `yield_overlay` acknowledgement is not proof that an unrelated viewer disappeared or that a screenshot is clean; verify the intended surface independently.
 
+## Persistent IPC owners
+
+A dispatcher can assign the same actor ID to cooperating producers. Each producer
+holds one native pipe or Unix socket for its local scopes, sends one start with
+the dispatcher role, parent and label, then sends an end after its last scope.
+Repeated starts on one stream share one claim. Disconnect releases that stream's
+claims. Independent work on another stream stays visible.
+
+Rust callers use `BuddyClient::emit_owned_sync(event, timeout)` for **every**
+event in that lifetime. The client checks the native pong on that same stream for
+`protocol_version: 2` and `capabilities: ["connection_owned"]` before sending
+an event. On earlier v2 daemons it returns false and leaves the existing actor
+untouched. Treat telemetry as unavailable in that case. After reconnection,
+start the local scopes again.
+
+Raw clients perform that same ping check before writing. On a supported stream,
+set `"connection_owned": true` on the **emit envelope** of the first
+`session_start`. Send updates, ends, and any ordering barriers on that stream.
+A matching pong after an emit confirms processing. An ordinary pong from an
+older daemon confirms liveness only.
+
+Plain emit envelopes, including the one-shot CLI, retain detached lifetimes. A
+start, update and end can arrive on three separate connections. Stdio and HTTP
+retain their existing behavior. Scoped and detached starts may share one actor
+ID; each lifetime releases only its own work.
+
 ## Choose the reporting boundary
 
 Use a distinct `session` per worker or independent operation. `role` selects an appearance; `code` and `lead` are suitable without a creative host. `parent`, `dcc_type` and `target` are optional; do not invent a DCC type, window handle or coordinate. Send `status` for work milestones (`idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`) and optionally `orav` for observe/reflect/act/verify phases. A phase is not evidence of success. Omit `progress` when the total is unknown; otherwise use a measured fraction from 0 to 1. Only report `done` after checking the actual output. Close the session with `session_end` when it is no longer needed.

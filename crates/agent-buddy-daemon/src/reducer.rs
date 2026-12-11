@@ -45,6 +45,185 @@ struct SessionRecord {
     decay_at_ms: Option<u64>,
     tracked_pid: Option<(u32, bool)>,
     last_pid_check_ms: u64,
+    focus: Option<(u64, TargetRef)>,
+}
+
+// None represents the shared detached lifetime used by one-shot, stdio and HTTP clients.
+type Owner = Option<u64>;
+
+#[derive(Debug)]
+struct Actor {
+    session: String,
+    explicit_start: bool,
+    binding: Option<TargetRef>,
+    work: BTreeMap<Owner, SessionRecord>,
+}
+
+impl Actor {
+    fn new(session: &str, owner: Owner, now: u64) -> Self {
+        let record = SessionRecord {
+            snapshot: SessionSnapshot {
+                session: session.to_owned(),
+                role: BuddyRole::Lead,
+                parent: None,
+                label: session.to_owned(),
+                dcc_type: None,
+                status: BuddyStatus::Idle,
+                detail: None,
+                progress: None,
+                orav_phase: None,
+                orav_ok: None,
+                active_interaction: None,
+                target: None,
+                spawned_at_ms: now,
+                updated_at_ms: now,
+            },
+            decay_at_ms: None,
+            tracked_pid: None,
+            last_pid_check_ms: now,
+            focus: None,
+        };
+        Self {
+            session: session.to_owned(),
+            explicit_start: false,
+            binding: None,
+            work: BTreeMap::from([(owner, record)]),
+        }
+    }
+
+    fn visible(&self) -> &SessionSnapshot {
+        self.work
+            .values()
+            .map(|r| &r.snapshot)
+            .max_by_key(|s| {
+                let active = matches!(
+                    s.status,
+                    BuddyStatus::Busy
+                        | BuddyStatus::Capture
+                        | BuddyStatus::Search
+                        | BuddyStatus::Connecting
+                );
+                (
+                    active || s.active_interaction.is_some(),
+                    active,
+                    s.active_interaction.is_some(),
+                    s.status.priority(),
+                    s.updated_at_ms,
+                )
+            })
+            .expect("a retained actor has at least one owner")
+    }
+
+    fn snapshot(&self) -> SessionSnapshot {
+        let mut visible = self.visible().clone();
+        // A CUA interaction and an MCP scalar status can belong to different
+        // streams. Combine them only when both refer to the same bound window.
+        if visible.active_interaction.is_none()
+            && let Some(binding) = &visible.target
+            && binding.hwnd.is_some_and(|h| h != 0)
+        {
+            visible.active_interaction = self
+                .work
+                .values()
+                .filter_map(|r| r.snapshot.active_interaction.as_ref())
+                .filter(|i| i.target.pid == binding.pid && i.target.hwnd == binding.hwnd)
+                .max_by_key(|i| i.updated_at_ms)
+                .cloned();
+        }
+        visible
+    }
+
+    fn start(
+        &mut self,
+        owner: Owner,
+        role: BuddyRole,
+        parent: Option<String>,
+        label: String,
+        dcc_type: Option<String>,
+        now: u64,
+    ) {
+        if !self.work.contains_key(&owner) {
+            let mut snapshot = self.visible().clone();
+            reset_session_to_idle(&mut snapshot, now);
+            snapshot.target.clone_from(&self.binding);
+            let mut work = SessionRecord {
+                snapshot,
+                decay_at_ms: None,
+                tracked_pid: None,
+                last_pid_check_ms: now,
+                focus: None,
+            };
+            sync_tracked_pid(&mut work, now);
+            self.work.insert(owner, work);
+        }
+        for work in self.work.values_mut() {
+            let s = &mut work.snapshot;
+            if !self.explicit_start {
+                s.role = role;
+            }
+            if s.parent.is_none() {
+                s.parent.clone_from(&parent);
+            }
+            if s.dcc_type.is_none() {
+                s.dcc_type.clone_from(&dcc_type);
+            }
+            if (!self.explicit_start || s.label.is_empty() || s.label == self.session)
+                && !label.is_empty()
+            {
+                s.label.clone_from(&label);
+            }
+        }
+        self.explicit_start = true;
+    }
+
+    fn bind(&mut self, owner: Owner, mut target: TargetRef, now: u64) -> TargetRef {
+        if target.hwnd.is_none() && target.pid.is_some_and(|pid| pid != 0) {
+            // Two owners can legitimately work in different windows of the same
+            // host process. Prefer this owner's own verified binding.
+            target.hwnd = self
+                .work
+                .get(&owner)
+                .and_then(|r| r.snapshot.target.as_ref())
+                .into_iter()
+                .chain(self.binding.iter())
+                .filter(|prev| prev.pid == target.pid)
+                .find_map(|prev| prev.hwnd.filter(|h| *h != 0));
+        }
+        for (id, rec) in &mut self.work {
+            if *id == owner {
+                if let Some(old) = &rec.snapshot.target
+                    && (old.pid != target.pid || old.hwnd != target.hwnd)
+                {
+                    rec.snapshot.active_interaction = None;
+                    rec.focus = None;
+                }
+                rec.snapshot.target = Some(target.clone());
+                sync_tracked_pid(rec, now);
+            } else if let Some(other) = &mut rec.snapshot.target
+                && other.pid.is_some()
+                && other.pid == target.pid
+                && other.hwnd.is_none()
+            {
+                other.hwnd = target.hwnd;
+                if let Some(inter) = &mut rec.snapshot.active_interaction
+                    && inter.target.pid == target.pid
+                    && inter.target.hwnd.is_none()
+                {
+                    inter.target.hwnd = target.hwnd;
+                }
+            }
+        }
+        self.binding = Some(target.clone());
+        target
+    }
+
+    fn release(&mut self, owner: Owner) -> bool {
+        let existed = self.work.remove(&owner).is_some();
+        if existed && !self.work.is_empty() {
+            self.binding = self.visible().target.clone();
+        }
+        existed
+    }
 }
 
 const PID_LIVENESS_SWEEP_MS: u64 = 500;
@@ -98,6 +277,9 @@ fn is_process_alive(_pid: u32) -> bool {
 }
 
 fn sync_tracked_pid(rec: &mut SessionRecord, now_ms: u64) {
+    if rec.snapshot.target.as_ref().and_then(|t| t.pid).is_none() {
+        rec.tracked_pid = None;
+    }
     if let Some(pid) = rec
         .snapshot
         .target
@@ -122,10 +304,9 @@ struct YieldLease {
 pub struct BuddyReducer {
     config: ReducerConfig,
     seq: u64,
-    sessions: BTreeMap<String, SessionRecord>,
-    pending_spawns: VecDeque<SessionRecord>,
+    sessions: BTreeMap<String, Actor>,
+    pending_spawns: VecDeque<Actor>,
     last_spawn_at_ms: Option<u64>,
-    active_focus: Option<TargetRef>,
     active_yields: HashMap<u64, YieldLease>,
     recent_events: VecDeque<TimestampedBuddyEvent>,
     /// Earliest pending planner replan deadline: either a session-start arrival
@@ -152,7 +333,6 @@ impl BuddyReducer {
             sessions: BTreeMap::new(),
             pending_spawns: VecDeque::new(),
             last_spawn_at_ms: None,
-            active_focus: None,
             active_yields: HashMap::new(),
             recent_events: VecDeque::with_capacity(config.recent_events_capacity),
             replan_deadline_ms: None,
@@ -170,14 +350,10 @@ impl BuddyReducer {
 
     pub fn role_for_session(&self, session: &str) -> BuddyRole {
         if let Some(rec) = self.sessions.get(session) {
-            return rec.snapshot.role;
+            return rec.visible().role;
         }
-        if let Some(rec) = self
-            .pending_spawns
-            .iter()
-            .find(|r| r.snapshot.session == session)
-        {
-            return rec.snapshot.role;
+        if let Some(rec) = self.pending_spawns.iter().find(|r| r.session == session) {
+            return rec.visible().role;
         }
         BuddyRole::Lead
     }
@@ -202,9 +378,9 @@ impl BuddyReducer {
         // under a parent can be delayed (the planner checks `parent.is_some()`);
         // matching that keeps the deadline free of no-op wakes for root sessions.
         let child_reveal = self.sessions.values().filter_map(|rec| {
-            if rec.snapshot.parent.is_some() {
+            if rec.visible().parent.is_some() {
                 Some(
-                    rec.snapshot
+                    rec.visible()
                         .spawned_at_ms
                         .saturating_add(CHILD_REVEAL_DELAY_MS),
                 )
@@ -262,12 +438,11 @@ impl BuddyReducer {
             }
             let _ = front;
             if let Some(mut rec) = self.pending_spawns.pop_front() {
-                rec.snapshot.spawned_at_ms = release_at;
-                if rec.snapshot.updated_at_ms < release_at {
-                    rec.snapshot.updated_at_ms = release_at;
+                for work in rec.work.values_mut() {
+                    work.snapshot.spawned_at_ms = release_at;
+                    work.snapshot.updated_at_ms = work.snapshot.updated_at_ms.max(release_at);
                 }
-                let id = rec.snapshot.session.clone();
-                self.sessions.insert(id, rec);
+                self.sessions.insert(rec.session.clone(), rec);
                 self.last_spawn_at_ms = Some(release_at);
                 changed = true;
             }
@@ -278,53 +453,54 @@ impl BuddyReducer {
         }
 
         // 2. Reap sessions whose verified-alive OS host process terminated abruptly (SIGKILL / TerminateProcess).
-        let before_sessions = self.sessions.len();
-        self.sessions.retain(|_, rec| {
-            if let Some((pid, true)) = rec.tracked_pid
-                && now_ms >= rec.last_pid_check_ms.saturating_add(PID_LIVENESS_SWEEP_MS)
-            {
-                rec.last_pid_check_ms = now_ms;
-                if !is_process_alive(pid) {
-                    return false;
+        self.sessions.retain(|_, actor| {
+            let previous_count = actor.work.len();
+            actor.work.retain(|owner, rec| {
+                if let Some((pid, true)) = rec.tracked_pid
+                    && now_ms >= rec.last_pid_check_ms.saturating_add(PID_LIVENESS_SWEEP_MS)
+                {
+                    rec.last_pid_check_ms = now_ms;
+                    if !is_process_alive(pid) {
+                        changed = true;
+                        return false;
+                    }
                 }
+                if let Some(decay_at) = rec.decay_at_ms
+                    && now_ms >= decay_at
+                {
+                    reset_session_to_idle(&mut rec.snapshot, decay_at);
+                    rec.decay_at_ms = None;
+                    changed = true;
+                } else if rec.snapshot.status != BuddyStatus::Idle
+                    && rec.decay_at_ms.is_none()
+                    && owner.is_none()
+                    && self.config.active_status_ttl_ms > 0
+                    && now_ms
+                        >= rec
+                            .snapshot
+                            .updated_at_ms
+                            .saturating_add(self.config.active_status_ttl_ms)
+                {
+                    reset_session_to_idle(&mut rec.snapshot, now_ms);
+                    changed = true;
+                }
+                if let Some(ref inter) = rec.snapshot.active_interaction
+                    && now_ms
+                        >= inter
+                            .updated_at_ms
+                            .saturating_add(self.config.interaction_ttl_ms)
+                {
+                    rec.snapshot.active_interaction = None;
+                    rec.snapshot.updated_at_ms = now_ms;
+                    changed = true;
+                }
+                true
+            });
+            if previous_count != actor.work.len() && !actor.work.is_empty() {
+                actor.binding = actor.visible().target.clone();
             }
-            true
+            !actor.work.is_empty()
         });
-        if self.sessions.len() != before_sessions {
-            changed = true;
-        }
-
-        // 3. Decay Done (2.4 s) / Failed (6.0 s), expire stuck active statuses, and expire stuck Interactions (5.0 s).
-        for rec in self.sessions.values_mut() {
-            if let Some(decay_at) = rec.decay_at_ms
-                && now_ms >= decay_at
-            {
-                reset_session_to_idle(&mut rec.snapshot, decay_at);
-                rec.decay_at_ms = None;
-                changed = true;
-            } else if rec.snapshot.status != BuddyStatus::Idle
-                && rec.decay_at_ms.is_none()
-                && self.config.active_status_ttl_ms > 0
-                && now_ms
-                    >= rec
-                        .snapshot
-                        .updated_at_ms
-                        .saturating_add(self.config.active_status_ttl_ms)
-            {
-                reset_session_to_idle(&mut rec.snapshot, now_ms);
-                changed = true;
-            }
-            if let Some(ref inter) = rec.snapshot.active_interaction
-                && now_ms
-                    >= inter
-                        .updated_at_ms
-                        .saturating_add(self.config.interaction_ttl_ms)
-            {
-                rec.snapshot.active_interaction = None;
-                rec.snapshot.updated_at_ms = now_ms;
-                changed = true;
-            }
-        }
 
         // 3. Sweep expired YieldOverlay leases.
         let before_yields = self.active_yields.len();
@@ -342,19 +518,23 @@ impl BuddyReducer {
 
     /// Apply a fire-and-forget [`BuddyEvent`] at timestamp `now_ms`.
     pub fn apply_event(&mut self, event: BuddyEvent, now_ms: u64) -> TimestampedBuddyEvent {
-        let _ = self.tick(now_ms);
+        self.reduce(event, None, now_ms).0
+    }
+
+    pub(crate) fn reduce(
+        &mut self,
+        event: BuddyEvent,
+        owner: Owner,
+        now_ms: u64,
+    ) -> (TimestampedBuddyEvent, bool) {
+        self.tick(now_ms);
         self.seq = self.seq.saturating_add(1);
         let stamped = TimestampedBuddyEvent {
             seq: self.seq,
             timestamp_ms: now_ms,
             event: event.clone(),
         };
-        if self.config.recent_events_capacity > 0 {
-            if self.recent_events.len() >= self.config.recent_events_capacity {
-                self.recent_events.pop_front();
-            }
-            self.recent_events.push_back(stamped.clone());
-        }
+        let mut publish_event = true;
         match event {
             BuddyEvent::SessionStart {
                 session,
@@ -364,149 +544,140 @@ impl BuddyReducer {
                 dcc_type,
                 target,
             } => {
-                if let Some(existing) = self.sessions.get_mut(&session) {
-                    existing.snapshot.role = role;
-                    existing.snapshot.parent = parent;
-                    existing.snapshot.label = label;
-                    existing.snapshot.dcc_type = dcc_type;
-                    reset_session_to_idle(&mut existing.snapshot, now_ms);
-                    existing.decay_at_ms = None;
-                    if target.is_some() {
-                        existing.snapshot.target = target;
-                        sync_tracked_pid(existing, now_ms);
-                    }
-                    existing.snapshot.updated_at_ms = now_ms;
-                } else if let Some(queued) = self
-                    .pending_spawns
-                    .iter_mut()
-                    .find(|r| r.snapshot.session == session)
-                {
-                    queued.snapshot.role = role;
-                    queued.snapshot.parent = parent;
-                    queued.snapshot.label = label;
-                    queued.snapshot.dcc_type = dcc_type;
-                    reset_session_to_idle(&mut queued.snapshot, now_ms);
-                    queued.decay_at_ms = None;
-                    if target.is_some() {
-                        queued.snapshot.target = target;
-                        sync_tracked_pid(queued, now_ms);
-                    }
-                    queued.snapshot.updated_at_ms = now_ms;
-                } else {
-                    let mut rec = SessionRecord {
-                        snapshot: SessionSnapshot {
-                            session: session.clone(),
-                            role,
-                            parent,
-                            label,
-                            dcc_type,
-                            status: BuddyStatus::Idle,
-                            detail: None,
-                            progress: None,
-                            orav_phase: None,
-                            orav_ok: None,
-                            active_interaction: None,
-                            target,
-                            spawned_at_ms: now_ms,
-                            updated_at_ms: now_ms,
-                        },
-                        decay_at_ms: None,
-                        tracked_pid: None,
-                        last_pid_check_ms: now_ms,
-                    };
-                    sync_tracked_pid(&mut rec, now_ms);
-                    let can_spawn_now = self.pending_spawns.is_empty()
+                if self.actor_mut(&session).is_none() {
+                    let actor = Actor::new(&session, owner, now_ms);
+                    if self.pending_spawns.is_empty()
                         && self.last_spawn_at_ms.is_none_or(|last| {
                             now_ms >= last.saturating_add(self.config.spawn_stagger_ms)
-                        });
-                    if can_spawn_now {
-                        self.sessions.insert(session, rec);
+                        })
+                    {
+                        self.sessions.insert(session.clone(), actor);
                         self.last_spawn_at_ms = Some(now_ms);
                     } else {
-                        self.pending_spawns.push_back(rec);
+                        self.pending_spawns.push_back(actor);
                     }
+                }
+                let actor = self.actor_mut(&session).expect("actor just inserted");
+                publish_event = !actor.explicit_start;
+                actor.start(owner, role, parent, label, dcc_type, now_ms);
+                if let Some(t) = target {
+                    actor.bind(owner, t, now_ms);
                 }
             }
             BuddyEvent::SessionEnd { session } => {
-                self.sessions.remove(&session);
-                self.pending_spawns
-                    .retain(|r| r.snapshot.session != session);
-            }
-            BuddyEvent::Status {
-                session,
-                status,
-                detail,
-                progress,
-                target,
-            } => {
-                let config = self.config;
-                let rec = self.ensure_session_mut(&session, now_ms);
-                apply_status_update(rec, status, detail, progress, target, now_ms, &config);
-            }
-            BuddyEvent::Interaction {
-                session,
-                kind,
-                target,
-                phase,
-            } => {
-                let rec = self.ensure_session_mut(&session, now_ms);
-                rec.snapshot.updated_at_ms = now_ms;
-                rec.snapshot.target = Some(target.clone());
-                sync_tracked_pid(rec, now_ms);
-                match phase {
-                    InteractionPhase::Begin | InteractionPhase::Update => {
-                        let started_at_ms = rec
-                            .snapshot
-                            .active_interaction
-                            .as_ref()
-                            .map_or(now_ms, |prev| prev.started_at_ms);
-                        rec.snapshot.active_interaction = Some(InteractionState {
-                            kind,
-                            target,
-                            phase,
-                            started_at_ms,
-                            updated_at_ms: now_ms,
-                        });
-                    }
-                    InteractionPhase::End | InteractionPhase::Cancel => {
-                        rec.snapshot.active_interaction = None;
-                    }
+                publish_event = self
+                    .actor_mut(&session)
+                    .is_some_and(|actor| actor.release(owner) && actor.work.is_empty());
+                if publish_event {
+                    self.sessions.remove(&session);
+                    self.pending_spawns.retain(|a| a.session != session);
                 }
-            }
-            BuddyEvent::Orav {
-                session,
-                phase,
-                ok,
-                detail,
-                target,
-            } => {
-                let rec = self.ensure_session_mut(&session, now_ms);
-                rec.snapshot.orav_phase = Some(phase);
-                rec.snapshot.orav_ok = ok;
-                if let Some(d) = detail {
-                    rec.snapshot.detail = Some(d);
-                }
-                if target.is_some() {
-                    rec.snapshot.target = target;
-                    sync_tracked_pid(rec, now_ms);
-                }
-                rec.snapshot.updated_at_ms = now_ms;
-            }
-            BuddyEvent::Focus { session, target } => {
-                self.active_focus = Some(target.clone());
-                let rec = self.ensure_session_mut(&session, now_ms);
-                rec.snapshot.target = Some(target);
-                sync_tracked_pid(rec, now_ms);
-                rec.snapshot.updated_at_ms = now_ms;
             }
             BuddyEvent::Spotlight { .. } => {}
+            update => {
+                let session = update.session_id().expect("actor update");
+                // Detached producers may report without starting. Managed streams
+                // must claim an actor before writing its work, including after EOF/reconnect.
+                if self.actor_mut(session).is_none() && owner.is_none() {
+                    self.sessions
+                        .insert(session.to_owned(), Actor::new(session, owner, now_ms));
+                }
+                let config = self.config;
+                let seq = self.seq;
+                if let Some(actor) = self.actor_mut(session).filter(|actor| {
+                    actor.work.get(&owner).is_some_and(|rec| match &update {
+                        BuddyEvent::Status { status, .. } => {
+                            accepts_status(rec.snapshot.status, *status, owner)
+                        }
+                        _ => true,
+                    })
+                }) {
+                    let target = match &update {
+                        BuddyEvent::Status { target, .. } | BuddyEvent::Orav { target, .. } => {
+                            target.as_ref()
+                        }
+                        BuddyEvent::Interaction { target, .. }
+                        | BuddyEvent::Focus { target, .. } => Some(target),
+                        _ => unreachable!(),
+                    }
+                    .map(|t| actor.bind(owner, t.clone(), now_ms));
+                    let rec = actor.work.get_mut(&owner).expect("checked owner");
+                    match update {
+                        BuddyEvent::Status {
+                            status,
+                            detail,
+                            progress,
+                            ..
+                        } => {
+                            if owner.is_some()
+                                && matches!(
+                                    status,
+                                    BuddyStatus::Idle | BuddyStatus::Done | BuddyStatus::Failed
+                                )
+                            {
+                                rec.snapshot.active_interaction = None;
+                                if status == BuddyStatus::Idle {
+                                    reset_session_to_idle(&mut rec.snapshot, now_ms);
+                                }
+                            }
+                            apply_status_update(rec, status, detail, progress, now_ms, &config);
+                        }
+                        BuddyEvent::Interaction { kind, phase, .. } => {
+                            rec.snapshot.updated_at_ms = now_ms;
+                            match phase {
+                                InteractionPhase::Begin | InteractionPhase::Update => {
+                                    let started_at_ms = rec
+                                        .snapshot
+                                        .active_interaction
+                                        .as_ref()
+                                        .map_or(now_ms, |i| i.started_at_ms);
+                                    rec.snapshot.active_interaction = Some(InteractionState {
+                                        kind,
+                                        phase,
+                                        target: target.expect("interaction target"),
+                                        started_at_ms,
+                                        updated_at_ms: now_ms,
+                                    });
+                                }
+                                InteractionPhase::End | InteractionPhase::Cancel => {
+                                    rec.snapshot.active_interaction = None
+                                }
+                            }
+                        }
+                        BuddyEvent::Orav {
+                            phase, ok, detail, ..
+                        } => {
+                            rec.snapshot.orav_phase = Some(phase);
+                            rec.snapshot.orav_ok = ok;
+                            if detail.is_some() {
+                                rec.snapshot.detail = detail;
+                            }
+                            rec.snapshot.updated_at_ms = now_ms;
+                        }
+                        BuddyEvent::Focus { .. } => {
+                            rec.snapshot.updated_at_ms = now_ms;
+                            rec.focus = target.map(|target| (seq, target));
+                        }
+                        _ => unreachable!(),
+                    }
+                } else {
+                    publish_event = self
+                        .actor_mut(session)
+                        .is_some_and(|actor| actor.work.contains_key(&owner));
+                }
+            }
         }
-
+        if publish_event && self.config.recent_events_capacity > 0 {
+            if self.recent_events.len() >= self.config.recent_events_capacity {
+                self.recent_events.pop_front();
+            }
+            self.recent_events.push_back(stamped.clone());
+        }
         // Recent events, session set, and parent/spawn fields all affect the next
         // replan deadline (arrival notice expiry and delayed-child reveal).
         self.refresh_replan_deadline(now_ms);
 
-        stamped
+        (stamped, publish_event)
     }
 
     /// Record an active `YieldOverlay` lease with fail-safe TTL.
@@ -542,8 +713,8 @@ impl BuddyReducer {
         let sessions: Vec<SessionSnapshot> = self
             .sessions
             .values()
-            .filter(|rec| filter_session.is_none_or(|wanted| rec.snapshot.session == wanted))
-            .map(|rec| rec.snapshot.clone())
+            .filter(|rec| filter_session.is_none_or(|wanted| rec.session == wanted))
+            .map(Actor::snapshot)
             .collect();
         let aggregate_status = DaemonSnapshot::compute_aggregate_status(&sessions);
 
@@ -553,43 +724,40 @@ impl BuddyReducer {
             timestamp_ms: now_ms,
             yielded: self.is_yielded(),
             aggregate_status,
-            active_focus: self.active_focus.clone(),
+            active_focus: self
+                .sessions
+                .values()
+                .chain(self.pending_spawns.iter())
+                .flat_map(|a| a.work.values())
+                .filter_map(|work| work.focus.as_ref())
+                .max_by_key(|(seq, _)| seq)
+                .map(|(_, target)| target.clone()),
             sessions,
             recent_events: self.recent_events.iter().cloned().collect(),
         }
     }
 
-    fn ensure_session_mut(&mut self, session: &str, now_ms: u64) -> &mut SessionRecord {
-        if let Some(idx) = self
-            .pending_spawns
-            .iter()
-            .position(|r| r.snapshot.session == session)
-        {
-            return &mut self.pending_spawns[idx];
+    fn actor_mut(&mut self, session: &str) -> Option<&mut Actor> {
+        self.sessions.get_mut(session).or_else(|| {
+            self.pending_spawns
+                .iter_mut()
+                .find(|a| a.session == session)
+        })
+    }
+
+    pub(crate) fn abandon(&mut self, connection: u64, now: u64) -> bool {
+        let mut changed = false;
+        let mut keep = |actor: &mut Actor| {
+            changed |= actor.release(Some(connection));
+            !actor.work.is_empty()
+        };
+        self.sessions.retain(|_, actor| keep(actor));
+        self.pending_spawns.retain_mut(keep);
+        if changed {
+            self.seq = self.seq.saturating_add(1);
+            self.refresh_replan_deadline(now);
         }
-        self.sessions
-            .entry(session.to_owned())
-            .or_insert_with(|| SessionRecord {
-                snapshot: SessionSnapshot {
-                    session: session.to_owned(),
-                    role: BuddyRole::Lead,
-                    parent: None,
-                    label: session.to_owned(),
-                    dcc_type: None,
-                    status: BuddyStatus::Idle,
-                    detail: None,
-                    progress: None,
-                    orav_phase: None,
-                    orav_ok: None,
-                    active_interaction: None,
-                    target: None,
-                    spawned_at_ms: now_ms,
-                    updated_at_ms: now_ms,
-                },
-                decay_at_ms: None,
-                tracked_pid: None,
-                last_pid_check_ms: now_ms,
-            })
+        changed
     }
 }
 
@@ -603,32 +771,26 @@ fn reset_session_to_idle(snapshot: &mut SessionSnapshot, at_ms: u64) {
     snapshot.updated_at_ms = at_ms;
 }
 
+fn accepts_status(current: BuddyStatus, incoming: BuddyStatus, owner: Owner) -> bool {
+    match incoming {
+        BuddyStatus::Idle => owner.is_some() || current == BuddyStatus::Idle,
+        BuddyStatus::Done => current != BuddyStatus::Failed,
+        BuddyStatus::Search => current != BuddyStatus::Busy,
+        _ => true,
+    }
+}
+
 fn apply_status_update(
     rec: &mut SessionRecord,
     incoming: BuddyStatus,
     detail: Option<String>,
     progress: Option<f32>,
-    target: Option<TargetRef>,
     now_ms: u64,
     config: &ReducerConfig,
 ) {
-    let current = rec.snapshot.status;
     let clamped_progress = progress
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(0.0, 1.0));
-
-    let accept = match incoming {
-        BuddyStatus::Idle => current == BuddyStatus::Idle,
-        BuddyStatus::Failed => true,
-        BuddyStatus::Done => current != BuddyStatus::Failed,
-        BuddyStatus::Connecting | BuddyStatus::Capture | BuddyStatus::Busy => true,
-        BuddyStatus::Search => current != BuddyStatus::Busy,
-    };
-
-    if !accept {
-        return;
-    }
-
     rec.snapshot.status = incoming;
     if let Some(d) = detail {
         rec.snapshot.detail = Some(d);
@@ -640,10 +802,6 @@ fn apply_status_update(
         BuddyStatus::Idle | BuddyStatus::Done | BuddyStatus::Failed
     ) {
         rec.snapshot.progress = None;
-    }
-    if target.is_some() {
-        rec.snapshot.target = target;
-        sync_tracked_pid(rec, now_ms);
     }
     rec.snapshot.updated_at_ms = now_ms;
     rec.decay_at_ms = match incoming {
