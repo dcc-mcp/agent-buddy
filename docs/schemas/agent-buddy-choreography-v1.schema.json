@@ -40,8 +40,8 @@
     "targetRef": {
       "type": "object",
       "properties": {
-        "pid": { "type": "integer", "minimum": 0 },
-        "hwnd": { "type": "integer", "minimum": 0 },
+        "pid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "hwnd": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
         "app": { "type": "string" },
         "rect": {
           "type": "object",
@@ -167,8 +167,8 @@
         },
         "ttl_ms": { "type": "integer", "minimum": 0, "maximum": 15000 },
         "active": { "type": "boolean" },
-        "focus_hwnd": { "type": "integer", "minimum": 0 },
-        "blur_hwnds": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "focus_hwnd": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+        "blur_hwnds": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 } },
         "kind": { "$ref": "#/$defs/interactionKind" },
         "target": { "$ref": "#/$defs/targetRef" }
       },

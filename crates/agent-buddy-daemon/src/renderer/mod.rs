@@ -1762,19 +1762,33 @@ impl NativeOverlayRenderer {
         dpi_scale: f64,
     ) -> Option<[f64; 2]> {
         let aim = session.expression.as_ref()?.aim.as_ref()?;
-        let r = aim.rect?;
-        if !r.x.is_finite() || !r.y.is_finite() {
-            return None;
-        }
-        // A zero-size rect is a point; use its origin. Otherwise use its center.
-        let (px, py) = if r.width <= 0.0 && r.height <= 0.0 {
-            (r.x, r.y)
-        } else {
-            (r.x + r.width * 0.5, r.y + r.height * 0.5)
+        let (px, py, aim_coord_space) = match aim.rect {
+            Some(r) if r.x.is_finite() && r.y.is_finite() => {
+                // A zero-size rect is a point; use its origin. Otherwise use its center.
+                let (x, y) = if r.width <= 0.0 && r.height <= 0.0 {
+                    (r.x, r.y)
+                } else {
+                    (r.x + r.width * 0.5, r.y + r.height * 0.5)
+                };
+                (x, y, aim.coord_space)
+            }
+            _ => {
+                // No rectangle: an aim HWND still names a window. Resolve its live centre
+                // into a screen point, kept separate from work-target binding.
+                let hwnd = aim.hwnd.filter(|h| *h != 0)?;
+                let wr = query_window_rect_screen_px(hwnd)?;
+                let s = query_window_dpi_scale(hwnd);
+                let _ = s; // window bounds already in physical pixels
+                (
+                    wr.x + wr.width * 0.5,
+                    wr.y + wr.height * 0.5,
+                    Some(CoordSpace::ScreenPhysical),
+                )
+            }
         };
         let (rx, ry, aim_space) = resolve_target_point(
             ScreenPoint { x: px, y: py },
-            aim.coord_space,
+            aim_coord_space,
             window_rect,
             dpi_scale,
         );
@@ -2069,7 +2083,12 @@ impl NativeOverlayRenderer {
         // `observe` looks, `reflect`/`act` work, and `verify` shows its result.
         // A terminal failure wins over a stale Verify(true): never draw a completion
         // badge for a session the producer has since reported as Failed.
-        let orav_eligible = status != BuddyStatus::Failed;
+        // A terminal outcome (Done/Failed) wins over a stale ORAV phase so the face
+        // keeps its completion / warning expression; ORAV overrides stay for Idle and Busy.
+        let orav_eligible = matches!(
+            status,
+            BuddyStatus::Idle | BuddyStatus::Busy | BuddyStatus::Connecting
+        );
         let mood = match (
             orav_eligible && session.active_interaction.is_none(),
             session.orav_phase,

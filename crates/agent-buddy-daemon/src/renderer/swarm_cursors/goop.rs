@@ -6099,7 +6099,15 @@ fn draw_declarative_fx_layers(
                 );
             }
             SwarmFxShape::Star | SwarmFxShape::Diamond => {
-                for i in 0..count {
+                // Static instances share one position; drawing all of them stacks identical
+                // strokes and wastes raster work. Draw once for static motion, keep the full
+                // count for orbiting / rising elements.
+                let static_count = if el.motion == SwarmFxMotion::Static {
+                    1
+                } else {
+                    count
+                };
+                for i in 0..static_count {
                     let phase = if count == 1 {
                         0.0
                     } else {
@@ -6308,16 +6316,18 @@ fn draw_attention_beam(
     let max_x = canvas.width as f32 + margin;
     let max_y = canvas.height as f32 + margin;
     let clipped_end = {
-        let bound = |d: f32, origin: f32, direction: f32| -> f32 {
-            if direction.abs() < 1e-6 {
+        // Only edges ahead of the body matter; a behind-the-body crossing is negative
+        // and must not truncate a beam whose target lies forward of the companion.
+        let forward = |d: f32, origin: f32, direction: f32| -> f32 {
+            let t = if direction.abs() < 1e-6 {
                 f32::INFINITY
             } else {
                 (d - origin) / direction
-            }
+            };
+            if t > 0.0 { t } else { f32::INFINITY }
         };
-        // Stop at the first canvas edge crossed by the beam in either direction.
-        let x_edge = bound(max_x, cx, ux).min(bound(min_x, cx, ux));
-        let y_edge = bound(max_y, cy, uy).min(bound(min_y, cy, uy));
+        let x_edge = forward(max_x, cx, ux).min(forward(min_x, cx, ux));
+        let y_edge = forward(max_y, cy, uy).min(forward(min_y, cy, uy));
         end.min(x_edge).min(y_edge).min(dist)
     };
     let count_cap = 256usize;

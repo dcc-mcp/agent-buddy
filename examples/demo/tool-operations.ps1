@@ -47,6 +47,8 @@ function Step {
   Start-Sleep -Milliseconds ([int]($wait / $Speed)) }
 
 Write-Host "target window $Hwnd  rect=($($r.L),$($r.T))-($($r.Rr),$($r.B))"
+# Always close a Notepad this script launched, even if a cue command throws.
+try {
 Step 1800 --status busy --role code --label "Tool demo" --detail "starting"
 if ($Hwnd -ne 0) { Step 1900 --action greet --hwnd $Hwnd --say "Hi! Tool walkthrough" } else { Step 1900 --action greet --at (Pt 0.5 0.5) --say "Hi! Tool walkthrough" }
 Step 2100 --action think --say "Plan: search, read, edit, run, clean"
@@ -70,5 +72,7 @@ Step 2000 --action yawn
 Step 1500 --action sleep
 & $Bin emit --json '{"type":"session_end","session":"demo"}' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "session_end failed (code $LASTEXITCODE)" }
-if ($np -and -not $KeepNotepad) { Stop-Process -Id $np.Id -ErrorAction SilentlyContinue }
 Write-Host "demo finished"
+} finally {
+  if ($np -and -not $KeepNotepad) { Stop-Process -Id $np.Id -ErrorAction SilentlyContinue }
+}

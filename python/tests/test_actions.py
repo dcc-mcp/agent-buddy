@@ -33,6 +33,14 @@ class ActionTests(unittest.TestCase):
             self.assertIsNotNone(gesture_for_action(verb), verb)
 
     def test_mcp_lists_tools_and_degrades_without_daemon(self):
+        from unittest import mock
+        from agent_buddy import BuddyClient
+        # Patch the singleton so a reachable developer daemon cannot receive session_start.
+        with mock.patch.object(mcp_server, "_get", return_value=BuddyClient.noop()), \
+             mock.patch.object(mcp_server, "_started", set()):
+            self._check_mcp_without_daemon()
+
+    def _check_mcp_without_daemon(self):
         listed = mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         names = {t["name"] for t in listed["result"]["tools"]}
         self.assertEqual(names, {"buddy_act", "buddy_status", "buddy_say", "buddy_actions"})

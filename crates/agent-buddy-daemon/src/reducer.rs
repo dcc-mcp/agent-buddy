@@ -524,6 +524,9 @@ impl BuddyReducer {
                 for work in rec.work.values_mut() {
                     work.snapshot.spawned_at_ms = release_at;
                     work.snapshot.updated_at_ms = work.snapshot.updated_at_ms.max(release_at);
+                    // A status accepted while the actor was queued gets its full fail-safe
+                    // window from the moment it becomes visible. Cues never touch this clock.
+                    work.status_updated_at_ms = work.status_updated_at_ms.max(release_at);
                 }
                 self.sessions.insert(rec.session.clone(), rec);
                 self.last_spawn_at_ms = Some(release_at);

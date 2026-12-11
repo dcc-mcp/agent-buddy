@@ -748,7 +748,12 @@ impl SwarmSceneState {
                 // (or a deliberate repeat of the same gesture) arrives with age ~0.
                 cursor.gesture_age = event.gesture_age_secs.unwrap_or(0.0).max(0.0);
                 cursor.asleep = gesture == BuddyGesture::Sleep;
-                if gesture == BuddyGesture::Wake {
+                // Restart the entrance pop only for a fresh Wake cue (age ~0). A replan
+                // carries the original cue with a later age and must not replay the pop.
+                let cue_age = event.gesture_age_secs.unwrap_or(0.0).max(0.0);
+                if gesture == BuddyGesture::Wake
+                    && (cursor.gesture != Some(BuddyGesture::Wake) || cue_age < 0.05)
+                {
                     cursor.wake_pop_age = 0.0;
                 }
             } else if cursor.gesture.is_some_and(|g| !g.is_sustained())
