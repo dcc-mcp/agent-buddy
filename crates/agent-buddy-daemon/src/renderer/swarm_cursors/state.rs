@@ -672,6 +672,13 @@ impl SwarmSceneState {
             .map_or(0.0, |ms| (ms as f32) / 1000.0);
 
         if let Some(cursor) = self.cursors.get_mut(&event.agent_id) {
+            // Snapshot the pre-mutation activity state so an unchanged planned projection can
+            // be told apart from a real new cue / work update without waking a sleeping body.
+            let prev_gesture = cursor.gesture;
+            let prev_tool = cursor.tool;
+            let prev_verb = cursor.verb.clone();
+            let prev_detail = cursor.detail.clone();
+            let prev_mood = cursor.mood;
             cursor.merge_age = None;
             cursor.follow_slot = follow_slot;
             cursor.rim_slot = rim_slot;
@@ -762,14 +769,21 @@ impl SwarmSceneState {
                 cursor.gesture = None;
             }
             if let Some(text) = event.bubble.clone() {
-                if cursor.bubble.as_deref() != Some(text.as_str()) {
-                    cursor.bubble_age = 0.0;
+                // A cue is identified by its producer start (age ~0 on a fresh cue), not by
+                // its text: repeating "Ready" must start a fresh bubble even while the first
+                // fades, and a replan of an old cue must not revive a bubble already cleared.
+                let cue_age = event
+                    .bubble_age_secs
+                    .or(event.gesture_age_secs)
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                let is_fresh_cue = cue_age < 0.05;
+                let is_same_cue = cursor.bubble.as_deref() == Some(text.as_str());
+                if is_fresh_cue || !is_same_cue {
+                    cursor.bubble_age = cue_age;
                 }
                 cursor.bubble = Some(text);
             }
-            // Any producer event wakes the body and restarts the idle clock.
-            cursor.idle_secs = 0.0;
-            cursor.asleep = false;
             if path_points.len() >= 2 && path_duration > 0.0 {
                 cursor.path_points = path_points;
                 cursor.path_elapsed = 0.0;
@@ -816,6 +830,23 @@ impl SwarmSceneState {
                     cursor.wake_pop_age = 0.0;
                 }
                 cursor.mood = mood;
+            }
+            // Wake and restart the idle clock only on real activity for this companion: a fresh
+            // cue, new work, or a status change. An unchanged planned projection of a sleeping
+            // body must not wake it or keep resetting its idle timer before it can doze off.
+            // This check runs after the mood assignment above so a Work/Look transition counts.
+            let fresh_cue = event
+                .gesture_age_secs
+                .or(event.bubble_age_secs)
+                .is_some_and(|age| age.max(0.0) < 0.05);
+            let gesture_changed = prev_gesture != cursor.gesture;
+            let state_changed = prev_tool != cursor.tool
+                || prev_verb.as_deref() != cursor.verb.as_deref()
+                || prev_detail.as_deref() != cursor.detail.as_deref()
+                || prev_mood != cursor.mood;
+            if fresh_cue || gesture_changed || state_changed {
+                cursor.idle_secs = 0.0;
+                cursor.asleep = false;
             }
             if let Some(crown) = event.crown {
                 cursor.crown = crown;
@@ -1052,9 +1083,10 @@ impl SwarmSceneState {
                 cursor.signal = None;
             }
             // A planned snapshot is authoritative: an expired cue arrives with no gesture or
-            // bubble, so drop the local copy instead of animating a stale expression.
-            if clear_gesture {
-                cursor.gesture = None;
+            // bubble, so drop the local copy instead of animating a stale expression. Only wake
+            // when a real gesture was cleared; an idle body that dozed off on its own has no
+            // gesture and must stay asleep across unchanged snapshot projections.
+            if clear_gesture && cursor.gesture.take().is_some() {
                 cursor.asleep = false;
             }
             if clear_bubble {
@@ -1718,6 +1750,7 @@ mod tests {
             gesture: None,
             gesture_age_secs: None,
             bubble: None,
+            bubble_age_secs: None,
             ttl_ms: Some(3000),
             remove: false,
         }
@@ -2108,6 +2141,71 @@ mod tests {
             scene.cursors["pet"].bubble.is_none(),
             "a speech bubble must not stick forever"
         );
+    }
+
+    #[test]
+    fn repeated_same_text_bubble_starts_fresh_and_old_replan_does_not_revive_it() {
+        let mut scene = SwarmSceneState::default();
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+
+        // A fresh cue carrying "Ready" starts its bubble at age 0.
+        let mut first = base_event("pet", 0.5, 0.5);
+        first.bubble = Some("Ready".into());
+        first.bubble_age_secs = Some(0.0);
+        scene.apply_planned_event(first.clone(), bounds, t0);
+        assert_eq!(scene.cursors["pet"].bubble_age, 0.0);
+
+        // Repeating the identical text as a NEW cue (age ~0) must restart the fade clock.
+        for _ in 0..20 {
+            scene.step_interactive(0.05, t0, Some(bounds), 96, false, None);
+        }
+        assert!(
+            scene.cursors["pet"].bubble_age > 0.5,
+            "bubble should be fading"
+        );
+        let mut second = first.clone();
+        second.bubble_age_secs = Some(0.0);
+        scene.apply_planned_event(second, bounds, t0);
+        assert_eq!(
+            scene.cursors["pet"].bubble_age, 0.0,
+            "a new cue with identical text must start a fresh bubble"
+        );
+    }
+
+    #[test]
+    fn unchanged_planned_projection_does_not_wake_a_sleeping_companion() {
+        let mut scene = SwarmSceneState::default();
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+
+        // Put the body to sleep with an idle event, then let it doze off.
+        let mut idle = base_event("pet", 0.5, 0.5);
+        idle.mood = Some(SwarmGoopMood::Idle);
+        idle.tool = SwarmCursorTool::Pointer;
+        idle.verb = None;
+        idle.detail = None;
+        idle.effect = SwarmCursorEffect::None;
+        idle.gesture = None;
+        idle.gesture_age_secs = None;
+        idle.bubble = None;
+        scene.apply_planned_event(idle.clone(), bounds, t0);
+        let sleep_after = scene.skin.pet.sleep_after_secs;
+        let steps = ((sleep_after + 1.0) / 0.05).ceil() as usize;
+        for _ in 0..steps {
+            scene.step_interactive(0.05, t0, Some(bounds), 96, false, None);
+        }
+        assert!(scene.cursors["pet"].asleep, "body must doze off while idle");
+        assert!(scene.cursors["pet"].idle_secs >= sleep_after);
+
+        // Re-projecting the same snapshot (as happens when a different session emits
+        // telemetry) must not wake it or restart its idle clock.
+        scene.apply_planned_event(idle, bounds, t0);
+        assert!(
+            scene.cursors["pet"].asleep,
+            "an unchanged planned projection must not wake a sleeping companion"
+        );
+        assert!(scene.cursors["pet"].idle_secs >= sleep_after);
     }
 
     #[test]

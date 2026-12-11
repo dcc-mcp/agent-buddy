@@ -1865,6 +1865,8 @@ pub(crate) fn draw_goop_scene_with_context(
                     desk_mouse_pos,
                     landing_squash_age: c.landing_squash_age,
                     desk_mouse_cue,
+                    love: skin.pet.enabled && c.gesture == Some(BuddyGesture::Love),
+                    love_age_secs: c.gesture_age,
                 },
                 node.rest_pose,
             );
@@ -7141,6 +7143,7 @@ mod tests {
                 gesture: None,
                 gesture_age_secs: None,
                 bubble: None,
+                bubble_age_secs: None,
                 ttl_ms: None,
                 remove: false,
             };

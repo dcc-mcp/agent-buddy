@@ -279,6 +279,7 @@ mod tests {
             gesture: None,
             gesture_age_secs: None,
             bubble: None,
+            bubble_age_secs: None,
             ttl_ms: None,
             remove: false,
         };

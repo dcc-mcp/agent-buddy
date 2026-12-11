@@ -1458,15 +1458,32 @@ impl NativeOverlayRenderer {
             (
                 u8::from(Self::display_status(s) != BuddyStatus::Idle),
                 Self::display_status(s).priority(),
-                u8::from(Self::presentation_signal(s)),
                 (s.expression.as_ref().map(|expr| expr.started_at_ms)).unwrap_or(0),
                 s.updated_at_ms,
                 s.spawned_at_ms,
             )
         });
+        // Select a live cue independently of the work-status election: an older lead asked to
+        // `Wave` must not lose its cue just because a newer idle lead won the body election.
+        // The single desktop body still comes from `chosen_desktop_lead`; the cue is grafted
+        // onto it below so exactly one body carries the expression.
+        let cue_desktop_lead = desktop_leads
+            .iter()
+            .copied()
+            .filter(|s| s.expression.is_some())
+            .max_by_key(|s| {
+                (
+                    s.expression
+                        .as_ref()
+                        .map(|expr| expr.started_at_ms)
+                        .unwrap_or(0),
+                    s.updated_at_ms,
+                )
+            });
         // The generic desktop transport and an attached window can report the same work.
         // Draw a second conductor only for an explicitly dispatched group of window agents.
-        let desktop_lead_presenting = chosen_desktop_lead.is_some_and(Self::presentation_signal);
+        let desktop_lead_presenting = chosen_desktop_lead.is_some_and(Self::presentation_signal)
+            || cue_desktop_lead.is_some();
         let desktop_lead_active = chosen_desktop_lead.is_some_and(|lead| {
             (Self::display_status(lead) != BuddyStatus::Idle || desktop_lead_presenting)
                 && (!any_active_window
@@ -1521,18 +1538,25 @@ impl NativeOverlayRenderer {
                 ev.x = DESKTOP_CENTER_STAGE_X;
                 ev.y = DESKTOP_CONDUCTOR_PERCH_Y;
             }
-            by_hwnd.entry(DESKTOP_STAGE_HWND).or_default().push(ev);
-            // The body uses normalized placement here, but a cue's aim keeps its own space.
-            if let Some((point, aim_space)) =
-                Self::cue_aim(d_lead, SwarmCursorSpace::WindowNormalized, None, 1.0)
-            {
-                let last = by_hwnd
-                    .get_mut(&DESKTOP_STAGE_HWND)
-                    .and_then(|events| events.last_mut())
-                    .expect("just pushed the desktop lead");
-                last.look_at = Some(point);
-                last.look_at_space = Some(aim_space);
+            // Graft the independently elected live cue onto the one desktop body. When the
+            // cue's lead differs from the work-elected body lead, carry the cue's gesture,
+            // speech and aim so an older lead's `Wave` is not discarded by the election.
+            let cue_source = cue_desktop_lead.unwrap_or(d_lead);
+            if cue_source.session != d_lead.session {
+                let (gesture, gesture_age_secs, bubble, bubble_age_secs) =
+                    Self::expression_fields(cue_source, snapshot.timestamp_ms);
+                ev.gesture = gesture;
+                ev.gesture_age_secs = gesture_age_secs;
+                ev.bubble = bubble;
+                ev.bubble_age_secs = bubble_age_secs;
             }
+            // The body uses normalized placement here, but a cue's aim keeps its own space and
+            // is resolved with its own HWND bounds/DPI so ScreenLogical is scaled correctly.
+            if let Some((point, aim_space)) = Self::cue_aim_from_aim_hwnd(cue_source) {
+                ev.look_at = Some(point);
+                ev.look_at_space = Some(aim_space);
+            }
+            by_hwnd.entry(DESKTOP_STAGE_HWND).or_default().push(ev);
 
             // Emit short-lived split-out travelers on Desktop Stage for freshly dispatched child agents
             for (&child_hwnd, &primary) in &primary_per_hwnd {
@@ -1604,6 +1628,7 @@ impl NativeOverlayRenderer {
                                 gesture: None,
                                 gesture_age_secs: None,
                                 bubble: None,
+                                bubble_age_secs: None,
                                 ttl_ms: Some(1_000),
                                 remove: false,
                             });
@@ -1748,6 +1773,8 @@ impl NativeOverlayRenderer {
     }
 
     /// Map a reduced `ExpressionState` into the cursor event's gesture / bubble fields.
+    /// The last element is the producer cue's age, carried to the overlay as the bubble's
+    /// own clock so cue identity (not text equality) drives bubble timing.
     fn expression_fields(
         session: &SessionSnapshot,
         now_ms: u64,
@@ -1755,16 +1782,15 @@ impl NativeOverlayRenderer {
         Option<agent_buddy_protocol::BuddyGesture>,
         Option<f32>,
         Option<String>,
+        Option<f32>,
     ) {
         let Some(expr) = session.expression.as_ref() else {
-            return (None, None, None);
+            return (None, None, None, None);
         };
         let age = now_ms.saturating_sub(expr.started_at_ms) as f32 / 1000.0;
-        (
-            Some(expr.gesture),
-            Some(age),
-            expr.text.clone().filter(|text| !text.is_empty()),
-        )
+        let bubble = expr.text.clone().filter(|text| !text.is_empty());
+        let bubble_age_secs = bubble.as_ref().map(|_| age);
+        (Some(expr.gesture), Some(age), bubble, bubble_age_secs)
     }
 
     /// Resolve the presentation-only aim carried by an `Express` cue into a point in
@@ -1821,6 +1847,29 @@ impl NativeOverlayRenderer {
             dpi_scale,
         );
         Some(([rx, ry], aim_space))
+    }
+
+    /// Resolve a cue aim from a context (such as the desktop stage) that has no single body
+    /// window: use the aim's own HWND live bounds and DPI so a `ScreenLogical` aim is scaled
+    /// just as it is on the active path, while the resolved space stays independent.
+    fn cue_aim_from_aim_hwnd(session: &SessionSnapshot) -> Option<([f64; 2], SwarmCursorSpace)> {
+        let hwnd = session
+            .expression
+            .as_ref()?
+            .aim
+            .as_ref()?
+            .hwnd
+            .filter(|h| *h != 0);
+        let (window_rect, dpi_scale) = match hwnd {
+            Some(h) => (query_window_rect_screen_px(h), query_window_dpi_scale(h)),
+            None => (None, 1.0),
+        };
+        Self::cue_aim(
+            session,
+            SwarmCursorSpace::WindowNormalized,
+            window_rect,
+            dpi_scale,
+        )
     }
 
     fn display_status(session: &SessionSnapshot) -> BuddyStatus {
@@ -1892,8 +1941,17 @@ impl NativeOverlayRenderer {
             && session.orav_phase.is_none()
             && session.active_interaction.is_none()
         {
-            let (gesture, gesture_age_secs, bubble) = Self::expression_fields(session, now_ms);
-            let resting_aim = Self::cue_aim(session, SwarmCursorSpace::WindowNormalized, None, 1.0);
+            let (gesture, gesture_age_secs, bubble, bubble_age_secs) =
+                Self::expression_fields(session, now_ms);
+            // Resolve the cue aim with the same window bounds and DPI as the active path so a
+            // ScreenLogical aim is scaled identically; the returned aim space stays independent
+            // of the normalized resting body placement.
+            let resting_aim = Self::cue_aim(
+                session,
+                SwarmCursorSpace::WindowNormalized,
+                window_rect,
+                dpi_scale,
+            );
             return SwarmCursorEvent {
                 agent_id: session.session.clone(),
                 name: Some(session.label.clone()),
@@ -1932,6 +1990,7 @@ impl NativeOverlayRenderer {
                 gesture,
                 gesture_age_secs,
                 bubble,
+                bubble_age_secs,
                 ttl_ms: None,
                 remove: false,
             };
@@ -2539,7 +2598,8 @@ impl NativeOverlayRenderer {
         };
         let signal = if silent_rpc_only { None } else { signal };
         let _ = &mut handoff_from;
-        let (gesture, gesture_age_secs, bubble) = Self::expression_fields(session, now_ms);
+        let (gesture, gesture_age_secs, bubble, bubble_age_secs) =
+            Self::expression_fields(session, now_ms);
 
         SwarmCursorEvent {
             agent_id: session.session.clone(),
@@ -2584,6 +2644,7 @@ impl NativeOverlayRenderer {
             gesture,
             gesture_age_secs,
             bubble,
+            bubble_age_secs,
             ttl_ms: None,
             remove: false,
         }
@@ -2919,6 +2980,7 @@ impl NativeOverlayRenderer {
             gesture: None,
             gesture_age_secs: None,
             bubble: None,
+            bubble_age_secs: None,
             ttl_ms: None,
             remove: true,
         }
@@ -4496,6 +4558,7 @@ mod tests {
             gesture: None,
             gesture_age_secs: None,
             bubble: None,
+            bubble_age_secs: None,
             ttl_ms: None,
             remove: false,
         });
@@ -4831,6 +4894,7 @@ mod tests {
                 ..Default::default()
             }),
             active_interaction: None,
+            expression: None,
             spawned_at_ms: 1_000,
             updated_at_ms: 2_000,
         };
@@ -4852,6 +4916,7 @@ mod tests {
                 ..Default::default()
             }),
             active_interaction: None,
+            expression: None,
             spawned_at_ms: 1_000,
             updated_at_ms: 2_100,
         };
@@ -4942,6 +5007,139 @@ mod tests {
             "a screen-point aim must not inherit the normalized resting body space"
         );
         assert_eq!(ev.look_at, Some([1240.0, 380.0]));
+    }
+
+    #[test]
+    fn resting_cue_aim_uses_supplied_window_rect_and_dpi() {
+        use agent_buddy_protocol::{BuddyGesture, CoordSpace, ExpressionState};
+        // A resting window agent with a ScreenLogical aim must apply the same DPI scale as the
+        // active path; a WindowNormalized aim must be projected against the real window bounds,
+        // while the resolved look_at_space stays independent of the normalized resting body.
+        let make_session = |space: CoordSpace, x: f64, y: f64| SessionSnapshot {
+            session: "lead".into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "Lead".into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: None,
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: Some(ExpressionState {
+                gesture: BuddyGesture::Wave,
+                text: None,
+                aim: Some(TargetRef {
+                    rect: Some(ScreenRect {
+                        x,
+                        y,
+                        width: 0.0,
+                        height: 0.0,
+                    }),
+                    coord_space: Some(space),
+                    ..Default::default()
+                }),
+                started_at_ms: 0,
+                expires_at_ms: 5_000,
+            }),
+            target: None,
+            spawned_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        let window = ScreenRect {
+            x: 100.0,
+            y: 200.0,
+            width: 800.0,
+            height: 600.0,
+        };
+
+        // ScreenLogical at 144 DPI (scale 1.5) -> [150, 150] in screen px.
+        let logical = NativeOverlayRenderer::session_to_cursor_event_with_slot_and_bounds(
+            &make_session(CoordSpace::ScreenLogical, 100.0, 100.0),
+            1,
+            Some(window),
+            1.5,
+            100,
+        );
+        assert_eq!(logical.look_at_space, Some(SwarmCursorSpace::ScreenPx));
+        assert_eq!(logical.look_at, Some([150.0, 150.0]));
+
+        // WindowNormalized (0.5, 0.5) against the window rect -> [500, 500] screen px.
+        let normalized = NativeOverlayRenderer::session_to_cursor_event_with_slot_and_bounds(
+            &make_session(CoordSpace::WindowNormalized, 0.5, 0.5),
+            1,
+            Some(window),
+            1.5,
+            100,
+        );
+        assert_eq!(normalized.look_at_space, Some(SwarmCursorSpace::ScreenPx));
+        assert_eq!(normalized.look_at, Some([500.0, 500.0]));
+
+        // Desktop origin (0,0) remains a valid aim and must not be dropped as absent.
+        let origin = NativeOverlayRenderer::session_to_cursor_event_with_slot_and_bounds(
+            &make_session(CoordSpace::ScreenPhysical, 0.0, 0.0),
+            1,
+            Some(window),
+            1.5,
+            100,
+        );
+        assert_eq!(origin.look_at, Some([0.0, 0.0]));
+    }
+
+    #[test]
+    fn desktop_cue_survives_work_election_of_a_newer_idle_lead() {
+        use agent_buddy_protocol::{BuddyGesture, ExpressionState};
+        // Two idle desktop leads: the newer one wins the body election, but the older one's
+        // live Wave cue must still be carried by the single desktop body.
+        let idle = |session: &str, updated_at_ms: u64| SessionSnapshot {
+            session: session.into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: session.into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: None,
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: None,
+            target: None,
+            spawned_at_ms: 0,
+            updated_at_ms,
+        };
+        let mut older = idle("older", 10);
+        older.expression = Some(ExpressionState {
+            gesture: BuddyGesture::Wave,
+            text: Some("hello".into()),
+            aim: None,
+            started_at_ms: 0,
+            expires_at_ms: 60_000,
+        });
+        let newer = idle("newer", 20);
+        let snapshot = DaemonSnapshot {
+            protocol_version: 2,
+            seq: 1,
+            timestamp_ms: 1_000,
+            yielded: false,
+            aggregate_status: BuddyStatus::Idle,
+            active_focus: None,
+            sessions: vec![older, newer],
+            recent_events: vec![],
+        };
+        let plan =
+            NativeOverlayRenderer::plan_overlay_events_with_resolver(&snapshot, |_| true, |_| None);
+        let desktop = plan
+            .get(&DESKTOP_STAGE_HWND)
+            .and_then(|events| events.first())
+            .expect("a single desktop body");
+        assert_eq!(
+            desktop.gesture,
+            Some(BuddyGesture::Wave),
+            "the older lead's cue must not be discarded by the work election"
+        );
+        assert_eq!(desktop.bubble.as_deref(), Some("hello"));
     }
 }
 

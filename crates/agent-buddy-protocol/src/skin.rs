@@ -2367,6 +2367,10 @@ pub struct SwarmCursorEvent {
     /// Speech-bubble text from `Express` (bounded, sanitized).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bubble: Option<String>,
+    /// Seconds since the current `bubble` cue started, carried from the producer so a
+    /// repeated cue with identical text starts fresh and a replanned old cue is not revived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bubble_age_secs: Option<f32>,
     #[serde(default)]
     pub ttl_ms: Option<u64>,
     #[serde(default)]

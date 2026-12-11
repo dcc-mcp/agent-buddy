@@ -25,16 +25,24 @@ if ($LASTEXITCODE -eq 2) { throw "this build is too old (no --action support); r
 # --capture-visible keeps the companion out of WDA_EXCLUDEFROMCAPTURE, so it appears in the recording.
 $daemon = Start-Process $Bin -ArgumentList @('daemon', '--no-guardian', '--capture-visible') -PassThru -WindowStyle Minimized
 try {
-  # A lock failure or an existing desktop companion makes the new daemon exit; verify readiness
-  # before recording instead of blindly printing "overlay started".
+  # A lock failure or an existing desktop companion makes the new daemon exit, and `status`
+  # succeeds against an OLD companion still owning the desktop. Readiness therefore means:
+  # the new process is alive AND `status --json` reports that exact pid as the running daemon.
   $ready = $false
   for ($i = 0; $i -lt 30; $i++) {
     if ($daemon.HasExited) { throw "daemon exited before becoming ready (code $($daemon.ExitCode)); another companion may already own the desktop." }
-    & $Bin status *> $null
-    if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+    $statusJson = & $Bin status --json 2>$null
+    if ($LASTEXITCODE -eq 0 -and $statusJson) {
+      try {
+        $statusObj = $statusJson | ConvertFrom-Json
+        if ($statusObj.running -eq $true -and [int]$statusObj.pid -eq [int]$daemon.Id) {
+          $ready = $true; break
+        }
+      } catch { }
+    }
     Start-Sleep -Milliseconds 500
   }
-  if (-not $ready) { throw "daemon did not become ready in time; aborting before recording." }
+  if (-not $ready) { throw "daemon did not become ready and own the overlay in time; aborting before recording. An existing companion may already own the desktop." }
   & $Bin emit --session probe --action cheer --say "ready" | Out-Null
   Write-Host "overlay started (pid $($daemon.Id)); you should see the companion say 'ready'"
   Start-Sleep 2
