@@ -594,10 +594,7 @@ impl BuddyReducer {
                 }
                 // A record created only to display a cue is reaped when the cue is gone,
                 // unless ordinary session telemetry has since taken ownership.
-                if cue_expired && rec.cue_only {
-                    return false;
-                }
-                true
+                !(cue_expired && rec.cue_only)
             });
             !actor.work.is_empty()
         });
