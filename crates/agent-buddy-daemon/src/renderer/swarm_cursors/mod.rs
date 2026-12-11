@@ -146,6 +146,17 @@ impl SwarmOverlayHandle {
         }
     }
 
+    pub(crate) fn is_finished(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.is_finished()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     /// Synchronously hide and flush the overlay surface within `timeout`.
     pub fn yield_sync(&self, timeout: std::time::Duration) -> bool {
         #[cfg(windows)]

@@ -473,12 +473,9 @@ impl SwarmSceneState {
             let preferred = (-event.y) as usize - 1;
             // First occupant keeps its role's station. Same-role siblings use
             // overflow stations without moving other roles when membership changes.
-            rim_slot = std::iter::once(preferred).chain(8..).find(|&n| {
-                !self
-                    .cursors
-                    .values()
-                    .any(|c| c.rim_slot == Some(n) && c.merge_age.is_none())
-            });
+            rim_slot = std::iter::once(preferred)
+                .chain(8..)
+                .find(|&n| !self.cursors.values().any(|c| c.rim_slot == Some(n)));
         }
         let parent_pos = event
             .parent_id
@@ -1515,6 +1512,28 @@ mod tests {
         scene.apply_planned_event(remove, [100, 50, 1200, 900], now + Duration::from_secs(30));
         scene.step(1.0, now + Duration::from_secs(31));
         assert!(!scene.cursors.contains_key("owned"));
+    }
+
+    #[test]
+    fn merging_peer_keeps_its_station_through_a_fast_restart() {
+        let now = Instant::now();
+        let bounds = [0, 0, 520, 280];
+        let mut scene = SwarmSceneState::default();
+        let mut first = base_event("a", f64::NAN, -1.0);
+        first.parent_id = Some("director".into());
+        scene.apply_planned_event(base_event("director", 0.9, 0.075), bounds, now);
+        scene.apply_planned_event(first.clone(), bounds, now);
+        let reserved = scene.cursors["a"].rim_slot.unwrap();
+        let mut removal = first.clone();
+        removal.remove = true;
+        scene.apply_event(removal, bounds, now);
+        assert!(scene.cursors["a"].merge_age.is_some());
+        let mut second = first.clone();
+        second.agent_id = "b".into();
+        scene.apply_planned_event(second, bounds, now);
+        scene.apply_planned_event(first, bounds, now);
+        assert_eq!(scene.cursors["a"].rim_slot, Some(reserved));
+        assert_ne!(scene.cursors["a"].rim_slot, scene.cursors["b"].rim_slot);
     }
 
     fn base_event(id: &str, x: f64, y: f64) -> SwarmCursorEvent {

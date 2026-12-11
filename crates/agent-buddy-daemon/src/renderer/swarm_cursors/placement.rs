@@ -121,7 +121,18 @@ pub(crate) fn peer_station(
     };
     let pairs = ((span / (320.0 * scale)) as usize).clamp(1, 4);
     let pair = slot / 2 % pairs;
-    let row = slot / (2 * pairs);
+    let row_pitch = 100.0 * scale;
+    let rows = (depth * 0.85 / row_pitch).floor() as usize + 1;
+    let row = slot / (2 * pairs) % rows;
+    let overflow = slot / (2 * pairs * rows);
+    // After filling the available rows, bisect existing lateral intervals.
+    // Existing stations never move when an additional sibling joins.
+    let fraction = if overflow == 0 {
+        1.0
+    } else {
+        let level = 1usize << overflow.ilog2();
+        ((overflow - level) as f64 + 0.5) / level as f64
+    };
     let margin = (96.0 * scale).min(span * 0.22);
     let anchor = (if vertical { home[1] } else { home[0] } - start).clamp(margin, span - margin);
     let edge = if slot.is_multiple_of(2) {
@@ -129,8 +140,9 @@ pub(crate) fn peer_station(
     } else {
         span - margin
     };
-    let along = start + anchor + (edge - anchor) * (pairs - pair) as f64 / pairs as f64;
-    let across = origin + inward * (row as f64 * 100.0 * scale).min(depth * 0.85);
+    let along =
+        start + anchor + (edge - anchor) * ((pairs - pair - 1) as f64 + fraction) / pairs as f64;
+    let across = origin + inward * row as f64 * row_pitch;
     if vertical {
         [across, along]
     } else {
@@ -179,6 +191,21 @@ pub(crate) fn project_event(event: &mut SwarmCursorEvent, target: [i32; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_slots_subdivide_after_the_last_row() {
+        let p = Placement::floating([900, 640, 520, 280], [0, 0, 2360, 1600], 96);
+        let mut centers = std::collections::HashSet::new();
+        for slot in 0..32 {
+            let [x, y] = peer_station(p.bounds, Some(p.target), p.dock, slot, 96);
+            assert!(
+                centers.insert((x.to_bits(), y.to_bits())),
+                "duplicate station {slot}"
+            );
+            assert!((0.0..f64::from(p.bounds[2])).contains(&x));
+            assert!((0.0..f64::from(p.bounds[3])).contains(&y));
+        }
+    }
 
     #[test]
     fn assigned_camera_and_material_stations_are_distinct_without_a_target_rect() {

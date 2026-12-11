@@ -13,13 +13,18 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn launch(binary: &str, name: &str) -> Self {
+    fn location(name: &str) -> (PathBuf, String) {
         let dir = std::env::temp_dir().join(format!("buddy-{name}-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
         #[cfg(windows)]
         let endpoint = format!(r"\\.\pipe\buddy-{name}-{}", std::process::id());
         #[cfg(not(windows))]
         let endpoint = dir.join("buddy.sock").to_str().unwrap().to_owned();
+        (dir, endpoint)
+    }
+
+    fn launch(binary: &str, name: &str) -> Self {
+        let (dir, endpoint) = Self::location(name);
+        std::fs::create_dir(&dir).unwrap();
         let mut cmd = Command::new(binary);
         cmd.args([
             "--headless",
@@ -129,6 +134,12 @@ fn independent_native_connections_release_only_their_work() {
     assert!(a.emit_owned_sync(start(id, target(pid, Some(42))), WAIT));
     assert!(a.emit_owned_sync(status(id, BuddyStatus::Busy, None), WAIT));
     let original = actor(&observer, id);
+    // The same client can use a detached scope without acquiring or ending its managed claim.
+    assert!(a.emit_sync(status(id, BuddyStatus::Capture, None), WAIT));
+    assert_eq!(actor(&observer, id).status, BuddyStatus::Capture);
+    assert!(a.emit_sync(end(id), WAIT));
+    assert_eq!(actor(&observer, id), original);
+
     let sparse_start = BuddyEvent::SessionStart {
         session: id.into(),
         role: BuddyRole::Lead,
@@ -224,5 +235,27 @@ fn shipped_v2_leaves_legacy_actor_untouched_by_managed_client() {
         daemon.child.id(),
         id,
         after.seq
+    );
+}
+
+#[test]
+fn managed_only_producer_reconnects_after_initial_miss() {
+    let name = "owned-reconnect";
+    let (_, endpoint) = Daemon::location(name);
+    let client = BuddyClient::try_connect_to(endpoint);
+    assert!(!client.is_connected());
+    let daemon = Daemon::launch(env!("CARGO_BIN_EXE_agent-buddy-daemon"), name);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !client.emit_owned_sync(start("reconnected", None), WAIT) {
+        assert!(
+            Instant::now() < deadline,
+            "managed producer failed to reconnect"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(client.emit_owned_sync(status("reconnected", BuddyStatus::Busy, None), WAIT));
+    assert_eq!(
+        actor(&daemon.connect(), "reconnected").status,
+        BuddyStatus::Busy
     );
 }

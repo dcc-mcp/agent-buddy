@@ -1263,7 +1263,10 @@ impl NativeOverlayRenderer {
                     continue;
                 }
                 let is_sub = other.role != BuddyRole::Lead || other.parent.is_some();
-                if is_sub && (attached(other) || Self::display_status(other) != BuddyStatus::Idle) {
+                let active = Self::display_status(other) != BuddyStatus::Idle;
+                let independent_work =
+                    !is_sub && active && parents.contains(primary_session.session.as_str());
+                if independent_work || (is_sub && (attached(other) || active)) {
                     slot_counter = slot_counter.saturating_add(1).min(10);
                     let mut ev = Self::session_to_cursor_event_with_slot_and_bounds(
                         other,
@@ -1271,8 +1274,10 @@ impl NativeOverlayRenderer {
                         win_rect,
                         dpi_scale,
                     );
-                    if attached(other)
-                        && (ev.x.is_nan() || Self::display_status(other) == BuddyStatus::Idle)
+                    if (attached(other) || independent_work)
+                        && (ev.x.is_nan()
+                            || Self::display_status(other) == BuddyStatus::Idle
+                            || (independent_work && other.active_interaction.is_none()))
                         && ev.highlight_rect.is_none()
                     {
                         // A role station is presentation geometry, never a fabricated tool target.
@@ -1301,11 +1306,9 @@ impl NativeOverlayRenderer {
                 }
             }
 
-            if Self::display_status(primary_session) != BuddyStatus::Idle
-                || by_hwnd.contains_key(&hwnd)
-            {
-                any_active_window = true;
-            }
+            any_active_window |= candidates
+                .iter()
+                .any(|s| Self::display_status(s) != BuddyStatus::Idle);
             primary_per_hwnd.insert(hwnd, primary_session);
         }
 
@@ -2573,9 +2576,12 @@ impl OverlayRenderer for NativeOverlayRenderer {
 
         // 1. Reap destroyed OS target windows immediately (preserving Desktop Stage `0`).
         let dead_hwnds: Vec<u64> = overlays
-            .keys()
-            .copied()
-            .filter(|&hwnd| hwnd != DESKTOP_STAGE_HWND && !is_valid_target_window(hwnd))
+            .iter()
+            .filter_map(|(&hwnd, handle)| {
+                (handle.is_finished()
+                    || (hwnd != DESKTOP_STAGE_HWND && !is_valid_target_window(hwnd)))
+                .then_some(hwnd)
+            })
             .collect();
         for hwnd in dead_hwnds {
             if let Some(mut handle) = overlays.remove(&hwnd) {

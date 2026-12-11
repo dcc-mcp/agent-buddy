@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-/// Preserve the PC8 fixture on large displays and fit it onto smaller CI desktops.
+/// Scale the reference geometry to fit the available desktop.
 fn fixture_bounds() -> (RECT, POINT) {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
@@ -127,7 +127,7 @@ fn covers(p: POINT, r: &[i32; 4]) -> bool {
 }
 
 #[test]
-fn native_roots_clear_empty_blender_button_and_cover_real_paint() {
+fn native_roots_exclude_empty_controls_and_cover_painted_pixels() {
     // A new thread has never created a window or hook on the user's desktop.
     std::thread::spawn(|| unsafe {
         let old=GetThreadDesktop(GetCurrentThreadId()).unwrap();
@@ -136,7 +136,7 @@ fn native_roots_clear_empty_blender_button_and_cover_real_paint() {
         SetThreadDesktop(desktop).unwrap();
         let _=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let (bounds, button) = fixture_bounds();
-        let target=CreateWindowExW(WS_EX_TOOLWINDOW,w!("STATIC"),w!("Private Blender bounds fixture"),WS_POPUP,
+        let target=CreateWindowExW(WS_EX_TOOLWINDOW,w!("STATIC"),w!("Private target bounds fixture"),WS_POPUP,
             bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,None,None,None,None).unwrap();
         let _=ShowWindow(target,SW_SHOWNOACTIVATE);
         let host=target.0 as usize as u64;
@@ -161,7 +161,7 @@ fn native_roots_clear_empty_blender_button_and_cover_real_paint() {
         for ev in plan.remove(&host).unwrap(){attached.push_planned_event(ev);}
         let _=observe(desktop,&attached,|r|r.len()>=2 && r.iter().all(|b|!covers(button,b)));
         // Click-through style alone would pass this hit test on the old full-screen root.
-        // Also require every *visible root rectangle* to exclude the photographed point.
+        // Also require every *visible root rectangle* to exclude the fixture point.
         let input_desktop_hit = WindowFromPoint(button);
         // WindowFromPoint can be NULL on a non-input desktop. Query this
         // fixture desktop's actual z-ordered children instead of activating it.

@@ -172,6 +172,10 @@ impl WindowsSwarmOverlay {
         })
     }
 
+    pub(super) fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     pub(super) fn hwnd_raw(&self) -> u64 {
         self.hwnd_raw as u64
     }
@@ -957,6 +961,25 @@ struct DockRowText {
     rgb: (u8, u8, u8),
 }
 
+/// Transient failures retry the existing surface. Persistent failures let the
+/// renderer recreate the worker on its next snapshot.
+#[derive(Default)]
+struct PresentationRetry {
+    failures: u8,
+    retry_at: Option<Instant>,
+}
+
+impl PresentationRetry {
+    fn ready(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+    fn failed(&mut self, now: Instant) -> bool {
+        self.failures += 1;
+        self.retry_at = Some(now + Duration::from_millis(100));
+        self.failures < 3
+    }
+}
+
 fn run_overlay_thread(
     config: SwarmOverlayConfig,
     queue: Arc<SharedQueue>,
@@ -1077,6 +1100,7 @@ fn run_overlay_thread(
     let mut last_tick = Instant::now();
     let mut last_export = Instant::now() - Duration::from_secs(1);
     let mut yielded = false;
+    let mut presentation = PresentationRetry::default();
     let mut was_non_empty = false;
     let mut prev_dirty: Vec<[i32; 4]> = Vec::new();
     let mut need_full_clear = true;
@@ -1683,10 +1707,17 @@ fn run_overlay_thread(
 
         prev_dirty = canvas.take_dirty();
 
-        if let Err(error) = panes.present(&surface, bounds, is_maximized) {
-            tracing::error!("present companion pixels: {error}");
-            break;
+        if !presentation.ready(now) {
+            continue;
         }
+        if let Err(error) = panes.present(&surface, bounds, is_maximized) {
+            tracing::warn!("present companion pixels: {error}");
+            if !presentation.failed(now) {
+                break;
+            }
+            continue;
+        }
+        presentation = PresentationRetry::default();
         if let Some(ref export_path) = config.export_frame_path
             && last_export.elapsed() >= Duration::from_millis(30)
         {
@@ -1751,6 +1782,18 @@ mod tests {
         let mut ev: SwarmCursorEvent = serde_json::from_str(r#"{"agent_id":"ended"}"#).unwrap();
         ev.remove = remove;
         PendingOp::Event(Box::new(ev), true)
+    }
+
+    #[test]
+    fn presentation_failure_retries_then_replaces_a_persistently_failed_worker() {
+        let now = Instant::now();
+        let mut retry = PresentationRetry::default();
+        assert!(retry.failed(now));
+        assert!(!retry.ready(now));
+        assert!(retry.ready(now + Duration::from_millis(100)));
+        assert!(retry.failed(now + Duration::from_millis(100)));
+        assert!(!retry.failed(now + Duration::from_millis(200)));
+        assert!(PresentationRetry::default().ready(now));
     }
 
     #[test]

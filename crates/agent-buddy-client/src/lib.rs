@@ -47,6 +47,10 @@ const STATE_RETRY_READY: u8 = 2;
 /// deterministic in-memory transports alongside OS pipes/sockets.
 pub trait BuddyTransport: Send + 'static {
     fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()>;
+    /// Write within the remaining request budget. Native streams enforce this timeout.
+    fn write_frame_timeout(&mut self, jsonl: &str, _timeout: Duration) -> std::io::Result<()> {
+        self.write_frame(jsonl)
+    }
     fn read_line_timeout(&mut self, timeout: Duration) -> std::io::Result<Option<String>>;
 }
 
@@ -69,6 +73,11 @@ impl BuddyTransport for OsTransport {
             .write_all_timeout(jsonl.as_bytes(), ipckit::DEFAULT_WRITE_TIMEOUT)
     }
 
+    fn write_frame_timeout(&mut self, jsonl: &str, timeout: Duration) -> std::io::Result<()> {
+        self.stream
+            .write_all_timeout(jsonl.as_bytes(), timeout.min(ipckit::DEFAULT_WRITE_TIMEOUT))
+    }
+
     fn read_line_timeout(&mut self, timeout: Duration) -> std::io::Result<Option<String>> {
         self.stream.read_line_timeout(timeout, MAX_FRAME_BYTES)
     }
@@ -80,10 +89,15 @@ struct Ownership {
     actors: std::collections::HashSet<String>,
 }
 
+struct SyncConnection {
+    transport: Option<Box<dyn BuddyTransport>>,
+    ownership: Ownership,
+}
+
 struct ConnectedInner {
-    ownership: Mutex<Ownership>,
+    detached: Arc<Mutex<Box<dyn BuddyTransport>>>,
     tx: mpsc::SyncSender<String>,
-    sync_transport: Mutex<Box<dyn BuddyTransport>>,
+    sync: Mutex<SyncConnection>,
 }
 
 struct ReconnectState {
@@ -226,18 +240,25 @@ impl BuddyClient {
     }
 
     fn spawn_connected_inner(
-        mut emit_transport: Box<dyn BuddyTransport>,
+        emit_transport: Box<dyn BuddyTransport>,
         sync_transport: Box<dyn BuddyTransport>,
         state: &Arc<AtomicU8>,
         disconnected_state: u8,
     ) -> Option<Arc<ConnectedInner>> {
         let (tx, rx) = mpsc::sync_channel::<String>(OUTBOUND_QUEUE_CAPACITY);
+        let detached = Arc::new(Mutex::new(emit_transport));
+        let writer = Arc::clone(&detached);
         let worker_state = Arc::clone(state);
         std::thread::Builder::new()
             .name("agent-buddy-emit".into())
             .spawn(move || {
                 while let Ok(frame) = rx.recv() {
-                    if emit_transport.write_frame(&frame).is_err() {
+                    if writer
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .write_frame(&frame)
+                        .is_err()
+                    {
                         worker_state.store(disconnected_state, Ordering::Release);
                         break;
                     }
@@ -246,9 +267,12 @@ impl BuddyClient {
             .ok()?;
 
         Some(Arc::new(ConnectedInner {
-            ownership: Mutex::default(),
+            detached,
             tx,
-            sync_transport: Mutex::new(sync_transport),
+            sync: Mutex::new(SyncConnection {
+                transport: Some(sync_transport),
+                ownership: Ownership::default(),
+            }),
         }))
     }
 
@@ -694,7 +718,7 @@ impl BuddyClient {
             };
         };
 
-        let Ok(mut transport) = inner.sync_transport.lock() else {
+        let Ok(mut sync) = inner.sync.lock() else {
             return YieldOverlayAck {
                 token,
                 yielded: false,
@@ -702,8 +726,15 @@ impl BuddyClient {
             };
         };
 
+        let Some(transport) = sync.transport.as_mut() else {
+            return YieldOverlayAck {
+                token,
+                yielded: false,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+            };
+        };
         if transport.write_frame(&frame).is_err() {
-            self.mark_disconnected();
+            self.retire(&inner, &mut sync);
             return YieldOverlayAck {
                 token,
                 yielded: true,
@@ -731,7 +762,7 @@ impl BuddyClient {
                 elapsed_ms: start.elapsed().as_millis() as u64,
             },
             Err(_) => {
-                self.mark_disconnected();
+                self.retire(&inner, &mut sync);
                 YieldOverlayAck {
                     token,
                     yielded: true,
@@ -747,18 +778,32 @@ impl BuddyClient {
         token_key: &str,
         timeout: Duration,
     ) -> std::io::Result<Option<serde_json::Value>> {
-        let deadline = Instant::now() + timeout;
+        Self::read_matching_ack_until(
+            transport,
+            expected_token,
+            token_key,
+            Instant::now() + timeout,
+        )
+    }
+
+    fn read_matching_ack_until(
+        transport: &mut dyn BuddyTransport,
+        expected_token: u64,
+        token_key: &str,
+        deadline: Instant,
+    ) -> std::io::Result<Option<serde_json::Value>> {
         loop {
             let now = Instant::now();
             if now >= deadline {
                 return Ok(None);
             }
-            let rem = deadline
-                .saturating_duration_since(now)
-                .max(Duration::from_millis(1));
+            let rem = deadline.saturating_duration_since(now);
             let Some(line) = transport.read_line_timeout(rem)? else {
                 return Ok(None);
             };
+            if Instant::now() > deadline {
+                return Ok(None);
+            }
             let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
                 return Ok(None);
             };
@@ -818,9 +863,10 @@ impl BuddyClient {
             session: session.map(str::to_owned),
         };
         let frame = cmd.to_jsonl().ok()?;
-        let mut transport = inner.sync_transport.lock().ok()?;
+        let mut sync = inner.sync.lock().ok()?;
+        let transport = sync.transport.as_mut()?;
         if transport.write_frame(&frame).is_err() {
-            self.mark_disconnected();
+            self.retire(&inner, &mut sync);
             return None;
         }
         match Self::read_matching_ack(&mut **transport, token, "token", timeout) {
@@ -830,7 +876,7 @@ impl BuddyClient {
             }
             Ok(None) => None,
             Err(_) => {
-                self.mark_disconnected();
+                self.retire(&inner, &mut sync);
                 None
             }
         }
@@ -849,16 +895,17 @@ impl BuddyClient {
         let inner = self.current_inner()?;
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let frame = BuddyCommand::Ping { token }.to_jsonl().ok()?;
-        let mut transport = inner.sync_transport.lock().ok()?;
+        let mut sync = inner.sync.lock().ok()?;
+        let transport = sync.transport.as_mut()?;
         if transport.write_frame(&frame).is_err() {
-            self.mark_disconnected();
+            self.retire(&inner, &mut sync);
             return None;
         }
         match Self::read_matching_ack(&mut **transport, token, "pong", timeout) {
             Ok(Some(val)) => serde_json::from_value::<PongAck>(val).ok(),
             Ok(None) => None,
             Err(_) => {
-                self.mark_disconnected();
+                self.retire(&inner, &mut sync);
                 None
             }
         }
@@ -869,124 +916,185 @@ impl BuddyClient {
         self.ping(Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS))
     }
 
-    /// Sends a [`BuddyEvent`] on the synchronous channel followed by a `Ping`
-    /// barrier so one-shot CLI callers (`agent-buddy emit`) know the daemon has
-    /// reduced the event before exiting.
+    /// Sends a detached event and waits for a ping barrier on the detached stream.
     pub fn emit_sync(&self, event: BuddyEvent, timeout: Duration) -> bool {
-        self.emit_on_sync_transport(event, timeout, false)
-    }
-
-    /// Starts a connection-owned actor and reports its work in order. Use the
-    /// same client for the actor's full lifetime, including its SessionEnd.
-    /// Returns false without sending the event if its daemon does not advertise
-    /// native connection ownership, or if this stream did not start the actor.
-    pub fn emit_owned_sync(&self, event: BuddyEvent, timeout: Duration) -> bool {
-        self.emit_on_sync_transport(event, timeout, true)
-    }
-
-    fn emit_on_sync_transport(&self, event: BuddyEvent, timeout: Duration, managed: bool) -> bool {
+        let deadline = Instant::now() + timeout;
         if !self.is_connected() {
             return false;
         }
         let Some(inner) = self.current_inner() else {
             return false;
         };
+        let Ok(frame) = BuddyCommand::emit(event).to_jsonl() else {
+            return false;
+        };
+        if frame.len() > MAX_FRAME_BYTES {
+            return false;
+        }
+        // Preserve the original synchronous route for detached-only/custom
+        // clients. Once negotiation succeeds this stream can be permanently
+        // marked by the daemon, even after its last actor ends.
+        let mut sync = inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+        if sync.ownership.supported != Some(true) {
+            let Some(stream) = sync.transport.as_deref_mut() else {
+                return false;
+            };
+            return match self.write_and_confirm(stream, &frame, deadline) {
+                Ok(confirmed) => confirmed,
+                Err(_) => {
+                    self.retire(&inner, &mut sync);
+                    false
+                }
+            };
+        }
+        drop(sync);
+        let result = {
+            let mut stream = inner.detached.lock().unwrap_or_else(|p| p.into_inner());
+            self.write_and_confirm(&mut **stream, &frame, deadline)
+        };
+        if result.is_err() {
+            let mut sync = inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+            self.retire(&inner, &mut sync);
+        }
+        matches!(result, Ok(true))
+    }
+
+    /// Starts a connection-owned actor and reports its work in order. Use the
+    /// same client for the actor's full lifetime, including its SessionEnd.
+    pub fn emit_owned_sync(&self, event: BuddyEvent, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        if !self.is_connected() {
+            if self.state.load(Ordering::Relaxed) == STATE_RETRY_READY {
+                self.maybe_schedule_reconnect();
+            }
+            return false;
+        }
+        let Some(inner) = self.current_inner() else {
+            return false;
+        };
+        let mut sync = inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+        let SyncConnection {
+            transport,
+            ownership,
+        } = &mut *sync;
+        let Some(stream) = transport.as_deref_mut() else {
+            return false;
+        };
+        if Instant::now() >= deadline {
+            return false;
+        }
+        if ownership.supported.is_none() {
+            match self.sync_barrier(stream, deadline) {
+                Ok(Some(pong)) => {
+                    ownership.supported = Some(
+                        pong["protocol_version"].as_u64() == Some(PROTOCOL_VERSION.into())
+                            && pong["capabilities"].as_array().is_some_and(|list| {
+                                list.iter()
+                                    .any(|c| c == agent_buddy_protocol::CONNECTION_OWNED_CAPABILITY)
+                            }),
+                    );
+                }
+                _ => {
+                    self.retire(&inner, &mut sync);
+                    return false;
+                }
+            }
+        }
+        let Some(session) = event.session_id() else {
+            return false;
+        };
         let start = matches!(event, BuddyEvent::SessionStart { .. });
-        let end = matches!(event, BuddyEvent::SessionEnd { .. });
+        if ownership.supported != Some(true) || (!start && !ownership.actors.contains(session)) {
+            return false;
+        }
         let frame = agent_buddy_protocol::IpcFrame {
             command: BuddyCommand::emit(event),
-            connection_owned: managed && start,
+            connection_owned: start,
         };
-        let Ok(mut emit_frame) = serde_json::to_string(&frame) else {
+        let Ok(mut line) = serde_json::to_string(&frame) else {
             return false;
         };
-        emit_frame.push('\n');
-        if emit_frame.len() > MAX_FRAME_BYTES {
-            return false;
-        }
-
-        let Ok(mut transport) = inner.sync_transport.lock() else {
-            return false;
-        };
-        if managed
-            && !self
-                .current_inner()
-                .is_some_and(|current| Arc::ptr_eq(&current, &inner))
-        {
+        line.push('\n');
+        if line.len() > MAX_FRAME_BYTES || Instant::now() >= deadline {
             return false;
         }
-        let mut ownership =
-            managed.then(|| inner.ownership.lock().unwrap_or_else(|p| p.into_inner()));
-        let BuddyCommand::Emit { event, .. } = &frame.command else {
-            unreachable!()
-        };
-        let session = event.session_id();
-        let deadline = Instant::now() + timeout;
-        if let Some(leases) = ownership.as_mut() {
-            if leases.supported.is_none() {
-                let Ok(Some(pong)) = self.sync_barrier(&mut **transport, timeout) else {
-                    return false;
-                };
-                leases.supported = Some(
-                    pong["protocol_version"].as_u64() == Some(2)
-                        && pong["capabilities"].as_array().is_some_and(|list| {
-                            list.iter()
-                                .any(|c| c == agent_buddy_protocol::CONNECTION_OWNED_CAPABILITY)
-                        }),
-                );
-            }
-            if leases.supported != Some(true)
-                || session.is_none()
-                || (!start && !leases.actors.contains(session.unwrap_or_default()))
-            {
+        match self.write_and_confirm(stream, &line, deadline) {
+            Ok(true) => {}
+            Ok(false) => return false, // budget expired before the event write
+            Err(_) => {
+                self.retire(&inner, &mut sync);
                 return false;
             }
         }
-
-        let reply = transport.write_frame(&emit_frame).and_then(|()| {
-            self.sync_barrier(
-                &mut **transport,
-                deadline.saturating_duration_since(Instant::now()),
-            )
-        });
-        if matches!(reply, Ok(Some(ref pong)) if serde_json::from_value::<PongAck>(pong.clone()).is_ok())
-        {
-            if let (Some(leases), Some(id)) = (ownership.as_mut(), session) {
-                if start {
-                    leases.actors.insert(id.to_owned());
-                }
-                if end {
-                    leases.actors.remove(id);
-                }
+        match frame.command {
+            BuddyCommand::Emit {
+                event: BuddyEvent::SessionStart { session, .. },
+                ..
+            } => {
+                ownership.actors.insert(session);
             }
-            return true;
+            BuddyCommand::Emit {
+                event: BuddyEvent::SessionEnd { session },
+                ..
+            } => {
+                ownership.actors.remove(&session);
+            }
+            _ => {}
         }
-        // An unacknowledged owned write may already have reached the daemon.
-        // Close this transport so its EOF discharges all of its outstanding claims.
-        if managed {
-            let mut slot = self.slot.write().unwrap_or_else(|p| p.into_inner());
-            if slot
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, &inner))
-            {
-                slot.take();
-                self.mark_disconnected();
-            }
-        } else if reply.is_err() {
+        true
+    }
+
+    fn retire(&self, inner: &Arc<ConnectedInner>, sync: &mut SyncConnection) {
+        // Close before releasing the mutex, including when a query already holds an Arc.
+        sync.transport.take();
+        let mut slot = self.slot.write().unwrap_or_else(|p| p.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, inner))
+        {
+            slot.take();
             self.mark_disconnected();
         }
-        false
+    }
+
+    fn write_and_confirm(
+        &self,
+        stream: &mut dyn BuddyTransport,
+        line: &str,
+        deadline: Instant,
+    ) -> std::io::Result<bool> {
+        let Some(budget) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|b| !b.is_zero())
+        else {
+            return Ok(false);
+        };
+        stream.write_frame_timeout(line, budget)?;
+        let pong = self.sync_barrier(stream, deadline)?.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "event barrier was not acknowledged",
+            )
+        })?;
+        serde_json::from_value::<PongAck>(pong)?;
+        Ok(true)
     }
 
     fn sync_barrier(
         &self,
-        transport: &mut dyn BuddyTransport,
-        timeout: Duration,
+        stream: &mut dyn BuddyTransport,
+        deadline: Instant,
     ) -> std::io::Result<Option<serde_json::Value>> {
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let ping = (BuddyCommand::Ping { token }).to_jsonl()?;
-        transport.write_frame(&ping)?;
-        Self::read_matching_ack(transport, token, "pong", timeout)
+        let Some(budget) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|b| !b.is_zero())
+        else {
+            return Ok(None);
+        };
+        stream.write_frame_timeout(&ping, budget)?;
+        Self::read_matching_ack_until(stream, token, "pong", deadline)
     }
 }
 
@@ -1332,6 +1440,95 @@ mod tests {
         }
     }
 
+    struct FailedRead;
+    impl BuddyTransport for FailedRead {
+        fn write_frame(&mut self, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn read_line_timeout(&mut self, _: Duration) -> std::io::Result<Option<String>> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn failed_probe_closes_stream_even_while_another_caller_holds_the_inner() {
+        let client =
+            BuddyClient::from_transports("test", Box::new(FailedRead), Box::new(FailedRead));
+        let waiting_query = client.current_inner().unwrap();
+        let event = BuddyEvent::SessionStart {
+            session: "a".into(),
+            role: BuddyRole::Lead,
+            label: "Actor".into(),
+            parent: None,
+            dcc_type: None,
+            target: None,
+        };
+        assert!(!client.emit_owned_sync(event, Duration::from_secs(1)));
+        assert!(!client.is_connected());
+        assert!(waiting_query.sync.lock().unwrap().transport.is_none());
+    }
+
+    #[test]
+    fn late_capability_reply_cannot_trigger_an_event_write() {
+        struct SlowProbe(Arc<Mutex<Vec<String>>>);
+        impl BuddyTransport for SlowProbe {
+            fn write_frame(&mut self, line: &str) -> std::io::Result<()> {
+                self.0.lock().unwrap().push(line.into());
+                Ok(())
+            }
+            fn read_line_timeout(
+                &mut self,
+                remaining: Duration,
+            ) -> std::io::Result<Option<String>> {
+                std::thread::sleep(remaining + Duration::from_millis(2));
+                Ok(Some(r#"{"pong":1,"version":"0.3.0","protocol_version":2,"pid":7,"capabilities":["connection_owned"]}"#.into()))
+            }
+        }
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let client = BuddyClient::from_transports(
+            "test",
+            Box::new(FailedRead),
+            Box::new(SlowProbe(written.clone())),
+        );
+        let event = BuddyEvent::SessionStart {
+            session: "a".into(),
+            role: BuddyRole::Lead,
+            label: "A".into(),
+            parent: None,
+            dcc_type: None,
+            target: None,
+        };
+        assert!(!client.emit_owned_sync(event, Duration::from_millis(10)));
+        let frames = written.lock().unwrap();
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(
+            BuddyCommand::from_jsonl(&frames[0]).unwrap(),
+            BuddyCommand::Ping { .. }
+        ));
+    }
+
+    #[test]
+    fn expired_event_budget_leaves_stream_and_claims_untouched() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mock = || {
+            Box::new(MockTransport {
+                sent: sent.clone(),
+                replies: VecDeque::new(),
+            })
+        };
+        let client = BuddyClient::from_transports("test", mock(), mock());
+        let event = BuddyEvent::SessionStart {
+            session: "a".into(),
+            role: BuddyRole::Lead,
+            label: "Actor".into(),
+            parent: None,
+            dcc_type: None,
+            target: None,
+        };
+        assert!(!client.emit_owned_sync(event, Duration::ZERO));
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(client.is_connected());
+    }
     #[test]
     fn stale_timed_out_yield_reply_is_drained_by_subsequent_ping_and_yield() {
         let emit_log = Arc::new(Mutex::new(Vec::new()));

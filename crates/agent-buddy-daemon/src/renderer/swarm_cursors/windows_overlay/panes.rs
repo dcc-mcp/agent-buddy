@@ -105,8 +105,13 @@ impl Panes {
                 )
             }
             .map_err(|e| e.to_string())?;
+            if let Err(error) = self.tag(h) {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+                return Err(error);
+            }
             self.handles.push(h);
-            self.tag(h)?;
         }
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,

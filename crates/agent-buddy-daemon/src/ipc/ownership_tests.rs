@@ -9,15 +9,37 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
+#[cfg(unix)]
+struct SocketDir(std::path::PathBuf);
+
+#[cfg(unix)]
+impl SocketDir {
+    fn new() -> Self {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("ab-{}-{nonce:x}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SocketDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ipc_query_drives_concurrent_personas_and_preserves_surviving_interaction() {
     #[cfg(windows)]
     let ep = format!(r"\\.\pipe\buddy-plan-{}", std::process::id());
-    #[cfg(not(windows))]
-    let ep = std::env::temp_dir()
-        .join(format!("buddy-plan-{}.sock", std::process::id()))
-        .display()
-        .to_string();
+    #[cfg(unix)]
+    let directory = SocketDir::new();
+    #[cfg(unix)]
+    let ep = directory.0.join("s").display().to_string();
     let core = DaemonCore::new(Arc::new(HeadlessRenderer::new()));
     let (stop, rx) = watch::channel(false);
     let server = tokio::spawn(serve_ipc(ep.clone(), core, rx));
@@ -243,4 +265,85 @@ fn idle_root_inventory_is_preserved_while_presentation_returns_to_one_lead() {
     );
     assert_eq!(plan[&43][0].verb.as_deref(), Some("Standby"));
     assert_eq!(plan[&43][0].name.as_deref(), Some("Lighting"));
+}
+
+#[test]
+fn query_observed_decay_is_published_to_subscribers_on_the_next_tick() {
+    let core = DaemonCore::new(Arc::new(HeadlessRenderer::new()));
+    let mut stream = core.subscribe();
+    let t = super::now_ms();
+    core.reducer.lock().unwrap().apply_event(
+        BuddyEvent::Status {
+            session: "done".into(),
+            status: BuddyStatus::Done,
+            detail: None,
+            progress: None,
+            target: None,
+        },
+        t - 10000,
+    );
+    assert_eq!(core.snapshot(None).sessions[0].status, BuddyStatus::Idle);
+    core.tick_timers();
+    let super::StreamMessage::Snapshot { snapshot, .. } = stream.try_recv().unwrap() else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(snapshot.sessions[0].status, BuddyStatus::Idle);
+    core.tick_timers();
+    assert!(stream.try_recv().is_err());
+}
+
+#[test]
+fn idle_family_preserves_unrelated_active_roots_on_the_window_and_desktop() {
+    let mut r = crate::reducer::BuddyReducer::default();
+    for (i, (id, parent, hwnd)) in [
+        ("parent", None, Some(42)),
+        ("child", Some("parent"), Some(42)),
+        ("window-worker", None, Some(42)),
+        ("desktop-worker", None, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        r.reduce(
+            BuddyEvent::SessionStart {
+                session: id.into(),
+                role: BuddyRole::Lead,
+                label: id.into(),
+                parent: parent.map(str::to_owned),
+                dcc_type: None,
+                target: hwnd.map(|h| TargetRef {
+                    hwnd: Some(h),
+                    ..Default::default()
+                }),
+            },
+            Some(1),
+            i as u64 * 300,
+        );
+    }
+    let status = |id: &str, state| BuddyEvent::Status {
+        session: id.into(),
+        status: state,
+        target: None,
+        progress: None,
+        detail: None,
+    };
+    r.reduce(status("window-worker", BuddyStatus::Busy), Some(1), 1000);
+    let plan = NativeOverlayRenderer::plan_owned_overlay(
+        &r.snapshot(6000, None),
+        &r.owned_sessions(),
+        |_| true,
+        |_| None,
+    );
+    assert!(plan[&42].iter().any(|e| e.agent_id == "window-worker"));
+    assert_eq!(plan[&42][0].name.as_deref(), Some("parent"));
+    r.reduce(status("window-worker", BuddyStatus::Idle), Some(1), 6001);
+    r.reduce(status("desktop-worker", BuddyStatus::Busy), Some(1), 6002);
+    let plan = NativeOverlayRenderer::plan_owned_overlay(
+        &r.snapshot(6002, None),
+        &r.owned_sessions(),
+        |_| true,
+        |_| None,
+    );
+    assert!(plan[&42].iter().any(|e| e.agent_id == "child"));
+    assert!(plan.contains_key(&0));
 }

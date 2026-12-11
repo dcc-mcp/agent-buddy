@@ -85,7 +85,7 @@ impl DaemonCore {
             .reducer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = guard.tick(now);
+        guard.tick_for_query(now);
         guard.snapshot(now, session)
     }
 
@@ -97,7 +97,7 @@ impl DaemonCore {
             .reducer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let before_yield = guard.is_yielded();
+        let before_yield = guard.take_expired_yield() || guard.is_yielded();
         let changed = guard.tick(now);
         let after_yield = guard.is_yielded();
         // An arrival notice expiring or a delayed child being revealed must

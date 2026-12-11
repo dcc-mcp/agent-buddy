@@ -55,7 +55,6 @@ type Owner = Option<u64>;
 struct Actor {
     session: String,
     explicit_start: bool,
-    binding: Option<TargetRef>,
     work: BTreeMap<Owner, SessionRecord>,
 }
 
@@ -86,7 +85,6 @@ impl Actor {
         Self {
             session: session.to_owned(),
             explicit_start: false,
-            binding: None,
             work: BTreeMap::from([(owner, record)]),
         }
     }
@@ -114,23 +112,88 @@ impl Actor {
             .expect("a retained actor has at least one owner")
     }
 
+    // Only the originating owner's observations are stored. At read time, a
+    // unique live binding may supply missing display information.
+    fn resolved_target(&self, observed: Option<&TargetRef>) -> Option<TargetRef> {
+        if observed.is_some_and(|t| t.hwnd.is_some() || t.pid.is_none_or(|pid| pid == 0)) {
+            return observed.cloned();
+        }
+        let mut targets = self
+            .work
+            .values()
+            .filter_map(|rec| rec.snapshot.target.as_ref());
+        if let Some(target) = observed {
+            let mut windows = targets
+                .filter(|t| t.pid == target.pid)
+                .filter_map(|t| t.hwnd.filter(|h| *h != 0));
+            let mut display = target.clone();
+            if let Some(hwnd) = windows.next()
+                && windows.all(|other| other == hwnd)
+            {
+                display.hwnd = Some(hwnd);
+            }
+            return Some(display);
+        }
+        let first = targets.next()?;
+        let mut display = first.clone();
+        for other in targets {
+            if other.pid != display.pid {
+                return None;
+            }
+            match (display.hwnd, other.hwnd) {
+                (Some(a), Some(b)) if a != b => return None,
+                (None, Some(_)) => display = other.clone(),
+                _ => {}
+            }
+        }
+        Some(display)
+    }
+
     fn snapshot(&self) -> SessionSnapshot {
         let mut visible = self.visible().clone();
-        // A CUA interaction and an MCP scalar status can belong to different
-        // streams. Combine them only when both refer to the same bound window.
-        if visible.active_interaction.is_none()
-            && let Some(binding) = &visible.target
+        visible.target = self.resolved_target(visible.target.as_ref());
+        if let Some(interaction) = &mut visible.active_interaction {
+            if let Some(target) = self.resolved_target(Some(&interaction.target)) {
+                interaction.target = target;
+            }
+        } else if let Some(binding) = &visible.target
             && binding.hwnd.is_some_and(|h| h != 0)
         {
             visible.active_interaction = self
                 .work
                 .values()
                 .filter_map(|r| r.snapshot.active_interaction.as_ref())
-                .filter(|i| i.target.pid == binding.pid && i.target.hwnd == binding.hwnd)
-                .max_by_key(|i| i.updated_at_ms)
-                .cloned();
+                .filter_map(|interaction| {
+                    let target = self.resolved_target(Some(&interaction.target))?;
+                    (target.pid == binding.pid && target.hwnd == binding.hwnd)
+                        .then_some((interaction, target))
+                })
+                .max_by_key(|(i, _)| i.updated_at_ms)
+                .map(|(i, target)| InteractionState {
+                    target,
+                    ..i.clone()
+                });
         }
         visible
+    }
+
+    fn ensure_work(&mut self, owner: Owner, now: u64) {
+        if self.work.contains_key(&owner) {
+            return;
+        }
+        let mut snapshot = self.visible().clone();
+        reset_session_to_idle(&mut snapshot, now);
+        snapshot.target = None;
+        self.work.insert(
+            owner,
+            SessionRecord {
+                snapshot,
+                decay_at_ms: None,
+                tracked_pid: None,
+                last_pid_check_ms: now,
+                focus: None,
+            },
+        );
     }
 
     fn start(
@@ -142,21 +205,20 @@ impl Actor {
         dcc_type: Option<String>,
         now: u64,
     ) {
-        if !self.work.contains_key(&owner) {
-            let mut snapshot = self.visible().clone();
-            reset_session_to_idle(&mut snapshot, now);
-            snapshot.target.clone_from(&self.binding);
-            let mut work = SessionRecord {
-                snapshot,
-                decay_at_ms: None,
-                tracked_pid: None,
-                last_pid_check_ms: now,
-                focus: None,
-            };
-            sync_tracked_pid(&mut work, now);
-            self.work.insert(owner, work);
+        self.ensure_work(owner, now);
+        if owner.is_none() {
+            let rec = self.work.get_mut(&owner).expect("detached work exists");
+            reset_session_to_idle(&mut rec.snapshot, now);
+            rec.snapshot.role = role;
+            rec.snapshot.label = label;
+            rec.snapshot.parent = parent;
+            rec.snapshot.dcc_type = dcc_type;
+            rec.decay_at_ms = None;
+            rec.focus = None;
+            self.explicit_start = true;
+            return;
         }
-        for work in self.work.values_mut() {
+        for (_, work) in self.work.iter_mut().filter(|(id, _)| id.is_some()) {
             let s = &mut work.snapshot;
             if !self.explicit_start {
                 s.role = role;
@@ -177,52 +239,23 @@ impl Actor {
     }
 
     fn bind(&mut self, owner: Owner, mut target: TargetRef, now: u64) -> TargetRef {
-        if target.hwnd.is_none() && target.pid.is_some_and(|pid| pid != 0) {
-            // Two owners can legitimately work in different windows of the same
-            // host process. Prefer this owner's own verified binding.
-            target.hwnd = self
-                .work
-                .get(&owner)
-                .and_then(|r| r.snapshot.target.as_ref())
-                .into_iter()
-                .chain(self.binding.iter())
-                .filter(|prev| prev.pid == target.pid)
-                .find_map(|prev| prev.hwnd.filter(|h| *h != 0));
-        }
-        for (id, rec) in &mut self.work {
-            if *id == owner {
-                if let Some(old) = &rec.snapshot.target
-                    && (old.pid != target.pid || old.hwnd != target.hwnd)
-                {
-                    rec.snapshot.active_interaction = None;
-                    rec.focus = None;
-                }
-                rec.snapshot.target = Some(target.clone());
-                sync_tracked_pid(rec, now);
-            } else if let Some(other) = &mut rec.snapshot.target
-                && other.pid.is_some()
-                && other.pid == target.pid
-                && other.hwnd.is_none()
-            {
-                other.hwnd = target.hwnd;
-                if let Some(inter) = &mut rec.snapshot.active_interaction
-                    && inter.target.pid == target.pid
-                    && inter.target.hwnd.is_none()
-                {
-                    inter.target.hwnd = target.hwnd;
-                }
+        let rec = self.work.get_mut(&owner).expect("binding owner exists");
+        if let Some(old) = &rec.snapshot.target {
+            if target.hwnd.is_none() && target.pid.is_some_and(|p| p != 0 && Some(p) == old.pid) {
+                target.hwnd = old.hwnd.filter(|h| *h != 0);
+            }
+            if old.pid != target.pid || (old.hwnd.is_some() && old.hwnd != target.hwnd) {
+                rec.snapshot.active_interaction = None;
+                rec.focus = None;
             }
         }
-        self.binding = Some(target.clone());
+        rec.snapshot.target = Some(target.clone());
+        sync_tracked_pid(rec, now);
         target
     }
 
     fn release(&mut self, owner: Owner) -> bool {
-        let existed = self.work.remove(&owner).is_some();
-        if existed && !self.work.is_empty() {
-            self.binding = self.visible().target.clone();
-        }
-        existed
+        self.work.remove(&owner).is_some()
     }
 }
 
@@ -317,6 +350,7 @@ pub struct BuddyReducer {
     /// A read-only `snapshot()` may observe the crossing first via `tick()`; this
     /// flag guarantees the republish path still emits exactly one fresh snapshot.
     replan_republish_pending: bool,
+    query_expired_yield: bool,
 }
 
 impl Default for BuddyReducer {
@@ -337,6 +371,7 @@ impl BuddyReducer {
             recent_events: VecDeque::with_capacity(config.recent_events_capacity),
             replan_deadline_ms: None,
             replan_republish_pending: false,
+            query_expired_yield: false,
         }
     }
 
@@ -418,10 +453,26 @@ impl BuddyReducer {
         pending
     }
 
+    pub(crate) fn tick_for_query(&mut self, now_ms: u64) {
+        let yielded = self.is_yielded();
+        if self.tick(now_ms) {
+            self.replan_republish_pending = true;
+            self.query_expired_yield |= yielded && !self.is_yielded();
+        }
+    }
+
+    pub(crate) fn take_expired_yield(&mut self) -> bool {
+        std::mem::take(&mut self.query_expired_yield)
+    }
+
     /// Advance internal timers (spawn stagger release, status decay, stuck interaction
     /// expiration, arrival-notice expiry, and yield lease TTL sweep). Returns
     /// `true` if any observable state changed.
     pub fn tick(&mut self, now_ms: u64) -> bool {
+        self.tick_with_liveness(now_ms, is_process_alive)
+    }
+
+    fn tick_with_liveness(&mut self, now_ms: u64, is_alive: impl Fn(u32) -> bool) -> bool {
         let mut changed = false;
 
         // 0. Arrival-notice expiry and child-reveal are observable to the renderer
@@ -464,15 +515,22 @@ impl BuddyReducer {
 
         // 2. Reap sessions whose verified-alive OS host process terminated abruptly (SIGKILL / TerminateProcess).
         self.sessions.retain(|_, actor| {
-            let previous_count = actor.work.len();
             actor.work.retain(|owner, rec| {
                 if let Some((pid, true)) = rec.tracked_pid
                     && now_ms >= rec.last_pid_check_ms.saturating_add(PID_LIVENESS_SWEEP_MS)
                 {
                     rec.last_pid_check_ms = now_ms;
-                    if !is_process_alive(pid) {
+                    if !is_alive(pid) {
                         changed = true;
-                        return false;
+                        if owner.is_none() {
+                            return false;
+                        }
+                        // The target disappeared; the connection still owns its claim.
+                        rec.snapshot.target = None;
+                        rec.tracked_pid = None;
+                        rec.focus = None;
+                        rec.decay_at_ms = None;
+                        reset_session_to_idle(&mut rec.snapshot, now_ms);
                     }
                 }
                 if let Some(decay_at) = rec.decay_at_ms
@@ -506,9 +564,6 @@ impl BuddyReducer {
                 }
                 true
             });
-            if previous_count != actor.work.len() && !actor.work.is_empty() {
-                actor.binding = actor.visible().target.clone();
-            }
             !actor.work.is_empty()
         });
 
@@ -568,7 +623,7 @@ impl BuddyReducer {
                     }
                 }
                 let actor = self.actor_mut(&session).expect("actor just inserted");
-                publish_event = !actor.explicit_start;
+                publish_event = owner.is_none() || !actor.explicit_start;
                 actor.start(owner, role, parent, label, dcc_type, now_ms);
                 if let Some(t) = target {
                     actor.bind(owner, t, now_ms);
@@ -591,6 +646,11 @@ impl BuddyReducer {
                 if self.actor_mut(session).is_none() && owner.is_none() {
                     self.sessions
                         .insert(session.to_owned(), Actor::new(session, owner, now_ms));
+                }
+                if owner.is_none()
+                    && let Some(actor) = self.actor_mut(session)
+                {
+                    actor.ensure_work(None, now_ms);
                 }
                 let config = self.config;
                 let seq = self.seq;
@@ -738,10 +798,15 @@ impl BuddyReducer {
                 .sessions
                 .values()
                 .chain(self.pending_spawns.iter())
-                .flat_map(|a| a.work.values())
-                .filter_map(|work| work.focus.as_ref())
-                .max_by_key(|(seq, _)| seq)
-                .map(|(_, target)| target.clone()),
+                .flat_map(|actor| {
+                    actor.work.values().filter_map(move |work| {
+                        work.focus
+                            .as_ref()
+                            .map(|(seq, target)| (*seq, actor, target))
+                    })
+                })
+                .max_by_key(|(seq, _, _)| *seq)
+                .and_then(|(_, actor, target)| actor.resolved_target(Some(target))),
             sessions,
             recent_events: self.recent_events.iter().cloned().collect(),
         }
@@ -1352,5 +1417,154 @@ mod tests {
         assert_eq!(s2.status, BuddyStatus::Idle);
         assert_eq!(s2.detail, None);
         assert_eq!(s2.progress, None);
+    }
+    fn claim(
+        r: &mut BuddyReducer,
+        id: &str,
+        owner: Owner,
+        label: &str,
+        target: Option<TargetRef>,
+        at: u64,
+    ) {
+        r.reduce(
+            BuddyEvent::SessionStart {
+                session: id.into(),
+                role: BuddyRole::Model,
+                label: label.into(),
+                parent: None,
+                dcc_type: None,
+                target,
+            },
+            owner,
+            at,
+        );
+    }
+
+    #[test]
+    fn pending_claim_is_abandoned_before_spawn_stagger_expires() {
+        let mut r = BuddyReducer::default();
+        claim(&mut r, "active", Some(1), "Active", None, 0);
+        claim(&mut r, "queued", Some(2), "Queued", None, 1);
+        assert_eq!(r.pending_spawns.len(), 1);
+        assert!(r.abandon(2, 2));
+        r.tick(1000);
+        assert!(r.snapshot(1000, Some("queued")).sessions.is_empty());
+        assert_eq!(r.owned_sessions().len(), 1);
+    }
+
+    #[test]
+    fn detached_restart_resets_only_its_claim_and_records_a_new_arrival() {
+        let mut r = BuddyReducer::default();
+        claim(&mut r, "a", Some(1), "Owner", None, 1);
+        claim(&mut r, "a", None, "First", None, 2);
+        let status = |v| BuddyEvent::Status {
+            session: "a".into(),
+            status: v,
+            detail: Some("work".into()),
+            progress: Some(0.5),
+            target: None,
+        };
+        r.reduce(status(BuddyStatus::Busy), Some(1), 3);
+        r.reduce(status(BuddyStatus::Capture), None, 4);
+        claim(&mut r, "a", None, "Second", None, 5000);
+        let snap = r.snapshot(5000, None);
+        assert_eq!(snap.sessions[0].label, "Owner");
+        assert_eq!(snap.sessions[0].status, BuddyStatus::Busy);
+        assert!(
+            matches!(&snap.recent_events.last().unwrap().event,BuddyEvent::SessionStart{label,..} if label=="Second")
+        );
+        r.abandon(1, 5001);
+        let s = r.snapshot(5001, None).sessions.remove(0);
+        assert_eq!(
+            (s.label.as_str(), s.status, s.detail, s.progress),
+            ("Second", BuddyStatus::Idle, None, None)
+        );
+    }
+
+    #[test]
+    fn window_and_focus_projection_use_only_unambiguous_live_evidence() {
+        let mut r = BuddyReducer::default();
+        let target = |hwnd| TargetRef {
+            pid: Some(std::process::id()),
+            hwnd,
+            ..Default::default()
+        };
+        claim(&mut r, "a", Some(1), "Worker", None, 1);
+        r.reduce(
+            BuddyEvent::Focus {
+                session: "a".into(),
+                target: target(None),
+            },
+            Some(1),
+            2,
+        );
+        r.reduce(
+            BuddyEvent::Interaction {
+                session: "a".into(),
+                kind: InteractionKind::Type { text_len: 1 },
+                phase: InteractionPhase::Begin,
+                target: target(None),
+            },
+            Some(1),
+            3,
+        );
+        claim(&mut r, "a", Some(2), "Worker", Some(target(Some(42))), 4);
+        let window = |r: &BuddyReducer| {
+            let s = r.snapshot(10, None);
+            (
+                s.active_focus.unwrap().hwnd,
+                s.sessions[0].target.as_ref().unwrap().hwnd,
+                s.sessions[0]
+                    .active_interaction
+                    .as_ref()
+                    .unwrap()
+                    .target
+                    .hwnd,
+            )
+        };
+        assert_eq!(window(&r), (Some(42), Some(42), Some(42)));
+        claim(&mut r, "a", Some(3), "Worker", Some(target(Some(84))), 5);
+        assert_eq!(window(&r), (None, None, None));
+        r.abandon(2, 6);
+        assert_eq!(window(&r), (Some(84), Some(84), Some(84)));
+        r.abandon(3, 7);
+        assert_eq!(window(&r), (None, None, None));
+    }
+
+    #[test]
+    fn dead_target_clears_only_its_own_work_and_allows_rebinding() {
+        let mut r = BuddyReducer::default();
+        let pid = std::process::id();
+        let target = TargetRef {
+            pid: Some(pid),
+            hwnd: Some(42),
+            ..Default::default()
+        };
+        claim(&mut r, "a", Some(1), "Worker", Some(target.clone()), 0);
+        claim(&mut r, "a", Some(2), "Worker", None, 1);
+        let status = |status, target| BuddyEvent::Status {
+            session: "a".into(),
+            status,
+            detail: None,
+            progress: None,
+            target,
+        };
+        r.reduce(status(BuddyStatus::Busy, None), Some(2), 2);
+        r.reduce(status(BuddyStatus::Capture, None), Some(1), 3);
+        assert_eq!(r.sessions["a"].work[&Some(2)].tracked_pid, None);
+        assert!(r.tick_with_liveness(600, |_| false));
+        let s = r.snapshot(600, None).sessions.remove(0);
+        assert_eq!((s.status, s.target), (BuddyStatus::Busy, None));
+        assert_eq!(r.sessions["a"].work.len(), 2);
+        let replacement = TargetRef {
+            hwnd: Some(84),
+            ..target
+        };
+        r.reduce(
+            status(BuddyStatus::Capture, Some(replacement.clone())),
+            Some(1),
+            601,
+        );
+        assert_eq!(r.snapshot(601, None).sessions[0].target, Some(replacement));
     }
 }

@@ -85,10 +85,21 @@ set `"connection_owned": true` on the **emit envelope** of the first
 A matching pong after an emit confirms processing. An ordinary pong from an
 older daemon confirms liveness only.
 
-Plain emit envelopes, including the one-shot CLI, retain detached lifetimes. A
+On a fresh native stream, plain emit envelopes retain detached lifetimes.
+After the first marked start, all emits on that stream belong to its owner,
+including unmarked updates and ends. Raw clients use a separate stream for
+detached work. The Rust client and the one-shot CLI preserve this separation. A
 start, update and end can arrive on three separate connections. Stdio and HTTP
 retain their existing behavior. Scoped and detached starts may share one actor
 ID; each lifetime releases only its own work.
+
+A managed claim lasts until its stream ends the session or disconnects. If its
+target process exits, the daemon clears that owner's dead binding and work.
+The same claim can report a replacement target. PID-only updates retain a
+window previously supplied by that owner. When other live owners provide a
+single unambiguous window for the same PID, snapshots can display that window
+for status, interaction and focus. That evidence expires with the supplying
+owner.
 
 ## Windows presentation geometry
 
