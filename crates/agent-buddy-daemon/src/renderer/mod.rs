@@ -898,6 +898,96 @@ fn is_valid_target_window(hwnd: u64) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(raw)).as_bool() }
 }
 
+/// Resolve the primary visible top-level window for a bound process ID.
+///
+/// When a producer (such as a DCC adapter or CLI) reports `target.pid` without
+/// an explicit `target.hwnd` — or when a previously reported `hwnd` was
+/// recreated — this anchors the companion directly to the process's main
+/// window instead of letting it fall back to the desktop stage.
+#[cfg(windows)]
+pub(crate) fn query_main_window_for_pid(pid: u32) -> Option<u64> {
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetWindow,
+        GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+    };
+    use windows::core::BOOL;
+
+    if pid == 0 {
+        return None;
+    }
+
+    struct SearchState {
+        target_pid: u32,
+        // (has_maximize_box, not_iconic, area, hwnd)
+        best: Option<(bool, bool, i64, u64)>,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut SearchState) };
+        let mut owner_pid = 0u32;
+        let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner_pid)) };
+        if owner_pid != state.target_pid {
+            return BOOL(1);
+        }
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+            return BOOL(1);
+        }
+        if unsafe { GetWindow(hwnd, GW_OWNER) }
+            .ok()
+            .is_some_and(|owner| !owner.0.is_null())
+        {
+            return BOOL(1);
+        }
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if (style & WS_CHILD.0) != 0 || (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0
+        {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return BOOL(1);
+        }
+        let w = i64::from(rect.right - rect.left);
+        let h = i64::from(rect.bottom - rect.top);
+        if w <= 0 || h <= 0 {
+            return BOOL(1);
+        }
+        let key = (
+            (style & WS_MAXIMIZEBOX.0) != 0,
+            !unsafe { IsIconic(hwnd) }.as_bool(),
+            w.saturating_mul(h),
+            hwnd.0 as usize as u64,
+        );
+        if state.best.is_none_or(|cur| key > cur) {
+            state.best = Some(key);
+        }
+        BOOL(1)
+    }
+
+    let mut state = SearchState {
+        target_pid: pid,
+        best: None,
+    };
+    let _ = unsafe {
+        EnumWindows(
+            Some(enum_cb),
+            LPARAM((&mut state as *mut SearchState) as isize),
+        )
+    };
+    state.best.map(|(_, _, _, hwnd)| hwnd)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn query_main_window_for_pid(_pid: u32) -> Option<u64> {
+    None
+}
+
 #[cfg(windows)]
 pub(crate) fn query_window_rect_screen_px(hwnd: u64) -> Option<ScreenRect> {
     if hwnd == 0 {
@@ -1144,19 +1234,59 @@ impl NativeOverlayRenderer {
         F: FnMut(u64) -> bool,
         R: FnMut(u64) -> Option<ScreenRect>,
     {
-        Self::plan_owned_overlay(snapshot, &HashSet::new(), hwnd_valid, resolve_window_rect)
+        Self::plan_owned_overlay_with_pid_resolver(
+            snapshot,
+            &HashSet::new(),
+            hwnd_valid,
+            resolve_window_rect,
+            |_| None,
+        )
     }
 
     pub(crate) fn plan_owned_overlay<F, R>(
         snapshot: &DaemonSnapshot,
         owners: &HashSet<String>,
-        mut hwnd_valid: F,
-        mut resolve_window_rect: R,
+        hwnd_valid: F,
+        resolve_window_rect: R,
     ) -> BTreeMap<u64, Vec<SwarmCursorEvent>>
     where
         F: FnMut(u64) -> bool,
         R: FnMut(u64) -> Option<ScreenRect>,
     {
+        Self::plan_owned_overlay_with_pid_resolver(
+            snapshot,
+            owners,
+            hwnd_valid,
+            resolve_window_rect,
+            query_main_window_for_pid,
+        )
+    }
+
+    pub(crate) fn plan_owned_overlay_with_pid_resolver<F, R, P>(
+        snapshot: &DaemonSnapshot,
+        owners: &HashSet<String>,
+        mut hwnd_valid: F,
+        mut resolve_window_rect: R,
+        mut resolve_pid_hwnd: P,
+    ) -> BTreeMap<u64, Vec<SwarmCursorEvent>>
+    where
+        F: FnMut(u64) -> bool,
+        R: FnMut(u64) -> Option<ScreenRect>,
+        P: FnMut(u32) -> Option<u64>,
+    {
+        let mut pid_hwnd_cache: HashMap<u32, Option<u64>> = HashMap::new();
+        let mut resolve_target_hwnd = |target: &TargetRef| -> Option<u64> {
+            if let Some(hwnd) = target.hwnd.filter(|&h| h != 0)
+                && hwnd_valid(hwnd)
+            {
+                return Some(hwnd);
+            }
+            let pid = target.pid.filter(|&p| p != 0)?;
+            let cached = *pid_hwnd_cache
+                .entry(pid)
+                .or_insert_with(|| resolve_pid_hwnd(pid).filter(|&h| h != 0));
+            cached.filter(|&h| hwnd_valid(h))
+        };
         let attached = |s: &SessionSnapshot| {
             owners.contains(&s.session) && (s.parent.is_some() || s.role != BuddyRole::Lead)
         };
@@ -1181,8 +1311,7 @@ impl NativeOverlayRenderer {
         let focus_hwnd = snapshot
             .active_focus
             .as_ref()
-            .and_then(|t| t.hwnd)
-            .filter(|&h| hwnd_valid(h));
+            .and_then(&mut resolve_target_hwnd);
 
         let active_session_ids: HashSet<&str> = snapshot
             .sessions
@@ -1194,16 +1323,21 @@ impl NativeOverlayRenderer {
         let mut desktop_leads: Vec<&SessionSnapshot> = Vec::new();
         let mut sessions_by_hwnd: BTreeMap<u64, Vec<&SessionSnapshot>> = BTreeMap::new();
         for session in &snapshot.sessions {
-            let raw_hwnd = session.target.as_ref().and_then(|t| t.hwnd).unwrap_or(0);
-            if raw_hwnd == 0 {
+            let resolved_hwnd = session
+                .target
+                .as_ref()
+                .and_then(&mut resolve_target_hwnd)
+                .unwrap_or(0);
+            if resolved_hwnd == 0 {
                 if session.parent.is_none() && session.role == BuddyRole::Lead {
                     desktop_leads.push(session);
                 }
                 continue;
             }
-            if hwnd_valid(raw_hwnd) {
-                sessions_by_hwnd.entry(raw_hwnd).or_default().push(session);
-            }
+            sessions_by_hwnd
+                .entry(resolved_hwnd)
+                .or_default()
+                .push(session);
         }
 
         // Elect one primary stationed representative per HWND, and place any extra active
@@ -4234,6 +4368,101 @@ mod tests {
             relay_ev.signal.as_ref().and_then(|s| s.badge.as_deref()),
             Some("Blender → Maya · material")
         );
+    }
+
+    #[test]
+    fn pid_only_target_anchors_to_resolved_window_instead_of_desktop_stage() {
+        let win_bounds = ScreenRect {
+            x: 120.0,
+            y: 80.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        let pid_bound_lead = SessionSnapshot {
+            session: "blender-lead".into(),
+            label: "Blender".into(),
+            dcc_type: Some("blender".into()),
+            role: BuddyRole::Lead,
+            parent: None,
+            status: BuddyStatus::Busy,
+            orav_phase: None,
+            orav_ok: None,
+            detail: Some("Rigify generate".into()),
+            progress: Some(0.5),
+            target: Some(TargetRef {
+                app: Some("blender".into()),
+                pid: Some(47684),
+                hwnd: None,
+                ..Default::default()
+            }),
+            active_interaction: None,
+            spawned_at_ms: 1_000,
+            updated_at_ms: 2_000,
+        };
+        let pid_bound_specialist = SessionSnapshot {
+            session: "maya-rig".into(),
+            label: "Maya Rig".into(),
+            dcc_type: Some("maya".into()),
+            role: BuddyRole::Rig,
+            parent: None,
+            status: BuddyStatus::Busy,
+            orav_phase: None,
+            orav_ok: None,
+            detail: Some("Bind skin".into()),
+            progress: Some(0.4),
+            target: Some(TargetRef {
+                app: Some("maya".into()),
+                pid: Some(50892),
+                hwnd: Some(99999), // stale/destroyed HWND should recover via PID
+                ..Default::default()
+            }),
+            active_interaction: None,
+            spawned_at_ms: 1_000,
+            updated_at_ms: 2_100,
+        };
+        let snapshot = DaemonSnapshot {
+            protocol_version: agent_buddy_protocol::PROTOCOL_VERSION,
+            seq: 1,
+            timestamp_ms: 2_500,
+            aggregate_status: BuddyStatus::Busy,
+            active_focus: Some(TargetRef {
+                app: Some("blender".into()),
+                pid: Some(47684),
+                hwnd: None,
+                ..Default::default()
+            }),
+            yielded: false,
+            sessions: vec![pid_bound_lead, pid_bound_specialist],
+            recent_events: vec![],
+        };
+
+        let mut pid_lookups = 0usize;
+        let planned = NativeOverlayRenderer::plan_owned_overlay_with_pid_resolver(
+            &snapshot,
+            &HashSet::new(),
+            |hwnd| hwnd == 0x14122C || hwnd == 0x191306,
+            |_| Some(win_bounds),
+            |pid| {
+                pid_lookups += 1;
+                match pid {
+                    47684 => Some(0x14122C),
+                    50892 => Some(0x191306),
+                    _ => None,
+                }
+            },
+        );
+
+        assert!(
+            !planned.contains_key(&DESKTOP_STAGE_HWND),
+            "PID-bound sessions must anchor to their resolved windows, not desktop stage"
+        );
+        assert!(planned.contains_key(&0x14122C), "Blender PID anchored");
+        assert!(
+            planned.contains_key(&0x191306),
+            "Maya stale HWND recovered via PID"
+        );
+        // PID 47684 appeared in both active_focus and session, but cache ensures one lookup per PID.
+        assert_eq!(pid_lookups, 2);
     }
 }
 
