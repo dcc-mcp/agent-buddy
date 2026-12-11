@@ -24,4 +24,28 @@ The session context emits `session_start`, then `done` (or `failed` with only th
 - From the older DCC-specific package, switch `from dcc_buddy` to `from agent_buddy`; this wheel does not install a `dcc_buddy` namespace.
 - Existing OBS integrations can explicitly import `agent_buddy.obs_privacy`. Their persisted OBS scene names are unchanged. Neither `yield_overlay()` nor a daemon state ACK verifies captured pixels.
 
+### Dispatch a DCC worker
+
+Create one child handle when the scheduler assigns the task. Keep that handle
+for every CUA and MCP operation the child performs. Pass the scheduler's own
+stable ID as `session_id` when available. Otherwise `child()` allocates an ID.
+
+```python
+from agent_buddy import BuddyClient, BuddyRole
+
+director = BuddyClient.noop().session("cabinet-build")
+modeler = director.child(BuddyRole.MODEL, label="Model")
+camera = director.child(BuddyRole.ANIM, label="Camera")
+
+# Pass this environment when launching the worker process.
+modeler_env = modeler.worker_environment()
+# Pass this metadata as tools/call params._meta for an in-process MCP client.
+camera_meta = camera.mcp_metadata()
+```
+
+These handoffs carry the agent's ID, parent, role and label. DCC-CUA and
+`dccmcp` bind the target from the authorized window or registered DCC instance.
+Creating handles alone emits no activity. The producers report the work when
+they dispatch the actual operations.
+
 Run all Python tests from the repository root: `python -m unittest discover -s python/tests -v`.

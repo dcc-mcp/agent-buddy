@@ -26,7 +26,8 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+import uuid
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 PROTOCOL_VERSION = 2
 MAX_FRAME_BYTES = 262_144
@@ -1102,6 +1103,42 @@ class BuddySession:
         self._done_detail = done_detail
         self._end_on_exit = end_on_exit
         self._terminal_emitted = False
+
+    def child(
+        self,
+        role: Union[BuddyRole, str],
+        *,
+        label: str = "",
+        session_id: Optional[str] = None,
+    ) -> "BuddySession":
+        """Allocate a child once per dispatched agent, or use its scheduler ID."""
+        child_id = uuid.uuid4().hex if session_id is None else session_id
+        if not child_id.strip() or child_id == self.session_id:
+            raise ValueError("A child needs a nonempty session ID distinct from its parent")
+        child_role = BuddyRole(role)
+        return self._client.session(
+            child_id, role=child_role, parent=self.session_id, label=label or child_role.value
+        )
+
+    def mcp_metadata(self) -> Dict[str, Any]:
+        """Identity for tools/call params._meta. The receiving host binds the window."""
+        context = {"session_id": self.session_id, "role": BuddyRole(self.role).value, "label": self.label}
+        if self.parent is not None:
+            context["parent_session_id"] = self.parent
+        return {"agent_context": context}
+
+    def worker_environment(self, base: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+        """Return a private subprocess environment for this agent's CLI and CUA calls."""
+        environment = dict(os.environ if base is None else base)
+        context = self.mcp_metadata()["agent_context"]
+        environment["DCC_MCP_AGENT_SESSION_ID"] = context["session_id"]
+        environment["DCC_MCP_AGENT_ROLE"] = context["role"]
+        environment["DCC_MCP_AGENT_LABEL"] = context["label"]
+        if self.parent is None:
+            environment.pop("DCC_MCP_AGENT_PARENT_SESSION_ID", None)
+        else:
+            environment["DCC_MCP_AGENT_PARENT_SESSION_ID"] = self.parent
+        return environment
 
     def __enter__(self) -> "BuddySession":
         self._client.session_start(
