@@ -7128,7 +7128,7 @@ mod tests {
                 crown: Some(SwarmGoopCrown::Clay),
                 latch_anchor: None,
                 look_at: Some([200.0, 190.0]),
-                look_at_space: SwarmCursorSpace::default(),
+                look_at_space: None,
                 radius: Some(22.0),
                 parent_id: None,
                 signal: Some(SwarmSignalSlot {

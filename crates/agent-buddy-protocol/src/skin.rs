@@ -2344,8 +2344,10 @@ pub struct SwarmCursorEvent {
     pub look_at: Option<[f64; 2]>,
     /// Coordinate space of `look_at`, independent of the body placement `space`.
     /// A screen-point cue aimed from a normalized resting/desktop body needs its own space.
-    #[serde(default)]
-    pub look_at_space: SwarmCursorSpace,
+    /// Optional coordinate space of `look_at`. When absent (older producers), `look_at`
+    /// inherits the body `space`, preserving v2 wire compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_at_space: Option<SwarmCursorSpace>,
     #[serde(default)]
     pub radius: Option<f32>,
     /// Optional parent/mother agent ID when splitting a multi-agent swarm from Mother Voxy.
@@ -2460,6 +2462,11 @@ pub fn default_agent_rgb(agent_id: &str) -> (u8, u8, u8) {
 }
 
 impl SwarmCursorEvent {
+    /// Coordinate space actually used for `look_at`: the explicit override when present,
+    /// otherwise the body placement space (legacy v2 behavior).
+    pub fn effective_look_at_space(&self) -> SwarmCursorSpace {
+        self.look_at_space.unwrap_or(self.space)
+    }
     /// Validate and normalize fields in-place before passing to any renderer.
     pub fn normalized(mut self) -> Result<Self, String> {
         self.agent_id = sanitize_display_text(&self.agent_id, MAX_AGENT_ID_CHARS);
@@ -3030,5 +3037,24 @@ mod tests {
         let norm2 = ev2.normalized().expect("event normalizes");
         assert!(norm2.bubble.is_none());
         assert!(norm2.gesture_age_secs.is_none());
+    }
+
+    #[test]
+    fn omitted_look_at_space_inherits_body_space() {
+        let ev: SwarmCursorEvent =
+            serde_json::from_str(r#"{"agent_id":"a","space":"window_px","look_at":[200,150]}"#)
+                .expect("legacy event parses");
+        assert!(ev.look_at_space.is_none());
+        assert_eq!(ev.effective_look_at_space(), SwarmCursorSpace::WindowPx);
+
+        // An explicit aim space stays independent of the body space.
+        let explicit: SwarmCursorEvent = serde_json::from_str(
+            r#"{"agent_id":"a","space":"window_px","look_at":[0.5,0.5],"look_at_space":"window_normalized"}"#,
+        )
+        .expect("explicit event parses");
+        assert_eq!(
+            explicit.effective_look_at_space(),
+            SwarmCursorSpace::WindowNormalized
+        );
     }
 }

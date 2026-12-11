@@ -1531,7 +1531,7 @@ impl NativeOverlayRenderer {
                     .and_then(|events| events.last_mut())
                     .expect("just pushed the desktop lead");
                 last.look_at = Some(point);
-                last.look_at_space = aim_space;
+                last.look_at_space = Some(aim_space);
             }
 
             // Emit short-lived split-out travelers on Desktop Stage for freshly dispatched child agents
@@ -1596,7 +1596,7 @@ impl NativeOverlayRenderer {
                                 crown: None,
                                 latch_anchor: None,
                                 look_at: None,
-                                look_at_space: SwarmCursorSpace::default(),
+                                look_at_space: None,
                                 radius: Some(f32::from(spec.default_radius_pt)),
                                 parent_id: Some(Self::lead_agent_id_for_hwnd(DESKTOP_STAGE_HWND)),
                                 signal: None,
@@ -1778,6 +1778,17 @@ impl NativeOverlayRenderer {
         dpi_scale: f64,
     ) -> Option<([f64; 2], SwarmCursorSpace)> {
         let aim = session.expression.as_ref()?.aim.as_ref()?;
+        // A window-normalized rectangle belongs to the aim's own HWND, which may differ
+        // from the session's work window. Resolve against that HWND's live bounds rather
+        // than the body's, so a cue aimed at window B never faces window A's fraction.
+        let aim_hwnd = aim.hwnd.filter(|h| *h != 0);
+        let aim_window_rect = if aim.coord_space == Some(CoordSpace::WindowNormalized)
+            && let Some(hwnd) = aim_hwnd
+        {
+            query_window_rect_screen_px(hwnd)
+        } else {
+            None
+        };
         let (px, py, aim_coord_space) = match aim.rect {
             Some(r) if r.x.is_finite() && r.y.is_finite() => {
                 // A zero-size rect is a point; use its origin. Otherwise use its center.
@@ -1791,10 +1802,8 @@ impl NativeOverlayRenderer {
             _ => {
                 // No rectangle: an aim HWND still names a window. Resolve its live centre
                 // into a screen point, kept separate from work-target binding.
-                let hwnd = aim.hwnd.filter(|h| *h != 0)?;
+                let hwnd = aim_hwnd?;
                 let wr = query_window_rect_screen_px(hwnd)?;
-                let s = query_window_dpi_scale(hwnd);
-                let _ = s; // window bounds already in physical pixels
                 (
                     wr.x + wr.width * 0.5,
                     wr.y + wr.height * 0.5,
@@ -1804,10 +1813,11 @@ impl NativeOverlayRenderer {
         };
         // Return the point in its own resolved coordinate space; the consumer keeps that
         // space alongside look_at so the overlay projects it independently of body placement.
+        let rect_for_aim = aim_window_rect.or(window_rect);
         let (rx, ry, aim_space) = resolve_target_point(
             ScreenPoint { x: px, y: py },
             aim_coord_space,
-            window_rect,
+            rect_for_aim,
             dpi_scale,
         );
         Some(([rx, ry], aim_space))
@@ -1914,7 +1924,7 @@ impl NativeOverlayRenderer {
                     RESTING_LATCH_ANCHOR[1] as f64,
                 ]),
                 look_at: resting_aim.map(|(point, _)| point),
-                look_at_space: resting_aim.map_or(SwarmCursorSpace::WindowNormalized, |(_, sp)| sp),
+                look_at_space: resting_aim.map(|(_, sp)| sp),
                 radius: Some(f32::from(spec.default_radius_pt)),
                 parent_id: session.parent.clone(),
                 signal: None,
@@ -2566,7 +2576,7 @@ impl NativeOverlayRenderer {
             }),
             latch_anchor,
             look_at,
-            look_at_space,
+            look_at_space: Some(look_at_space),
             radius: Some(f32::from(spec.default_radius_pt)),
             parent_id: session.parent.clone(),
             signal,
@@ -2901,7 +2911,7 @@ impl NativeOverlayRenderer {
             crown: None,
             latch_anchor: None,
             look_at: None,
-            look_at_space: SwarmCursorSpace::default(),
+            look_at_space: None,
             radius: None,
             parent_id: None,
             signal: None,
@@ -4478,7 +4488,7 @@ mod tests {
             crown: None,
             latch_anchor: None,
             look_at: None,
-            look_at_space: SwarmCursorSpace::default(),
+            look_at_space: None,
             radius: Some(28.0),
             parent_id: None,
             signal: None,
@@ -4928,7 +4938,7 @@ mod tests {
         let ev = NativeOverlayRenderer::session_to_cursor_event(&session, 100);
         assert_eq!(
             ev.look_at_space,
-            SwarmCursorSpace::ScreenPx,
+            Some(SwarmCursorSpace::ScreenPx),
             "a screen-point aim must not inherit the normalized resting body space"
         );
         assert_eq!(ev.look_at, Some([1240.0, 380.0]));

@@ -3186,7 +3186,21 @@ mod tests {
             Arc::clone(&core),
             shutdown_rx.clone(),
         ));
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        // Wait until the IPC listener actually answers a Ping. A fixed short sleep is
+        // racy on loaded CI runners and made this discovery assertion flake.
+        let live_ready = live_endpoint.clone();
+        for _ in 0..40 {
+            let ready = tokio::task::spawn_blocking({
+                let ep = live_ready.clone();
+                move || probe_daemon(&ep).is_some()
+            })
+            .await
+            .unwrap();
+            if ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
 
         // Publish a v2 discovery record in an isolated directory.
         let disc_dir =
