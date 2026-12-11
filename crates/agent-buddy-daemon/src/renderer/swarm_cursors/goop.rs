@@ -1865,7 +1865,9 @@ pub(crate) fn draw_goop_scene_with_context(
                     desk_mouse_pos,
                     landing_squash_age: c.landing_squash_age,
                     desk_mouse_cue,
-                    love: skin.pet.enabled && c.gesture == Some(BuddyGesture::Love),
+                    love: skin.pet.enabled
+                        && skin.pet.gestures
+                        && c.gesture == Some(BuddyGesture::Love),
                     love_age_secs: c.gesture_age,
                 },
                 node.rest_pose,
@@ -3708,7 +3710,7 @@ fn draw_companion_face_and_crown(
     // Desktop-pet expressions: asleep (closed eyes), petted (blissful arcs), love (hearts).
     let pet_asleep = skin.pet.enabled && node.asleep;
     let pet_petted = skin.pet.enabled && node.petted;
-    let pet_love = skin.pet.enabled && c.gesture == Some(BuddyGesture::Love);
+    let pet_love = skin.pet.enabled && skin.pet.gestures && c.gesture == Some(BuddyGesture::Love);
 
     // Custom PNG sprites bring their own face artwork; skip parametric blush/eyes.
     if !node.use_custom_sprite {
@@ -7901,6 +7903,23 @@ mod work_gesture_tests {
             assert_eq!(render_skin(Some(gesture), 0.4, false), base, "{gesture:?}");
             assert_ne!(render_skin(Some(gesture), 0.4, true), base, "{gesture:?}");
         }
+    }
+
+    #[test]
+    fn love_heart_eyes_respect_pet_gestures_switch() {
+        // Both the Fold heart eyes and the classic face heart eyes are part of the pet
+        // gesture contract: with pet.gestures=false a Love cue must not alter the face.
+        let base_off = render_skin(None, 0.4, false);
+        assert_eq!(
+            render_skin(Some(BuddyGesture::Love), 0.4, false),
+            base_off,
+            "Love must not draw heart eyes when pet gestures are disabled"
+        );
+        assert_ne!(
+            render_skin(Some(BuddyGesture::Love), 0.4, true),
+            base_off,
+            "Love must draw heart eyes when pet gestures are enabled"
+        );
     }
 
     #[test]

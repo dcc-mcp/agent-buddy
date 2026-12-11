@@ -1808,6 +1808,11 @@ impl NativeOverlayRenderer {
         // from the session's work window. Resolve against that HWND's live bounds rather
         // than the body's, so a cue aimed at window B never faces window A's fraction.
         let aim_hwnd = aim.hwnd.filter(|h| *h != 0);
+        // A ScreenLogical aim belongs to the aim's own HWND's DPI, which may differ from the
+        // body window's DPI. Resolve against that DPI when the aim has an HWND, otherwise keep
+        // the caller's body DPI as fallback. This holds across resting, active and desktop
+        // paths regardless of which rect/DPI the caller supplied.
+        let aim_dpi_scale = aim_hwnd.map_or(dpi_scale, query_window_dpi_scale);
         let aim_window_rect = if aim.coord_space == Some(CoordSpace::WindowNormalized)
             && let Some(hwnd) = aim_hwnd
         {
@@ -1844,7 +1849,7 @@ impl NativeOverlayRenderer {
             ScreenPoint { x: px, y: py },
             aim_coord_space,
             rect_for_aim,
-            dpi_scale,
+            aim_dpi_scale,
         );
         Some(([rx, ry], aim_space))
     }
