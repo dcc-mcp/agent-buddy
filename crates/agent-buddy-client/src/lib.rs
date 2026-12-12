@@ -1,6 +1,6 @@
 //! Thin, non-blocking IPC client SDK for `agent-buddy` (RFC-0002 v2).
 //!
-//! Embed Agent Buddy in a CLI, desktop app, agent loop, or DCC integration to
+//! Embed DCC Buddy in a CLI, desktop app, agent loop, or DCC integration to
 //! report progress without coupling the host to the daemon's async runtime.
 //!
 //! ```
@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 use agent_buddy_protocol::{
     resolve_endpoint, BuddyCommand, BuddyEvent, BuddyGesture, BuddyRole, BuddyStatus,
     DaemonSnapshot, GizmoMode, InteractionKind, InteractionPhase, MarqueeShape, OravPhase, PongAck,
-    QuerySnapshotAck, ScreenPoint, TargetRef, YieldOverlayAck, YieldOverlayRequest,
-    DEFAULT_QUERY_TIMEOUT_MS, DEFAULT_YIELD_TIMEOUT_MS, DEFAULT_YIELD_TTL_MS, ENV_DISABLE,
-    MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    PresentationFrame, QuerySnapshotAck, ScreenPoint, TargetRef, ToolKind, YieldOverlayAck,
+    YieldOverlayRequest, DEFAULT_QUERY_TIMEOUT_MS, DEFAULT_YIELD_TIMEOUT_MS, DEFAULT_YIELD_TTL_MS,
+    ENV_DISABLE, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
@@ -945,6 +945,16 @@ impl BuddyClient {
 
     /// Sends a detached event and waits for a ping barrier on the detached stream.
     pub fn emit_sync(&self, event: BuddyEvent, timeout: Duration) -> bool {
+        self.emit_detached(event, None, timeout)
+    }
+
+    /// Mark a confirmed busy/search status on the detached stream. Use a separate
+    /// session per concurrent call. Older v2 daemons receive an ordinary status.
+    pub fn emit_tool_sync(&self, event: BuddyEvent, kind: ToolKind, timeout: Duration) -> bool {
+        self.emit_detached(event, Some(kind), timeout)
+    }
+
+    fn emit_detached(&self, event: BuddyEvent, kind: Option<ToolKind>, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         if !self.is_connected() {
             return false;
@@ -952,7 +962,11 @@ impl BuddyClient {
         let Some(inner) = self.current_inner() else {
             return false;
         };
-        let Ok(frame) = BuddyCommand::emit(event).to_jsonl() else {
+        let frame = PresentationFrame::emit(event, false, kind);
+        if kind.is_some() && frame.active_tool().is_none() {
+            return false;
+        }
+        let Ok(frame) = frame.to_jsonl() else {
             return false;
         };
         if frame.len() > MAX_FRAME_BYTES {
@@ -989,6 +1003,20 @@ impl BuddyClient {
     /// Starts a connection-owned actor and reports its work in order. Use the
     /// same client for the actor's full lifetime, including its SessionEnd.
     pub fn emit_owned_sync(&self, event: BuddyEvent, timeout: Duration) -> bool {
+        self.emit_owned(event, None, timeout)
+    }
+
+    /// As `emit_tool_sync`, on the same connection as an acknowledged owned start.
+    pub fn emit_owned_tool_sync(
+        &self,
+        event: BuddyEvent,
+        kind: ToolKind,
+        timeout: Duration,
+    ) -> bool {
+        self.emit_owned(event, Some(kind), timeout)
+    }
+
+    fn emit_owned(&self, event: BuddyEvent, kind: Option<ToolKind>, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         if !self.is_connected() {
             if self.state.load(Ordering::Relaxed) == STATE_RETRY_READY {
@@ -1034,14 +1062,13 @@ impl BuddyClient {
         if ownership.supported != Some(true) || (!start && !ownership.actors.contains(session)) {
             return false;
         }
-        let frame = agent_buddy_protocol::IpcFrame {
-            command: BuddyCommand::emit(event),
-            connection_owned: start,
-        };
-        let Ok(mut line) = serde_json::to_string(&frame) else {
+        let frame = PresentationFrame::emit(event, start, kind);
+        if kind.is_some() && frame.active_tool().is_none() {
+            return false;
+        }
+        let Ok(line) = frame.to_jsonl() else {
             return false;
         };
-        line.push('\n');
         if line.len() > MAX_FRAME_BYTES || Instant::now() >= deadline {
             return false;
         }
@@ -1053,7 +1080,7 @@ impl BuddyClient {
                 return false;
             }
         }
-        match frame.command {
+        match frame.frame.command {
             BuddyCommand::Emit {
                 event: BuddyEvent::SessionStart { session, .. },
                 ..

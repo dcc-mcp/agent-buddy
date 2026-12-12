@@ -1,16 +1,11 @@
-"""Export PNG/ICO assets from the Agent Buddy SVG logo family.
-
-Usage (from brand/):
-    uv run --no-project python generate_logo.py .
-    uv run --no-project --with resvg-py --with pillow python export_png.py
-"""
+"""Historical Voxy geometry study. Current DCC Buddy mirrors use sync-studio.mjs."""
 import io
 import pathlib
 
 import resvg_py
 from PIL import Image
 
-D = pathlib.Path(__file__).resolve().parent
+D = pathlib.Path(__file__).resolve().parent / "build" / "legacy"
 (D / "png").mkdir(exist_ok=True)
 (D / "ico").mkdir(exist_ok=True)
 

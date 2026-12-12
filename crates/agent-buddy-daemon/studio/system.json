@@ -5,8 +5,8 @@
   "space": "sRGB",
   "products": {
     "family": "DCC-MCP",
-    "desktop": "DCC-MCP Desktop",
-    "buddy": "Agent Buddy"
+    "desktop": "DCC Buddy",
+    "buddy": "DCC Buddy"
   },
   "color": {
     "ink": "#102544",

@@ -12,6 +12,7 @@ import unittest
 import zipfile
 
 from check_release import check
+from package_release import MOTION, stage_motion
 
 
 PACKAGER = Path(__file__).with_name('package_release.py').resolve()
@@ -21,6 +22,15 @@ class ReleaseContract(unittest.TestCase):
     def test_reject_mismatched_tag(self):
         with self.assertRaisesRegex(ValueError, 'tag'):
             check('v0.0.0-wrong')
+
+    def test_reject_corrupt_motion_pack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source'
+            stage_motion(MOTION, source)
+            (source / 'classic/idle.webp').write_bytes(b'broken')
+            with self.assertRaisesRegex(ValueError, 'classic/idle.webp'):
+                stage_motion(source, root / 'pack')
 
     def test_archives_match_install_manifests(self):
         version = check()
@@ -58,8 +68,18 @@ class ReleaseContract(unittest.TestCase):
                     with tarfile.open(dist / filename) as packed:
                         names = [m.name for m in packed if m.isfile()]
                         hashes = {n: hashlib.sha256(packed.extractfile(n).read()).hexdigest() for n in names}
-                self.assertCountEqual(names, ['agent-buddy' + ext, 'agent-buddy-daemon' + ext,
-                                              'README.md', 'LICENSE', 'assets/skins/example.json'])
+                expected = ['agent-buddy' + ext, 'agent-buddy-daemon' + ext,
+                            'README.md', 'LICENSE', 'assets/skins/example.json']
+                if archive == 'zip':
+                    expected.append('dcc-buddy-motion/manifest.json')
+                    actors = json.loads((MOTION / 'manifest.json').read_bytes())['actors']
+                    for profile, poses in actors.items():
+                        for key, entry in poses.items():
+                            path = f'dcc-buddy-motion/{profile}/{key}.webp'
+                            expected.append(path)
+                            self.assertEqual(hashes[path], entry['sha256'])
+                    self.assertEqual(len(expected), 36)
+                self.assertCountEqual(names, expected)
                 self.assertEqual(hashes, {f['path']: f['sha256'] for f in manifest['install']['files']})
 
 

@@ -13,6 +13,7 @@ use agent_buddy_protocol::skin::{
     parse_hex_rgb,
 };
 
+use super::BodyForm;
 use super::behavior::{RestContext, RestMotion, ScanSweep};
 use super::sprites::SpriteCache;
 
@@ -57,6 +58,10 @@ pub(crate) struct HeaderDockSlot {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveSwarmCursor {
+    pub(super) form: BodyForm,
+    form_started: Instant,
+    pub form_age: Duration,
+    pub reduced_motion: bool,
     pub agent_id: String,
     pub name: String,
     pub role: Option<String>,
@@ -171,6 +176,7 @@ pub(crate) struct ActiveSwarmCursor {
 
 #[derive(Debug)]
 pub(crate) struct SwarmSceneState {
+    pub reduced_motion: bool,
     pub target_bounds: Option<[i32; 4]>,
     pub exterior_dock: Option<[f64; 2]>,
     pub dpi: u32,
@@ -191,6 +197,7 @@ pub(crate) struct SwarmSceneState {
 impl Default for SwarmSceneState {
     fn default() -> Self {
         Self {
+            reduced_motion: false,
             target_bounds: None,
             exterior_dock: None,
             dpi: 96,
@@ -373,6 +380,15 @@ pub(crate) fn resolve_rect(
 impl SwarmSceneState {
     pub(crate) fn apply_settings(&mut self, settings: SwarmOverlaySettings) {
         let normalized = settings.normalized();
+        if normalized.skin.is_some()
+            || normalized.skin_name.is_some()
+            || normalized.cursor_style.is_some()
+        {
+            for cursor in self.cursors.values_mut() {
+                cursor.form = BodyForm::Skin;
+                cursor.form_age = Duration::ZERO;
+            }
+        }
         if let Some(style) = normalized.cursor_style {
             self.cursor_style = style;
             // Sync built-in preset body shape when style changes without an explicit custom skin
@@ -461,15 +477,29 @@ impl SwarmSceneState {
 
     pub(crate) fn apply_event(
         &mut self,
-        mut event: SwarmCursorEvent,
+        event: SwarmCursorEvent,
         overlay_rect: [i32; 4],
         now: Instant,
     ) {
+        self.update_body(event, overlay_rect, now, BodyForm::Skin);
+    }
+
+    fn update_body(
+        &mut self,
+        mut event: SwarmCursorEvent,
+        overlay_rect: [i32; 4],
+        now: Instant,
+        form: BodyForm,
+    ) {
+        let reduced_motion = self.reduced_motion
+            && self.skin.body_shape == agent_buddy_protocol::skin::SwarmBodyShape::CustomSprite;
         if event.remove {
-            let can_merge = !event.agent_id.starts_with("dispatch-travel-")
+            let can_merge = !reduced_motion
+                && !event.agent_id.starts_with("dispatch-travel-")
                 && self
                     .cursors
                     .get(&event.agent_id)
+                    .filter(|c| c.form == BodyForm::Skin)
                     .and_then(|c| c.parent_id.as_deref())
                     .is_some_and(|pid| self.cursors.contains_key(pid));
             if can_merge {
@@ -854,7 +884,7 @@ impl SwarmSceneState {
             cursor.dock_slot = dock_slot;
             cursor.perch_y = None;
             cursor.latch_anchor = latch_anchor;
-            if look_at.is_some() {
+            if look_at.is_some() || dock_slot.is_some() {
                 cursor.look_at = look_at;
             }
             if let Some(radius) = event.radius {
@@ -884,6 +914,12 @@ impl SwarmSceneState {
             cursor.last_event_at = now;
             cursor.ttl = ttl;
             cursor.lifecycle_bound = false;
+            if cursor.form != form {
+                cursor.form_age = Duration::ZERO;
+                cursor.form_started = now;
+                cursor.form = form;
+            }
+            cursor.reduced_motion = reduced_motion;
             cursor.opacity = 1.0;
             if trigger_pulse {
                 if cursor.pulses.len() >= MAX_PULSES {
@@ -971,6 +1007,10 @@ impl SwarmSceneState {
             self.cursors.insert(
                 event.agent_id.clone(),
                 ActiveSwarmCursor {
+                    form,
+                    form_started: now,
+                    form_age: Duration::ZERO,
+                    reduced_motion,
                     agent_id: event.agent_id,
                     name,
                     role: event.role,
@@ -1066,17 +1106,28 @@ impl SwarmSceneState {
     }
 
     /// Session-owned companions remain attached until their owner removes them.
+    #[cfg(test)]
     pub(crate) fn apply_planned_event(
         &mut self,
         event: SwarmCursorEvent,
         bounds: [i32; 4],
         now: Instant,
     ) {
+        self.apply_presented_event(event, bounds, now, BodyForm::Skin);
+    }
+
+    pub(super) fn apply_presented_event(
+        &mut self,
+        event: SwarmCursorEvent,
+        bounds: [i32; 4],
+        now: Instant,
+        form: BodyForm,
+    ) {
         let id = event.agent_id.clone();
         let clear_signal = event.signal.is_none();
         let clear_gesture = event.gesture.is_none();
         let clear_bubble = event.bubble.is_none();
-        self.apply_event(event, bounds, now);
+        self.update_body(event, bounds, now, form);
         if let Some(cursor) = self.cursors.get_mut(&id) {
             cursor.lifecycle_bound = true;
             if clear_signal {
@@ -1131,6 +1182,12 @@ impl SwarmSceneState {
             .collect();
 
         for (id, cursor) in &mut self.cursors {
+            // Keep proximity avoidance and ghosting. A stationed task never
+            // treats unrelated pointer travel as its target or a petting cue.
+            let task_docked = cursor.on_rim || cursor.dock_slot.is_some_and(|slot| !slot.resting);
+            let portrait = matches!(cursor.form, BodyForm::Portrait(_));
+            let pointer_reactions = !task_docked && !portrait && !cursor.reduced_motion;
+            cursor.form_age = now.saturating_duration_since(cursor.form_started);
             cursor.scan_progress = cursor.scan.progress(now);
             if cursor.activity == SwarmCursorEffect::Scan && cursor.scan_progress.is_none() {
                 cursor.activity = SwarmCursorEffect::None;
@@ -1175,7 +1232,7 @@ impl SwarmSceneState {
                     cursor.asleep = false;
                 }
                 // Petting: rubbing the pointer back and forth across the body.
-                if pet.react_to_petting {
+                if pet.react_to_petting && pointer_reactions {
                     let body_r = cursor.goop_radius * 1.25;
                     let inside = local_mouse.is_some_and(|[mx, my]| {
                         (mx - cursor.x as f32).hypot(my - cursor.y as f32) <= body_r
@@ -1247,7 +1304,11 @@ impl SwarmSceneState {
                 const ORBIT_ANGLES_DEG: [f32; 6] = [140.0, 40.0, 195.0, -15.0, 100.0, 80.0];
                 let base =
                     ORBIT_ANGLES_DEG[usize::from(slot.saturating_sub(1)) % ORBIT_ANGLES_DEG.len()];
-                let wobble = (cursor.elapsed_secs * 0.9 + f32::from(slot)).sin() * 6.0;
+                let wobble = if cursor.reduced_motion {
+                    0.0
+                } else {
+                    (cursor.elapsed_secs * 0.9 + f32::from(slot)).sin() * 6.0
+                };
                 let ang = (base + wobble).to_radians();
                 let dist = f64::from((pr * 2.7).max(34.0) + cursor.goop_radius);
                 cursor.target_x = px + f64::from(ang.cos()) * dist;
@@ -1268,7 +1329,9 @@ impl SwarmSceneState {
                     slot.slot_index,
                     slot.resting,
                 );
-                if let Some([mx, my]) = local_mouse {
+                if !cursor.reduced_motion
+                    && let Some([mx, my]) = local_mouse
+                {
                     let dist = (mx - dx as f32).hypot(my - dy as f32);
                     let dodge_r = 92.0 * dpi_scale;
                     if dist < dodge_r {
@@ -1328,6 +1391,13 @@ impl SwarmSceneState {
                 (cursor.vy - spring_omega * (cursor.vy + spring_omega * dy) * dt) * exp_factor;
             cursor.x = cursor.target_x + new_dx;
             cursor.y = cursor.target_y + new_dy;
+            if cursor.reduced_motion {
+                cursor.x = cursor.target_x;
+                cursor.y = cursor.target_y;
+                cursor.vx = 0.0;
+                cursor.vy = 0.0;
+                cursor.goop_radius = cursor.target_radius;
+            }
 
             // Track high-speed dash -> settle transition for cute landing squash (`1.18 × 0.85`).
             let cur_spd = (cursor.vx as f32).hypot(cursor.vy as f32);
@@ -1439,6 +1509,7 @@ impl SwarmSceneState {
                 if spd > 18.0 {
                     ((cursor.vx as f32) / spd, (cursor.vy as f32) / spd)
                 } else if pet.gaze_follows_cursor
+                    && pointer_reactions
                     && let Some([mx, my]) = local_mouse
                 {
                     // Naturally track the live cursor when resting or observing in place!
@@ -1963,6 +2034,46 @@ mod tests {
         assert!(c_idle.verb.is_none());
         assert!(c_idle.detail.is_none());
         assert!(c_idle.target_progress.is_none());
+    }
+
+    #[test]
+    fn a_docked_task_ignores_unrelated_pointer_travel_and_progress_preserves_the_pose_clock() {
+        use super::super::persona::Pose;
+        let bounds = [0, 0, 1400, 900];
+        let now = Instant::now();
+        let mut ev = base_event("a", 0.9, 0.08);
+        ev.mood = Some(SwarmGoopMood::Work);
+        let mut scene = SwarmSceneState::default();
+        let form = BodyForm::Portrait(Pose::Thinking);
+        scene.apply_presented_event(ev.clone(), bounds, now, form);
+        for i in 1..=60 {
+            scene.step_interactive(
+                0.016,
+                now + Duration::from_millis(i * 16),
+                Some(bounds),
+                96,
+                false,
+                Some([20.0, 840.0]),
+            );
+        }
+        let c = &scene.cursors["a"];
+        assert!(c.dock_slot.is_some());
+        assert!(c.look_dx.abs() < 0.3 && c.last_pointer.is_none());
+        let age = c.form_age;
+        assert_eq!(age, Duration::from_millis(960));
+        let now = now + age;
+        ev.progress = Some(0.7);
+        scene.apply_presented_event(ev.clone(), bounds, now, form);
+        assert_eq!(scene.cursors["a"].form_age, age);
+        scene.apply_presented_event(
+            ev.clone(),
+            bounds,
+            now,
+            BodyForm::Partner(agent_buddy_protocol::ToolKind::Mcp),
+        );
+        assert_eq!(scene.cursors["a"].form_age, Duration::ZERO);
+        scene.apply_event(ev, bounds, now);
+        assert_eq!(scene.cursors["a"].form, BodyForm::Skin);
     }
 
     #[test]

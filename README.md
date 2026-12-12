@@ -1,11 +1,13 @@
-# Agent Buddy
+# DCC Buddy
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/lockup-dark.svg">
-  <img src="brand/lockup-light.svg" width="249" alt="Agent Buddy">
+  <img src="brand/lockup-light.svg" width="211" alt="DCC Buddy">
 </picture>
 
-Agent Buddy lets a program show what its agents are doing without embedding a renderer or installing a DCC plugin. A worker sends session and status events to a local daemon; a separate UI can observe them. The worker can run on Windows, macOS or Linux, with or without a desktop. **Voxy** is the bundled visual companion; **DCC Buddy** is a downstream DCC edition, not a prerequisite.
+DCC Buddy is a desktop pet overlay and local status service. A worker sends session events and the companion shows what is happening. The host keeps the conversation, permissions and results. Workers run on Windows, macOS or Linux, with or without a desktop. The Windows overlay uses the Voxy cast.
+
+The executable, packages, repository and IPC service keep their existing `agent-buddy` identifiers. The Studio features below require this source revision or a build that includes them. Check `agent-buddy manifest` for `enums.tool_kind`.
 
 ## Daemon update status
 
@@ -49,7 +51,19 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 - **Role** (`--role`, optional, defaults to `lead`): `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`
 - **Gesture** (`--gesture`) includes social cues such as `wave` and `cheer`, travel cues such as `dash` and `brake`, and work cues such as `search`, `code`, `tweak` and `keyframe`. Run `agent-buddy manifest` for all 28 gestures.
 
-### Choose a Voxy companion
+### Personal assistants on the Windows overlay
+
+![Xiao L, Xiao X and Xiao C responding to the same example events](docs/assets/voxy/assistant-scenes.webp)
+
+The [offline animation and event fixtures](examples/personal-assistant/README.md) show all three assistants thinking, searching, executing, waiting and responding to results. These are native body samples rendered from example events.
+
+**New Windows sessions default to a portrait for the lead.** With no saved skin or style, choose 小L (`DCC_BUDDY_PROFILE=classic`, the default), 小X (`fold`) or 小C (`chick`). During ordinary tool execution the portrait shows the executing pose. Only an active MCP or CUA call explicitly marked by its producer switches the lead to its own work pet. Older v2 producers continue to work without that marker.
+
+Set `DCC_BUDDY_PORTRAIT=0` to return to pet mode or use `--headless` to disable the overlay. Unset the variable or use `auto` to restore the default. Explicit skins, saved styles and reduced motion are respected. Run `agent-buddy skin show active --json` to see the next startup choice under `startup.appearance`. This command leaves the running process untouched.
+
+See the [typed dispatch contract](docs/PERSONAL-ASSISTANTS.md) for event precedence, ownership, expiry, capture and restored preferences.
+
+### Choose a Voxy pet
 
 ![小L with 方糖 and 小X with 折角团](docs/assets/voxy/studio-cast.webp)
 
@@ -57,11 +71,11 @@ The Windows overlay ships with ten built-in Studio skins. Each has five transpar
 
 | Lead | Startup option | Motion while busy |
 |---|---|---|
-| 小L · 方糖, coding (default) | `--skin voxy:classic` | Taps the keyboard in pairs |
+| 小L · 方糖, coding | `--skin voxy:classic` | Taps the keyboard in pairs |
 | 小X · 折角团, art and project management | `--skin voxy:fold` | Sketches an arc |
-| 小C, guest duck reviewer | `--skin voxy:chick` | Nods to the beat |
+| 小C, assistant and guest duck reviewer | `--skin voxy:chick` | Nods to the beat |
 
-All three leads give specialists their own look. The existing roles select 拓扑方糖 (`model`), 关节豆 (`rig`), 笔尖团 (`skin`), 帧章 (`anim`), 刻度团 (`param`), 灯滴 (`lookdev`) and 折页团 (`code`). To use one specialist for every role, choose its skin directly, for example `--skin voxy:rig`.
+All three leads support [seven independent R2 specialists](docs/PERSONAL-ASSISTANTS.md#r2-specialists). The existing roles select 拓扑方糖 (`model`), 关节豆 (`rig`), 笔尖团 (`skin`), 帧章 (`anim`), 刻度团 (`param`), 灯滴 (`lookdev`) and 折页团 (`code`). A specialist keeps its own five poses during ordinary and marked work. To use one specialist for every role, choose its skin directly, for example `--skin voxy:rig`.
 
 ```sh
 agent-buddy skin list
@@ -70,7 +84,7 @@ agent-buddy skin validate voxy:fold
 agent-buddy daemon --skin voxy:fold
 ```
 
-Set `AGENT_BUDDY_PROFILE` to `classic`, `fold` or `chick` for a startup preference. Explicit CLI, environment, config and drop-in skins take priority. Use `--skin voxy` for the previous vector renderer. With that skin, `AGENT_BUDDY_PROFILE=classic` selects the original SubD cube and `fold` selects the vector dango.
+Explicit CLI, environment, config and drop-in skins take priority over the personal profile. Use an explicit skin for choreographed pet recordings. Use `--skin voxy` for the previous vector renderer. With that skin, `DCC_BUDDY_PROFILE=classic` selects the original SubD cube and `fold` selects the vector dango. Existing `AGENT_BUDDY_PROFILE` takes precedence when both variables are set.
 
 ### Companion expressions
 
@@ -193,16 +207,16 @@ With the default HTTP listener, open `http://127.0.0.1:9770/health` for the daem
 
 ## Upgrading from DCC Buddy 0.2.2
 
-Agent Buddy 0.3.0 still speaks **wire protocol 2**. If you already use the `agent-buddy` source SDKs, keep the same package names and `BuddyClient` imports. If you use the last published `dcc-buddy` release, update your dependencies and launch commands:
+DCC Buddy 0.3.0 still speaks **wire protocol 2**. If you already use the `agent-buddy` source SDKs, keep the same package names and `BuddyClient` imports. If you use the last published `dcc-buddy` release, update your dependencies and launch commands:
 
-| DCC Buddy 0.2.2 | Agent Buddy 0.3.0 |
+| 0.2.2 identifiers | Compatible 0.3.0 identifiers |
 | --- | --- |
 | `dcc-buddy`, `dcc-buddy-daemon` | `agent-buddy`, `agent-buddy-daemon` |
 | `dcc-buddy-client`, `dcc-buddy-protocol` | `agent-buddy-client`, `agent-buddy-protocol` |
 | Python `from dcc_buddy import BuddyClient` | `from agent_buddy import BuddyClient` |
 | `DCC_BUDDY_ENDPOINT`, `DCC_BUDDY_DISABLE` | `AGENT_BUDDY_ENDPOINT`, `AGENT_BUDDY_DISABLE` |
 
-New configuration uses `AGENT_BUDDY_*`; supported settings also accept `DCC_BUDDY_*` when the canonical value is unset or blank. On Windows the current default is `\\.\pipe\agent-buddy-v1`, whereas 0.2.2 used `\\.\pipe\dcc-buddy-v1`. To keep unmodified 0.2.2 clients, stop the old daemon and explicitly select its pipe with `agent-buddy daemon --endpoint`; configure new producers to use the same pipe. The Unix default remains `~/.dcc-mcp/buddy.sock`. Neither `v1` in the pipe name nor the `/v1/` HTTP prefix changes the v2 event schema. See the [release notes](CHANGELOG.md) and [中文接入指南](docs/integration/agent-guide.zh-CN.md).
+For existing shared settings, nonblank `AGENT_BUDDY_*` values still take priority over `DCC_BUDDY_*` aliases. The new portrait and reduced motion options use `DCC_BUDDY_*`. On Windows the current default is `\\.\pipe\agent-buddy-v1`, whereas 0.2.2 used `\\.\pipe\dcc-buddy-v1`. To keep unmodified 0.2.2 clients, stop the old daemon and explicitly select its pipe with `agent-buddy daemon --endpoint`; configure new producers to use the same pipe. The Unix default remains `~/.dcc-mcp/buddy.sock`. Neither `v1` in the pipe name nor the `/v1/` HTTP prefix changes the v2 event schema. See the [release notes](CHANGELOG.md) and [中文接入指南](docs/integration/agent-guide.zh-CN.md).
 
 ### Release maintainers: PyPI Trusted Publishing
 
@@ -214,7 +228,7 @@ The GitHub release assets above work without PyPI. For an index release, the own
 
 - [Portability guide](docs/PORTABILITY.md) · [portable skills](skills/README.md) · [standalone atlas viewer](examples/portable/atlas-viewer.html)
 - [Build your own companion](docs/EXTENSIBILITY.md) · [choreographed recordings](examples/choreography/README.md)
-- [Design handbook](docs/design/README.md) · [sprite and FX workbench](docs/design/sprites/index.html) · [brand kit](brand/README.md) · [illustrated specification](docs/agent-buddy-spec.html)
+- [Studio runtime and expressions](docs/PERSONAL-ASSISTANTS.md) · [brand kit](brand/README.md) · [legacy vector handbook](docs/design/README.md) · [sprite and FX workbench](docs/design/sprites/index.html) · [illustrated specification](docs/agent-buddy-spec.html)
 - [Protocol architecture RFC](docs/RFC-0001-agent-buddy-architecture.md) · [distribution RFC](docs/RFC-0002-product-distribution-and-cli.md) · [virtual stage & skit RFC](docs/RFC-0003-virtual-stage-animations.md)
 
 From a checkout, run `vx just test` for Rust and Python, `npm --prefix js test` for Node, and `node --test docs/tests/*.test.cjs` for the design and portable kit contracts. The [C++ guide](cpp/README.md) contains the CMake/CTest commands. Licensed under [MIT](LICENSE).

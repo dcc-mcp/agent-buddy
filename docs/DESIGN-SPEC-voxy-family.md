@@ -1,6 +1,6 @@
-# Agent Buddy Voxy Design Specification (`voxy.spec.v1`)
+# DCC Buddy Voxy Design Specification (`voxy.spec.v1`)
 
-> Authoritative visual anatomy, SDF geometry ratios, Artist-role roster, and color-family standard for **Voxy** and all derived **Agent Buddy** specialist companions.
+> This reference covers the original Voxy vector renderer. The current [Studio runtime guide](PERSONAL-ASSISTANTS.md) describes DCC Buddy portraits, pets and specialists.
 >
 > Designed so both human artists and AI agents can deterministically generate new specialist variants without breaking brand coherence.
 >
@@ -73,7 +73,7 @@ The bevels below are for the illustrated family; `runtimeBevel` in the [role tok
 
 ## 4. Generating New Specialist Variants (Agent Rule)
 
-Any future AI agent creating a new Agent Buddy specialist (e.g., `fx` / Houdini Pyro, `compositor` / Nuke, `audio` / Sound) MUST follow these 4 invariants:
+Any future AI agent creating a new DCC Buddy specialist (e.g., `fx` / Houdini Pyro, `compositor` / Nuke, `audio` / Sound) MUST follow these 4 invariants:
 1. **Preserve the Voxy Silhouette**: 2.5D rounded SubD cube + big `#E9F6FB` voxel eyes + `#0B1F45` pupils + specular catchlight + floating voxel hands.
 2. **Never Copy the Gold Commander Crown**: Reserve the 3-point gold crown exclusively for `lead`.
 3. **Pick One Distinct Primary/Secondary Hue** with a `-28%` luminance bevel shade so the 2.5D depth stays legible on dark UIs.

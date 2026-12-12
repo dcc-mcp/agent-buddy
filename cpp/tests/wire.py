@@ -99,7 +99,7 @@ def run(exe):
             p = subprocess.Popen([exe, 'send'], stdin=subprocess.PIPE, env=env)
             try:
                 with accept() as stream:
-                    frames = [json.loads(stream.readline()) for _ in range(14)]
+                    frames = [json.loads(stream.readline()) for _ in range(16)]
             except BaseException:
                 p.kill()
                 p.wait()
@@ -129,8 +129,13 @@ def run(exe):
         dict(type='spotlight', active=True, focus_hwnd=4242, blur_hwnds=[1, 2]),
         dict(type='session_end', session='test'),
     ]
-    assert frames == [dict(cmd='emit', protocol_version=2, event=e) for e in events] + [
-        dict(cmd='restore_overlay', protocol_version=2, token=42)], frames
+    expected = [dict(cmd='emit', protocol_version=2, event=e) for e in events]
+    expected[2:2] = [
+        dict(cmd='emit', protocol_version=2, tool_kind=kind,
+             event=dict(type='status', session='test', status=status))
+        for kind, status in [('mcp', 'busy'), ('cua', 'search')]
+    ]
+    assert frames == expected + [dict(cmd='restore_overlay', protocol_version=2, token=42)], frames
 
 
 if __name__ == '__main__':

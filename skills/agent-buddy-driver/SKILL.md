@@ -1,13 +1,27 @@
 ---
 name: agent-buddy-driver
-description: Drive the agent-buddy desktop companion ("Voxy") from an agent so work is visible on screen - search, read, click, type/code, run, delete, clean, tweak parameters, set keyframes, build/render, errors, success, rest and sleep. Use at the start and end of any multi-step task, around tool calls, and whenever the user wants a visible, recordable companion.
+description: Attribute DCC Buddy companion status, actions and readbacks during explicitly dispatched MCP or CUA work. Use for real task feedback or a requested recording of such a dispatch.
 ---
 
-# Agent Buddy Driver
+# DCC Buddy Driver
 
-The companion body shows what you are doing. Everything here is **presentation only**: it never
-changes task results and never grants input authority. All calls are fire-and-forget and silently
-no-op when no daemon is running, so you can always call them.
+Keep conversation portraits human. Select `classic` (小L), `fold` (小X) or
+`chick` (小C) with `neutral` (base or `idle`), `thinking`, `searching`, `executing`,
+`waiting`, `success`, `failed`, `speaking` and `blink`. Restore the underlying
+state after a blink. Fall back to the same person and a label.
+
+Display pets only for a real, explicitly dispatched, active MCP or CUA task.
+A daemon, tool mention, ordinary chat or busy flag alone never qualifies.
+Keep `lead` and seven actual specialists, `model`, `rig`, `skin`, `anim`, `param`,
+`lookdev` and `code`. Never send a profile key as a role. Use the Studio skin
+and `statusArt` mapping, preserve handedness and show a static label under
+reduced motion. Suppress overlays for clean capture and human takeover.
+Require matched readback for success. Clear the pet on completion, cancellation
+or loss of the task binding.
+
+Keep the existing `agent-buddy` transport names. Sender calls can silently
+no-op when a daemon is absent. Verify the receiving state before claiming
+visible feedback. The companion grants no authority to control an app.
 
 ## Pick ONE transport (first that works)
 
@@ -18,12 +32,12 @@ no-op when no daemon is running, so you can always call them.
 
 ## The 4-call protocol (stable triggering)
 
-Use a stable session id for the whole task (e.g. `<agent>-<task>`), never a new id per call.
+Use a stable session id for the dispatched task. Reuse that same id across related calls.
 
 ```bash
 agent-buddy emit --session task1 --status busy --role code --label "Refactor" --detail "starting"
-agent-buddy emit --session task1 --action search --say "Looking for callers"   # per step
-agent-buddy emit --session task1 --status done --detail "tests pass"            # or: failed
+agent-buddy emit --session task1 --action search --say "Looking for callers"   # during dispatch
+agent-buddy emit --session task1 --status done --detail "tests pass"            # only after verified readback, otherwise report failed
 agent-buddy emit --session task1 --action success
 ```
 
@@ -68,7 +82,9 @@ c = BuddyClient.try_connect()
 c.session_start("task1", role=BuddyRole.CODE, label="Refactor")
 c.emit_status("task1", BuddyStatus.BUSY, detail="starting")
 c.act("task1", "search", text="Looking for callers")
-c.act("task1", "success"); c.emit_status("task1", BuddyStatus.DONE)
+# Only after the actual task result was verified
+c.emit_status("task1", BuddyStatus.DONE)
+c.act("task1", "success")
 ```
 ```js
 const c = await BuddyClient.tryConnect();
@@ -89,7 +105,7 @@ c.act("task1", "click", { target: { rect: { x: 1240, y: 380, width: 0, height: 0
 ```
 
 What the viewer sees: the companion stands at its target window, turns to face the target
-(props and speed lines flip to the correct side), and a marching dotted **attention beam** ends
+(directional effects turn while Studio badges keep their original side), and a marching dotted **attention beam** ends
 in a reticle on the exact point/rect being acted on (shown for search, read, click, code, delete,
 clean, tweak, keyframe, build, dash). Moving between windows (hand-off) = `dash` toward the next
 target. Keep `--at` in the same coordinate space as your `target` (screen px by default).
@@ -100,7 +116,17 @@ The body is skinnable (`agent-buddy daemon --skin <preset|path|json>`; `agent-bu
 A skin changes looks only - every verb above works unchanged. Gestures can be switched off per skin with `pet.gestures: false`.
 See `docs/EXTENSIBILITY.md` for what a brand pack renders today (HUD title, chip colors) versus metadata only.
 
-## Recording demos (StageCut-style)
+## Recording demos with StageCut
+
+For application UI use scoped project dcc-cua through the DCC-MCP
+`ui-control` route. Report `provider=dcc-cua runtime=<version> pid=<PID> hwnd=<HWND>`
+for the authorized target before the first observation or input. If the route
+or any binding is missing, stop UI work and report the gap. Never switch to a
+generic browser or desktop controller. Record real demonstrations with
+StageCut on the same target. Keep raw footage, timestamps and matching
+readback separate from illustrative overlays or replay.
+
+Label a timed choreography replay separately from live dispatch evidence.
 
 Script cues with a choreography file (`agent-buddy.choreography.v1`, see `examples/choreography/`)
 and play it with `python -m agent_buddy.choreo play <file>`; use `speed` to time it to the video.

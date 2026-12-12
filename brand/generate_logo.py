@@ -1,17 +1,13 @@
-"""Generate the Agent Buddy logo family from the canonical Voxy geometry (voxy.spec.v1).
-
-Outputs SVGs into brand/ and PNG/ICO exports into brand/png, brand/ico.
-Geometry follows crates/agent-buddy-daemon/src/renderer/swarm_cursors/goop.rs:
-  body hx 1.02r, hy 0.96r, corner = r*subd; front face shifted by
-  r*(bevel*.72 + look_x*.22); eyes at gaze_x +- .29r, sockets .35r x .44r,
-  pupils .5 x .54 of socket, catchlight .28*pupil_w; hands .525r x .4625r.
-"""
+"""Historical Voxy geometry study. Current DCC Buddy mirrors use sync-studio.mjs."""
 from __future__ import annotations
 
 import pathlib
 import sys
 
-OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "brand")
+ROOT = pathlib.Path(__file__).resolve().parent
+OUT = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT
+if OUT == ROOT:
+    OUT = ROOT / "build" / "legacy"
 
 CYAN = "#16B9E6"
 EYE = "#E9F6FB"
@@ -137,25 +133,25 @@ def app_icon(variant: str = "dark") -> str:
     {voxy(512, edge, 262, eye=1.32)}
   </g>
   <rect x="2" y="2" width="{S - 4}" height="{S - 4}" rx="226" fill="none" stroke="#FFFFFF" stroke-opacity=".07" stroke-width="4"/>'''
-    return svg(S, S, body, "Agent Buddy")
+    return svg(S, S, body, "DCC Buddy")
 
 
 def mark() -> str:
     # Voxy alone, hands gripping an implied edge; square viewBox with padding
     S = 512
-    return svg(S, S, voxy(256, 372, 150, eye=1.32), "Agent Buddy mark")
+    return svg(S, S, voxy(256, 372, 150, eye=1.32), "DCC Buddy mark")
 
 
 def favicon() -> str:
     # 32-unit grid simplified: no hands, bigger eyes, no catchlight shadow
     S = 64
     body = voxy(32, 60, 29, look=(0.25, 0.05), hands=None, eye=1.45)
-    return svg(S, S, body, "Agent Buddy")
+    return svg(S, S, body, "DCC Buddy")
 
 
 def tray(color="#000000") -> str:
     S = 32
-    return svg(S, S, mono_mask_voxy(16, 28.5, 13.5, color=color, hands=False), "Agent Buddy")
+    return svg(S, S, mono_mask_voxy(16, 28.5, 13.5, color=color, hands=False), "DCC Buddy")
 
 
 def lockup(theme="light") -> str:
@@ -165,11 +161,11 @@ def lockup(theme="light") -> str:
     g = voxy(200, 300, 128, eye=1.32)
     edge = f'<rect x="40" y="300" width="320" height="8" rx="4" fill="{ink}" fill-opacity=".9"/>'
     txt = (f'<text x="400" y="246" font-family="Inter, Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="150" '
-           f'font-weight="800" letter-spacing="-4" fill="{ink}">Agent<tspan font-weight="500" dx="28">Buddy</tspan></text>'
+           f'font-weight="800" letter-spacing="-4" fill="{ink}">DCC<tspan font-weight="500" dx="28">Buddy</tspan></text>'
            f'<text x="404" y="318" font-family="JetBrains Mono, Cascadia Code, Consolas, monospace" font-size="34" fill="{sub}" '
            f'letter-spacing="2">Visual feedback for AI agents</text>')
     bg = '' if theme == "light" else f'<rect width="{W}" height="{H}" rx="40" fill="{INK}"/>'
-    return svg(W, H, bg + edge + g + txt, "Agent Buddy")
+    return svg(W, H, bg + edge + g + txt, "DCC Buddy")
 
 
 def main():

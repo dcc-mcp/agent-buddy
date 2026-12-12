@@ -137,6 +137,27 @@ test('v2 lifecycle, raw event, query and capture handoff over native IPC', async
   ]);
 });
 
+test('only explicit live tool updates add envelope metadata', async t => {
+  env(t, { AGENT_BUDDY_DISABLE: '0' });
+  const seen = [];
+  const address = await serve(t, (frame, socket) => {
+    if (frame.cmd === 'ping') socket.write(JSON.stringify({pong: frame.token, protocol_version: 2}) + '\n');
+    else seen.push(frame);
+  });
+  const client = await BuddyClient.tryConnect(address);
+  t.after(() => client.close());
+  assert.ok(client.emitStatus('s', 'busy', {detail: 'mcp__tool__name'}));
+  assert.ok(client.emitStatus('s', 'busy', Object.create({toolKind: 'cua'})));
+  assert.ok(client.emitStatus('s', 'busy', {toolKind: 'mcp'}));
+  assert.ok(client.emitStatus('s', 'search', {toolKind: 'cua'}));
+  assert.equal(client.emitStatus('s', 'failed', {toolKind: 'cua'}), false);
+  assert.equal(client.emitStatus('s', 'busy', {toolKind: 'unknown'}), false);
+  assert.equal(client.emitStatus(' ', 'busy', {toolKind: 'mcp'}), false);
+  assert.ok(await client.ping(1000));
+  assert.deepEqual(seen.map(f => f.tool_kind), [undefined, undefined, 'mcp', 'cua']);
+  assert.ok(seen.every(f => f.protocol_version === 2 && !('tool_kind' in f.event) && !('toolKind' in f.event)));
+});
+
 test('match concurrent and late replies by token across JSONL chunk boundaries', async t => {
   env(t, { AGENT_BUDDY_DISABLE: '0' });
   const address = await serve(t, (f, socket) => {

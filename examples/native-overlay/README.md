@@ -1,6 +1,6 @@
 # Archived Qt overlay experiment (protocol v1)
 
-This display-only prototype was written for an **earlier event format**. Its model expects `action` and `progress` records keyed by `agent_id` and `task_id`. Agent Buddy v2 publishes named `buddy_event` records and reduced `snapshot` events keyed by `session`; this prototype is **not a viewer for the current daemon**. Do not use its old HTTP port, fixtures or measured results as v2 setup instructions. For current producers and observers, see the [daemon guide](../../docs/USING-DAEMON.md) and [SDK/transport guide](../../docs/integration/skill-and-transports.md).
+This display-only prototype was written for an **earlier event format**. Its model expects `action` and `progress` records keyed by `agent_id` and `task_id`. DCC Buddy v2 publishes named `buddy_event` records and reduced `snapshot` events keyed by `session`; this prototype is **not a viewer for the current daemon**. Do not use its old HTTP port, fixtures or measured results as v2 setup instructions. For current producers and observers, see the [daemon guide](../../docs/USING-DAEMON.md) and [SDK/transport guide](../../docs/integration/skill-and-transports.md).
 
 ### What is reusable here?
 
@@ -12,4 +12,4 @@ The [geometry and routing model](model.py) draws a short-lived action badge, a 1
 python -m unittest discover -s examples/native-overlay -v
 ```
 
-Pure model and SSE parser tests use only the standard library. Installing the [optional requirements](requirements.txt) enables tests that force Qt offscreen and use their own fixtures, not a desktop or Agent Buddy daemon. The [Windows style check](check_windows_styles.py) inspects only the test program’s hidden windows. Do not use these tests as evidence of current native host support.
+Pure model and SSE parser tests use only the standard library. Installing the [optional requirements](requirements.txt) enables tests that force Qt offscreen and use their own fixtures, not a desktop or DCC Buddy daemon. The [Windows style check](check_windows_styles.py) inspects only the test program’s hidden windows. Do not use these tests as evidence of current native host support.

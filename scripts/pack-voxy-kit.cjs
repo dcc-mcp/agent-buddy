@@ -42,7 +42,7 @@ function walkFiles(rootDir, relDir, out) {
 }
 
 function buildKitReadme() {
-  return Buffer.from(`# Agent Buddy / Voxy Portable Kit
+  return Buffer.from(`# DCC Buddy / Voxy Portable Kit
 
 This self-contained bundle lets humans and AI agents reuse Voxy visual tokens, 344 transparent sprite/FX frames, the offline HTML workbench, executable behavior contracts, and portable Agent Skills without installing DCC plugins or running a daemon.
 

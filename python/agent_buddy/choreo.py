@@ -1,6 +1,6 @@
 """Deterministic companion choreography player for demo / showcase recordings.
 
-A choreography is a plain JSON document listing timed Agent Buddy v2 events. Playing
+A choreography is a plain JSON document listing timed DCC Buddy v2 events. Playing
 one drives the companion body (session, status, interaction, ORAV and one-shot
 ``express`` gestures / speech bubbles) on an exact, repeatable schedule, so a
 StageCut-style recording can choreograph companion visuals instead of hoping that

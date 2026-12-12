@@ -40,6 +40,8 @@ export type InteractionKind =
 
 export interface SessionOptions { parent?: string; dccType?: string; target?: TargetRef; }
 export interface StatusOptions { detail?: string; progress?: number; target?: TargetRef; }
+/** Optional emit-envelope metadata, never a new status, event or snapshot property. */
+export type ToolKind = "mcp" | "cua";
 export interface OravOptions { ok?: boolean; detail?: string; target?: TargetRef; }
 export interface ExpressOptions { text?: string; ttlMs?: number; /** Aim the cue: the body faces and beams toward this target. */ target?: TargetRef; }
 export interface SpotlightOptions { focusHwnd?: number; blurHwnds?: number[]; }
@@ -82,7 +84,7 @@ export class BuddyClient {
   emit(event: BuddyEvent): boolean;
   sessionStart(session: string, role?: BuddyRole, label?: string, options?: SessionOptions): boolean;
   sessionEnd(session: string): boolean;
-  emitStatus(session: string, status: BuddyStatus, options?: StatusOptions): boolean;
+  emitStatus(session: string, status: BuddyStatus, options?: StatusOptions & { toolKind?: ToolKind }): boolean;
   emitOrav(session: string, phase: OravPhase, options?: OravOptions): boolean;
   express(session: string, gesture?: BuddyGesture, options?: ExpressOptions): boolean;
   say(session: string, text: string, options?: { ttlMs?: number }): boolean;

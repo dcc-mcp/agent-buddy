@@ -1,11 +1,54 @@
 ---
 name: voxy-behavior-port
-description: Port Voxy visual tokens, Classic and Fold appearances, P0-P4 priority gating, gaze-before-contact timing, and 40 golden test vectors from agent-buddy into any language or UI framework. Use when implementing a Voxy companion renderer, desktop widget, browser overlay, or game/DCC UI adapter.
+description: Port DCC Buddy portraits, dispatch-only pets, Voxy visual tokens, P0-P4 priority gating, gaze-before-contact timing, and 40 golden test vectors from agent-buddy into any language or UI framework. Use when implementing a Voxy companion renderer, desktop widget, browser overlay, or game/DCC UI adapter.
 ---
 
-# Voxy Behavior & Token Porting
+# DCC Buddy appearance and Voxy behavior
 
-Port the **agent-buddy** design contract into any target runtime (Rust, Python, TypeScript, C++, Swift, Unity, Godot, or Web) using a **agent-buddy** checkout or extracted portable kit (`KIT_ROOT`). First verify `KIT_ROOT` contains `docs/design/voxy-family.v1.json` and `docs/design/voxy-cases.v1.json`.
+Before designing or changing a DCC-MCP interface or visual, read `README.md`,
+`studio/system.json`, `studio/ui/README.md`, `studio/ui/tokens.css` and
+`studio/brand/README.md` in **dcc-mcp/artwork**. Reuse shared components and
+semantic tokens across desktop, mobile, web and embedded DCC panels. Adapt the
+layout to actual space, DPI and input method. Pin the source version and file
+SHA-256 values downstream.
+
+For an embedded panel, use the native controls and live theme first.
+Resolve `studio/ui/hosts/profiles.json` by `hosts[].id`, `aliasIds` or a
+verified `aliases` match. Use that host's `defaultTheme` and explicit
+light or dark defaults only for missing values. Match native color, hover,
+focus, selection, density and DPI. Respect `reserve` and `submitMode` in
+their keyboard scope. Restore `focus` on exit. Require a documented profile
+and native comparison before claiming support for another host.
+
+Keep conversation portraits human. Select `classic` (小L), `fold` (小X) or
+`chick` (小C) with `neutral` (base or `idle`), `thinking`, `searching`, `executing`,
+`waiting`, `success`, `failed`, `speaking` and `blink`. Restore the underlying
+state after a blink. Fall back to the same person and a label.
+
+Display pets only for a real, explicitly dispatched, active MCP or CUA task.
+A daemon, tool mention, ordinary chat or busy flag alone never qualifies.
+Keep `lead` and seven actual specialists, `model`, `rig`, `skin`, `anim`, `param`,
+`lookdev` and `code`. Never send a profile key as a role. Use the Studio skin
+and `statusArt` mapping, preserve handedness and show a static label under
+reduced motion. Suppress overlays for clean capture and human takeover.
+Require matched readback for success. Clear the pet on completion, cancellation
+or loss of the task binding.
+
+For specialist design review, check `studio/specialists/review.json` for each role's parent, candidate, five poses, sample sizes and approval state. Keep active skin selection on `studio/system.json` → `profiles[key].skin` until a reviewed change is adopted. Preserve the existing `agent-buddy.skin.v1` contract and IDs. Verify receiver support separately.
+
+Use `studio/portraits/<profile>.json` for human image stems. Keep status
+text readable at 4.5:1 and visible focus at 3:1 or better in both themes.
+Use the pinned Studio skin for each enabled specialist. Verify the idle,
+look, work, happy and warn poses with no mirrored badge or attachment.
+Exercise chat → dispatch → capture → resume → cancel with reduced motion.
+Test that stale sessions cannot restore a pet over chat.
+
+## Existing Voxy renderer compatibility
+
+The two-profile reference below is a compatibility fixture. It cannot
+certify the three human portrait sets or support for newer Studio skins.
+
+Port the **agent-buddy** design contract into any target runtime (Rust, Python, TypeScript, C++, Swift, Unity, Godot, or Web) using an `agent-buddy` checkout or extracted portable kit (`KIT_ROOT`). First verify `KIT_ROOT` contains `docs/design/voxy-family.v1.json` and `docs/design/voxy-cases.v1.json`.
 
 ## Source Files (Under `KIT_ROOT/docs/design/`)
 

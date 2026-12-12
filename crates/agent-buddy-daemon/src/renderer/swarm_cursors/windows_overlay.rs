@@ -35,16 +35,15 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongW,
-    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, KillTimer, MSG, PostMessageW, RegisterClassW,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA,
-    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, PostMessageW, RegisterClassW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WM_APP, WM_CLOSE, WM_DESTROY, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -58,11 +57,12 @@ use super::state::{SwarmSceneState, resolve_pill_repulsion};
 
 #[cfg(test)]
 mod footprint_tests;
+mod pacing;
 mod panes;
+use super::BodyForm;
+use pacing::Rate;
 
 const OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
-const FRAME_TIMER_ID: usize = 1;
-const FRAME_INTERVAL_MS: u32 = 16; // ~60 fps
 const WM_SWARM_WAKE: u32 = WM_APP + 11;
 const MAX_SURFACE_DIM: i32 = 4096;
 const TEXT_CACHE_MAX_ENTRIES: usize = 512;
@@ -74,7 +74,7 @@ const FONT_COMPACT: u8 = 3;
 
 #[derive(Debug)]
 enum PendingOp {
-    Event(Box<SwarmCursorEvent>, bool),
+    Event(Box<SwarmCursorEvent>, Option<BodyForm>),
     Configure(Box<SwarmOverlaySettings>),
     Clear,
     Yield(mpsc::SyncSender<bool>),
@@ -182,20 +182,25 @@ impl WindowsSwarmOverlay {
 
     /// Fire-and-forget enqueue (< 5µs). Never blocks on rendering or animations.
     pub(super) fn push_event(&self, event: SwarmCursorEvent) {
-        self.enqueue_event(event, false);
+        self.enqueue_event(event, None);
     }
 
+    #[cfg(test)]
     pub(super) fn push_planned_event(&self, event: SwarmCursorEvent) {
-        self.enqueue_event(event, true);
+        self.push_presented_event(event, BodyForm::Skin);
     }
 
-    fn enqueue_event(&self, event: SwarmCursorEvent, lifecycle_bound: bool) {
+    pub(super) fn push_presented_event(&self, event: SwarmCursorEvent, form: BodyForm) {
+        self.enqueue_event(event, Some(form));
+    }
+
+    fn enqueue_event(&self, event: SwarmCursorEvent, planned: Option<BodyForm>) {
         if let Ok(mut guard) = self.queue.ops.lock() {
             // Preserve queued removals/clears across compaction; only coalesce
             // ordinary updates. Removing a terminal op here would strand an
             // ended companion on screen because the planner cannot replay it.
             compact_queue_preserving_terminal_ops(&mut guard, 2048);
-            guard.push(PendingOp::Event(Box::new(event), lifecycle_bound));
+            guard.push(PendingOp::Event(Box::new(event), planned));
         }
         unsafe {
             let _ = PostMessageW(
@@ -1064,11 +1069,12 @@ fn run_overlay_thread(
     };
     surface.pixels_mut().fill(0);
     // Start hidden and commit a physical rectangle only for painted pixels.
-    unsafe {
-        let _ = SetTimer(Some(hwnd), FRAME_TIMER_ID, FRAME_INTERVAL_MS, None);
-    }
-
-    let mut scene = SwarmSceneState::default();
+    let mut clock = pacing::Clock::new();
+    let mut scene = SwarmSceneState {
+        reduced_motion: super::config::reduced_motion_requested()
+            || crate::renderer::platform::system_animation_preference() == Some(false),
+        ..Default::default()
+    };
     scene.apply_settings(config.initial_settings);
     let init_dpi =
         unsafe { GetDpiForWindow(if is_desktop_stage { hwnd } else { target_hwnd }) }.max(96);
@@ -1107,20 +1113,15 @@ fn run_overlay_thread(
 
     let _ = ready_tx.send(Ok(hwnd.0 as usize));
 
-    let mut msg = MSG::default();
-    while unsafe { GetMessageW(&mut msg, None, 0, 0).as_bool() } {
+    while clock.wait() {
         if queue.stop.load(Ordering::Acquire) {
             break;
         }
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
-        if msg.message != WM_TIMER && msg.message != WM_SWARM_WAKE {
+        // One wake can consume many updates. Ignore stale wake messages
+        // without another geometry query or paint, but never defer a yield.
+        if !clock.due() && queue.ops.lock().is_ok_and(|ops| ops.is_empty()) {
             continue;
         }
-
         let Some(next_geom) = query_target_geometry(target_hwnd) else {
             break;
         };
@@ -1143,8 +1144,10 @@ fn run_overlay_thread(
                     let (pr, pg, pb) = scene.skin.primary_rgb();
                     crate::renderer::platform::set_active_frame_accent_rgb(pr, pg, pb);
                 }
-                PendingOp::Event(event, true) => scene.apply_planned_event(*event, bounds, now),
-                PendingOp::Event(event, false) => scene.apply_event(*event, bounds, now),
+                PendingOp::Event(event, Some(form)) => {
+                    scene.apply_presented_event(*event, bounds, now, form)
+                }
+                PendingOp::Event(event, None) => scene.apply_event(*event, bounds, now),
                 PendingOp::Yield(ack_tx) => {
                     // Hide only the window visibility flag while preserving `scene` springs,
                     // velocities, moods, and `surface` pixels in memory so `Restore` never
@@ -1161,6 +1164,7 @@ fn run_overlay_thread(
         }
 
         if yielded || bounds[2] <= 0 || bounds[3] <= 0 {
+            clock.schedule(Rate::Hidden, now);
             panes.hide();
             continue;
         }
@@ -1174,6 +1178,7 @@ fn run_overlay_thread(
 
         let active_count = scene.cursors.len();
         if active_count == 0 {
+            clock.schedule(Rate::Hidden, now);
             if was_non_empty {
                 surface.pixels_mut().fill(0);
                 need_full_clear = true;
@@ -1184,6 +1189,11 @@ fn run_overlay_thread(
             continue;
         }
         was_non_empty = true;
+        let personal = scene.cursors.values().any(|c| c.form != BodyForm::Skin);
+        let foreground = is_desktop_stage || unsafe { GetForegroundWindow() } == target_hwnd;
+        let rate = Rate::visible(personal, foreground, scene.reduced_motion);
+        scene.sprite_cache.motion_enabled = rate == Rate::Personal;
+        clock.schedule(rate, now);
 
         if surface.width != bounds[2] || surface.height != bounds[3] {
             if let Ok(resized) = DibSurface::new(bounds[2], bounds[3]) {
@@ -1315,7 +1325,7 @@ fn run_overlay_thread(
                 .hud_title
                 .as_deref()
                 .or(scene.skin.brand.hud_title.as_deref())
-                .unwrap_or("AGENT BUDDY");
+                .unwrap_or("DCC Buddy");
             let lod_tag = match eff_lod {
                 SwarmCursorLod::Hive => "HIVE",
                 SwarmCursorLod::Compact => "COMPACT",
@@ -1732,7 +1742,6 @@ fn run_overlay_thread(
 
     drop(panes);
     unsafe {
-        let _ = KillTimer(Some(hwnd), FRAME_TIMER_ID);
         let _ = DestroyWindow(hwnd);
     }
 }
@@ -1785,7 +1794,7 @@ mod tests {
     fn event(remove: bool) -> PendingOp {
         let mut ev: SwarmCursorEvent = serde_json::from_str(r#"{"agent_id":"ended"}"#).unwrap();
         ev.remove = remove;
-        PendingOp::Event(Box::new(ev), true)
+        PendingOp::Event(Box::new(ev), Some(BodyForm::Skin))
     }
 
     #[test]
@@ -1874,7 +1883,7 @@ mod tests {
         for i in 0..4100 {
             let mut ev: SwarmCursorEvent = serde_json::from_str(r#"{"agent_id":"x"}"#).unwrap();
             ev.verb = Some(format!("update-{i}"));
-            ops.push(PendingOp::Event(Box::new(ev), false));
+            ops.push(PendingOp::Event(Box::new(ev), None));
         }
         let (ack_tx, _) = mpsc::sync_channel(1);
         ops.push(PendingOp::Yield(ack_tx)); // handshake must survive

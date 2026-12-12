@@ -1,6 +1,6 @@
-# Agent Buddy · JavaScript SDK
+# DCC Buddy · JavaScript SDK
 
-Use `agent-buddy` to report what a local agent is doing to an Agent Buddy daemon (JSONL protocol v2). The Node client and the browser observer have no runtime dependencies. From a consuming project, install the SDK from a local checkout (`npm install /path/to/agent-buddy/js`) or a downloaded release tarball (`npm install ./agent-buddy-0.3.0.tgz`). Both install under the name `agent-buddy`.
+Use `agent-buddy` to report what a local agent is doing to a DCC Buddy daemon (JSONL protocol v2). The Node client and the browser observer have no runtime dependencies. From a consuming project, install the SDK from a local checkout (`npm install /path/to/agent-buddy/js`) or a downloaded release tarball (`npm install ./agent-buddy-0.3.0.tgz`). Both install under the name `agent-buddy`.
 
 ## Node.js: report a session
 
@@ -59,3 +59,7 @@ stopSnapshots();
 ```
 
 The browser entry point uses native `fetch` and `EventSource`, without Node sockets. Both subscriptions use `GET /v1/events`: `subscribe` receives sequenced `buddy_event` records; `subscribeSnapshots` receives named `snapshot` frames, including the initial state. Each subscription opens its own stream; call its returned function to close it. `health()` and `snapshot()` return `null` on an HTTP or network failure. Serve browser consumers from a permitted origin (for example, route the observer endpoints through your own trusted same-origin proxy). There are no HTTP mutation endpoints. Do not publish sensitive tool inputs in telemetry.
+
+## Optional tool attribution
+
+Use `client.emitStatus("job", "busy", { toolKind: "mcp" })` or `toolKind: "cua"` only for a confirmed active invocation. The read-only web observer never infers dispatch from content. The source SDK attaches `tool_kind` to the v2 envelope for busy or search. Ordinary tools send a plain status and keep the executing portrait. Use distinct session IDs for concurrent calls, renew active markers before 12 seconds and report a result or end on exit. Existing readers ignore the extra field. See the [DCC Buddy integration contract](../docs/PERSONAL-ASSISTANTS.md#typed-dispatch-bridge).

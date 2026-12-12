@@ -1,4 +1,4 @@
-"""Zero-dependency cross-platform Python IPC SDK for Agent Buddy (RFC-0002 v2+).
+"""Zero-dependency cross-platform Python IPC SDK for DCC Buddy (RFC-0002 v2+).
 
 Re-exports the public API from :mod:`agent_buddy.client` so callers can use
 either ``import agent_buddy`` or ``from agent_buddy.client import BuddyClient``.
@@ -22,6 +22,7 @@ from .client import (
     BuddyRole,
     BuddySession,
     BuddyStatus,
+    BuddyToolKind,
     CoordSpace,
     DaemonSnapshot,
     ExpressionState,

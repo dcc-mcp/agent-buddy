@@ -1,12 +1,12 @@
 # Voxy Portable Agent Skills
 
-Two self-contained, host-neutral Agent Skills for reusing **agent-buddy** assets and behavior logic in any repository or agent platform without installing DCC plugins or modifying global machine config.
+Two portable Voxy skills and a repository driver for **DCC Buddy** assets and behavior in any repository or agent platform without installing DCC plugins or modifying global machine config.
 
 | Skill | What It Covers | File |
 | :--- | :--- | :--- |
 | **`voxy-asset-kit`** | Query `index.v1.json`, emit transparent SVGs, export 5-state PNG / 4×5 atlas skins, and add declarative FX recipes | [`voxy-asset-kit/SKILL.md`](voxy-asset-kit/SKILL.md) |
 | **`voxy-behavior-port`** | Port `voxy-family.v1.json`, `resolve-voxy.cjs`, and 40 golden vectors (`P0 → P4`, read-back gates, reduced motion) to any language | [`voxy-behavior-port/SKILL.md`](voxy-behavior-port/SKILL.md) |
-| **`agent-buddy-driver`** | Teach any agent when/how to trigger the companion reliably (status + semantic `--action` verbs, 4-call protocol, CLI/SDK/MCP transports) | `agent-buddy-driver/SKILL.md` (repo skill; not part of the portable asset kit) |
+| **`agent-buddy-driver`** | Attribute an explicit MCP or CUA dispatch to the companion (status + semantic `--action` verbs, 4-call protocol, CLI/SDK/MCP transports) | `agent-buddy-driver/SKILL.md` (repo skill; not part of the portable asset kit) |
 
 ## Installing Into Your Agent Host
 

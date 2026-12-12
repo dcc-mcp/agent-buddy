@@ -1,6 +1,6 @@
 # RFC-0002: DCC Buddy — universal status bridge, desktop display brand, and distribution
 
-> **Historical RFC.** This document records the design and distribution assumptions of the earlier DCC-focused project, not current installation instructions. For Agent Buddy, use the [daemon guide](USING-DAEMON.md) and [standalone integration guide](integration/skill-and-transports.md). Old names and external integration proposals below are preserved for provenance.
+> **Historical RFC.** This document records the design and distribution assumptions of the earlier DCC-focused project, not current installation instructions. For DCC Buddy, use the [daemon guide](USING-DAEMON.md) and [standalone integration guide](integration/skill-and-transports.md). Old names and external integration proposals below are preserved for provenance.
 
 - Status: Accepted (slim architecture)
 - Date: 2026-12-04
@@ -25,6 +25,8 @@ Key boundaries:
 3. **No forced CLI or skill rename.** `dccmcp` remains the CLI for DCC tools, gateway, and component management (`dccmcp components ensure agent-buddy`, parallel to `dcc-cua`); `dcc-cua` remains the UI automation CLI; `agent-buddy` only owns companion commands (`agent-buddy daemon | status | emit`). Existing `dcc-mcp` skills and scripts stay unbroken.
 
 ## 2. Brand
+
+> Historical proposal. The [current companion brand kit](../brand/README.md) uses the DCC Buddy emblem from Artwork Studio. Desktop maintains a separate icon under the same product name.
 
 `agent-buddy/brand/` is the single source of truth for the **DCC Buddy** logo family, generated deterministically from the canonical Voxy geometry (`brand/generate_logo.py`):
 

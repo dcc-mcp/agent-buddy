@@ -1,4 +1,4 @@
-# Agent Buddy · Python
+# DCC Buddy · Python
 
 Instrument an existing Python tool with local protocol-v2 telemetry. Install from the repository root with `python -m pip install ./python`. No model API, DCC, OBS client, native extension, or third-party runtime package is required.
 
@@ -60,3 +60,7 @@ Creating handles alone emits no activity. The producers report the work when
 they dispatch the actual operations.
 
 Run all Python tests from the repository root: `python -m unittest discover -s python/tests -v`.
+
+## Optional tool attribution
+
+Import `BuddyToolKind` from `agent_buddy`. Use `client.emit_status("job", "busy", tool_kind=BuddyToolKind.MCP)` or `session.busy(tool_kind=BuddyToolKind.CUA)` only for a confirmed active invocation. The source SDK attaches `tool_kind` to the v2 envelope for busy or search. Ordinary tools send a plain status and keep the executing portrait. Use distinct session IDs for concurrent calls, renew active markers before 12 seconds and report a result or end on exit. Existing readers ignore the extra field. See the [DCC Buddy integration contract](../docs/PERSONAL-ASSISTANTS.md#typed-dispatch-bridge).

@@ -1,6 +1,6 @@
 # RFC-0001: agent-buddy Architecture
 
-> **Historical RFC.** This document records the design and distribution assumptions of the earlier DCC-focused project, not current installation instructions. For Agent Buddy, use the [daemon guide](USING-DAEMON.md) and [standalone integration guide](integration/skill-and-transports.md). Old names and external integration proposals below are preserved for provenance.
+> **Historical RFC.** This document records the design and distribution assumptions of the earlier DCC-focused project, not current installation instructions. For DCC Buddy, use the [daemon guide](USING-DAEMON.md) and [standalone integration guide](integration/skill-and-transports.md). Old names and external integration proposals below are preserved for provenance.
 
 - **Status**: Draft (v0.2.2 protocol v2, `ipckit` IPC, migrated Voxy renderer, multi-window `yield_overlay`, and standalone design/sprite kit shipped; OBS spotlight & remaining cross-platform polish tracked in RFC-0002)
 - **Target**: `dcc-mcp/agent-buddy` v0.1+ / v0.2+

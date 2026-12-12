@@ -7,11 +7,11 @@
 //!   `spritesheet.webp` / `.png`) from `$CODEX_HOME/pets/<id>` or `~/.codex/pets/<id>`
 //!   with automatic palette harmonization and v1/v2 grid detection.
 
-#[cfg(any(windows, test))]
-use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
+#[cfg(any(windows, test))]
+use std::{collections::HashMap, sync::Arc};
 
 use agent_buddy_protocol::skin::{
     MAX_ATLAS_DATA_BYTES, MAX_ATLAS_DIM, MAX_SPRITE_DATA_BYTES, SWARM_SKIN_SCHEMA,
@@ -43,39 +43,62 @@ pub(crate) struct DecodedSprite {
 #[cfg(any(windows, test))]
 #[derive(Debug, Default)]
 pub(crate) struct SpriteCache {
+    #[cfg(windows)]
+    pub(super) motion_enabled: bool,
     pub(super) studio: Option<&'static super::studio::Pack>,
-    entries: HashMap<String, DecodedSprite>,
+    frames: [Option<Arc<DecodedSprite>>; 5],
     atlas: Option<DecodedSprite>,
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn pose_slot(mood: SwarmGoopMood) -> usize {
+    use SwarmGoopMood::*;
+    match mood {
+        Idle | Blink => 0,
+        Look | Shy => 1,
+        Work => 2,
+        Happy => 3,
+        Warn => 4,
+    }
 }
 
 #[cfg(any(windows, test))]
 impl SpriteCache {
     /// Decode and cache all PNG sprites and/or sprite atlas declared on `skin`.
     pub(crate) fn sync_for_skin(&mut self, skin: &SwarmSkinSpec) {
-        self.entries.clear();
+        self.frames = Default::default();
         self.atlas = None;
         self.studio = super::studio::Pack::prepare(skin);
         if self.studio.is_some() {
             return;
         }
         if let Some(sprites) = skin.sprites.as_ref() {
-            for src in [
+            // Deduplicate only at load time. A frame lookup must never hash a
+            // full data URI, and an incomplete pack needs a stable fallback.
+            let mut decoded = HashMap::new();
+            self.frames = [
                 sprites.idle.as_deref(),
-                sprites.work.as_deref(),
                 sprites.look.as_deref(),
+                sprites.work.as_deref(),
                 sprites.happy.as_deref(),
                 sprites.warn.as_deref(),
             ]
-            .into_iter()
-            .flatten()
-            {
-                if self.entries.contains_key(src) {
-                    continue;
-                }
-                if let Some(decoded) =
-                    decode_png_data_uri(src, MAX_SPRITE_DATA_BYTES, MAX_SPRITE_DIM)
-                {
-                    self.entries.insert(src.to_owned(), decoded);
+            .map(|source| {
+                let src = source?;
+                decoded
+                    .entry(src)
+                    .or_insert_with(|| {
+                        decode_png_data_uri(src, MAX_SPRITE_DATA_BYTES, MAX_SPRITE_DIM)
+                            .map(Arc::new)
+                    })
+                    .clone()
+            });
+            let fallback = [0, 2, 1, 3, 4]
+                .into_iter()
+                .find_map(|i| self.frames[i].clone());
+            for frame in &mut self.frames {
+                if frame.is_none() {
+                    frame.clone_from(&fallback);
                 }
             }
         }
@@ -89,25 +112,21 @@ impl SpriteCache {
 
     /// Look up the decoded single-frame sprite for the current mood.
     #[must_use]
-    pub(crate) fn sprite_for_mood(
+    pub(super) fn frame_for(
         &self,
-        skin: &SwarmSkinSpec,
+        form: super::BodyForm,
+        role: Option<&str>,
         mood: SwarmGoopMood,
     ) -> Option<&DecodedSprite> {
         if let Some(pack) = self.studio {
-            return pack.frame(mood);
+            if let super::BodyForm::Portrait(pose) = form {
+                return pack
+                    .portrait(pose)
+                    .or_else(|| pack.portrait(super::persona::Pose::Neutral));
+            }
+            return pack.body_for(role, form).frame(mood);
         }
-        let sprites = skin.sprites.as_ref()?;
-        if let Some(src) = sprites.source_for_mood(mood)
-            && let Some(decoded) = self.entries.get(src)
-        {
-            return Some(decoded);
-        }
-        sprites
-            .idle
-            .as_deref()
-            .and_then(|src| self.entries.get(src))
-            .or_else(|| self.entries.values().next())
+        self.frames[pose_slot(mood)].as_deref()
     }
 
     /// Return the decoded multi-frame spritesheet atlas, if loaded.
@@ -562,12 +581,64 @@ mod tests {
         let mut cache = SpriteCache::default();
         cache.sync_for_skin(&skin);
         let sprite = cache
-            .sprite_for_mood(&skin, SwarmGoopMood::Work)
+            .frame_for(Default::default(), None, SwarmGoopMood::Work)
             .expect("falls back to idle sprite");
         assert_eq!(sprite.width, 2);
         assert_eq!(sprite.height, 2);
         assert_eq!(&sprite.rgba[0..4], &[255, 0, 0, 255]);
         assert_eq!(&sprite.rgba[4..8], &[0, 255, 0, 128]);
+    }
+
+    #[test]
+    fn custom_frames_use_each_pose_and_fall_back_in_a_stable_order() {
+        use SwarmGoopMood::*;
+        let png = |red| {
+            Some(format!(
+                "{PNG_DATA_PREFIX}{}",
+                BASE64_STANDARD.encode(make_test_png_bytes(1, 1, &[red, 8, 9, 255]))
+            ))
+        };
+        let mut skin = SwarmSkinSpec::voxy_default();
+        skin.body_shape = SwarmBodyShape::CustomSprite;
+        skin.sprites = Some(SwarmSkinSprites {
+            idle: png(1),
+            look: png(2),
+            work: png(3),
+            happy: png(4),
+            warn: png(5),
+            ..Default::default()
+        });
+        let mut cache = SpriteCache::default();
+        cache.sync_for_skin(&skin);
+        let red = |cache: &SpriteCache, mood| {
+            cache
+                .frame_for(Default::default(), Some("model"), mood)
+                .unwrap()
+                .rgba[0]
+        };
+        for (mood, expected) in [
+            (Idle, 1),
+            (Blink, 1),
+            (Look, 2),
+            (Shy, 2),
+            (Work, 3),
+            (Happy, 4),
+            (Warn, 5),
+        ] {
+            assert_eq!(red(&cache, mood), expected);
+        }
+        let slots = skin.sprites.as_mut().unwrap();
+        slots.idle = None;
+        slots.warn = Some("data:image/png;base64,AAAA".into());
+        slots.happy = slots.work.clone();
+        cache.sync_for_skin(&skin);
+        assert_eq!(red(&cache, Warn), 3);
+        assert!(Arc::ptr_eq(
+            cache.frames[2].as_ref().unwrap(),
+            cache.frames[3].as_ref().unwrap()
+        ));
+        cache.sync_for_skin(&SwarmSkinSpec::voxy_default());
+        assert!(cache.frame_for(Default::default(), None, Idle).is_none());
     }
 
     #[test]

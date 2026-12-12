@@ -9,6 +9,80 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
+#[test]
+fn dispatch_is_private_and_lasts_only_for_the_emitting_claim() {
+    use super::IpcConnection;
+    use agent_buddy_protocol::{PresentationFrame, ToolKind};
+    let core = DaemonCore::new(Arc::new(HeadlessRenderer::new()));
+    let selected = || {
+        core.reducer
+            .lock()
+            .unwrap()
+            .presentation_context()
+            .tools
+            .get("lead")
+            .copied()
+    };
+    let mut stream = IpcConnection {
+        core: &core,
+        owner: None,
+    };
+    let emit = |event, owned, kind| {
+        PresentationFrame::emit(event, owned, kind)
+            .to_jsonl()
+            .unwrap()
+    };
+    let status = |status| BuddyEvent::Status {
+        session: "lead".into(),
+        status,
+        detail: Some("CUA or MCP".into()),
+        progress: None,
+        target: None,
+    };
+    stream
+        .handle(&emit(
+            BuddyEvent::SessionStart {
+                session: "lead".into(),
+                label: "MCP".into(),
+                role: BuddyRole::Lead,
+                parent: None,
+                target: None,
+                dcc_type: None,
+            },
+            true,
+            None,
+        ))
+        .unwrap();
+    for kind in [ToolKind::Mcp, ToolKind::Cua] {
+        stream
+            .handle(&emit(status(BuddyStatus::Busy), false, Some(kind)))
+            .unwrap();
+        assert_eq!(selected(), Some(kind));
+        let query = stream
+            .handle(r#"{"cmd":"query","token":1}"#)
+            .unwrap()
+            .unwrap();
+        assert!(!query.contains("tool_kind"));
+        let _: agent_buddy_protocol::QuerySnapshotAck = serde_json::from_str(&query).unwrap();
+        stream
+            .handle(&emit(status(BuddyStatus::Failed), false, None))
+            .unwrap();
+        assert_eq!(selected(), None);
+    }
+    stream
+        .handle(&emit(status(BuddyStatus::Busy), false, Some(ToolKind::Cua)))
+        .unwrap();
+    drop(stream);
+    assert_eq!(selected(), None);
+    assert!(core.snapshot(None).sessions.is_empty());
+    core.handle_jsonl(&emit(status(BuddyStatus::Busy), false, Some(ToolKind::Mcp)))
+        .unwrap();
+    assert_eq!(selected(), Some(ToolKind::Mcp));
+    core.handle_jsonl(&emit(status(BuddyStatus::Busy), false, None))
+        .unwrap();
+    assert_eq!(selected(), None);
+}
+
 #[cfg(unix)]
 struct SocketDir(std::path::PathBuf);
 

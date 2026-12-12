@@ -7,6 +7,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 #[cfg(any(windows, test))]
 use {
+    super::persona::{PortraitSample, Pose},
     super::sprites::{DecodedSprite, decode_png_bytes},
     agent_buddy_protocol::skin::{MAX_SPRITE_DIM, SwarmGoopMood},
     std::sync::OnceLock,
@@ -116,8 +117,85 @@ pub(super) fn default_skin(profile: Option<&str>) -> SwarmSkinSpec {
         .unwrap_or_else(SwarmSkinSpec::voxy_default)
 }
 
+/// Preflight only matching Studio lead packs. A corrupt neutral image falls
+/// back to the existing pet, while missing expressions can use neutral.
+pub(super) fn portrait_available(skin: &SwarmSkinSpec) -> bool {
+    #[cfg(any(windows, test))]
+    {
+        // Prewarm only the selected portrait, outside the animation loop.
+        let Some(pack) = PACKS.iter().find(|p| p.skin == *skin && p.casts_team()) else {
+            return false;
+        };
+        for pose in Pose::ALL {
+            pack.portrait(pose);
+        }
+        pack.portrait(Pose::Neutral).is_some()
+    }
+    #[cfg(not(any(windows, test)))]
+    {
+        let _ = skin;
+        false
+    }
+}
+
 #[cfg(any(windows, test))]
 impl Pack {
+    pub fn portrait(&self, pose: Pose) -> Option<&'static DecodedSprite> {
+        macro_rules! frame {
+            ($key:literal, $suffix:literal) => {{
+                static IMAGE: OnceLock<Option<DecodedSprite>> = OnceLock::new();
+                IMAGE
+                    .get_or_init(|| {
+                        let png = include_bytes!(concat!(
+                            "../../../studio/portraits/",
+                            $key,
+                            $suffix,
+                            ".png"
+                        ));
+                        decode_png_bytes(png, MAX_SPRITE_DIM)
+                    })
+                    .as_ref()
+            }};
+        }
+        macro_rules! expressions {
+            ($key:literal) => {
+                match pose {
+                    Pose::Neutral => frame!($key, ""),
+                    Pose::Thinking => frame!($key, "-thinking"),
+                    Pose::Searching => frame!($key, "-searching"),
+                    Pose::Executing => frame!($key, "-executing"),
+                    Pose::Waiting => frame!($key, "-waiting"),
+                    Pose::Success => frame!($key, "-success"),
+                    Pose::Failed => frame!($key, "-failed"),
+                    Pose::Speaking => frame!($key, "-speaking"),
+                    Pose::Blink => frame!($key, "-blink"),
+                }
+            };
+        }
+        match self.key {
+            "classic" => expressions!("classic"),
+            "fold" => expressions!("fold"),
+            "chick" => expressions!("chick"),
+            _ => None,
+        }
+    }
+
+    pub fn sample_portrait(&self, pose: Pose, age: f32, reduced: bool) -> PortraitSample {
+        let tempo = match self.key {
+            "fold" => 0.88,
+            "chick" => 1.14,
+            _ => 1.0,
+        };
+        pose.sample(age, tempo, self.work_beat(age), reduced)
+    }
+
+    pub fn body_for(&self, role: Option<&str>, form: super::BodyForm) -> &Self {
+        match form {
+            super::BodyForm::Skin => self.for_role(role),
+            super::BodyForm::Portrait(_) | super::BodyForm::Partner(_) => self,
+        }
+    }
+
     fn casts_team(&self) -> bool {
         matches!(self.key, "classic" | "fold" | "chick")
     }
@@ -148,15 +226,8 @@ impl Pack {
     }
 
     pub fn frame(&self, mood: SwarmGoopMood) -> Option<&DecodedSprite> {
-        use SwarmGoopMood::*;
         let frames = self.frames.get()?;
-        let index = match mood {
-            Idle | Blink => 0,
-            Look | Shy => 1,
-            Work => 2,
-            Happy => 3,
-            Warn => 4,
-        };
+        let index = super::sprites::pose_slot(mood);
         frames[index].as_ref().or(frames[0].as_ref())
     }
 

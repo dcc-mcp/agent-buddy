@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dcc-mcp/agent-buddy/docs/schemas/agent-buddy-choreography-v1.schema.json",
-  "title": "Agent Buddy companion choreography",
-  "description": "A deterministic, time-ordered list of Agent Buddy v2 events for demo and showcase recordings. Playing a choreography only emits presentation events; it never clicks, types, captures, or reports a task result.",
+  "title": "DCC Buddy companion choreography",
+  "description": "A deterministic, time-ordered list of DCC Buddy v2 events for demo and showcase recordings. Playing a choreography only emits presentation events; it never clicks, types, captures, or reports a task result.",
   "type": "object",
   "required": ["cues"],
   "properties": {

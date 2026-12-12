@@ -14,8 +14,8 @@ use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyGesture, BuddyRole, BuddyStatus, DEFAULT_ENDPOINT,
     DEFAULT_HTTP_ADDR, DaemonSnapshot, ENV_DISABLE, ENV_HEADLESS, ENV_HTTP_ADDR, PROTOCOL_VERSION,
-    PongAck, SessionSnapshot, TargetRef, config_flag as env_flag_truthy, resolve_endpoint,
-    resolve_endpoint_with_source,
+    PongAck, PresentationFrame, SessionSnapshot, TargetRef, ToolKind,
+    config_flag as env_flag_truthy, resolve_endpoint, resolve_endpoint_with_source,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -254,6 +254,7 @@ pub struct EmitOptions {
     pub endpoint: String,
     pub raw_json: Option<String>,
     pub status: Option<BuddyStatus>,
+    pub tool_kind: Option<ToolKind>,
     pub session: Option<String>,
     pub role: BuddyRole,
     pub detail: Option<String>,
@@ -620,6 +621,7 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
         endpoint: resolve_endpoint(),
         raw_json: None,
         status: None,
+        tool_kind: None,
         session: None,
         role: BuddyRole::Lead,
         detail: None,
@@ -640,6 +642,9 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
                     agent_buddy_protocol::expand_tilde(&take_opt_val(&mut iter, "--endpoint")?)
             }
             "--json" => opts.raw_json = Some(take_opt_val(&mut iter, "--json")?),
+            "--tool-kind" => {
+                opts.tool_kind = Some(take_opt_val(&mut iter, "--tool-kind")?.parse()?);
+            }
             "--status" => {
                 let val = take_opt_val(&mut iter, "--status")?;
                 opts.status = Some(val.parse::<BuddyStatus>()?);
@@ -695,6 +700,8 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
                     opts.raw_json = Some(v.to_owned());
                 } else if let Some(v) = other.strip_prefix("--status=") {
                     opts.status = Some(v.parse::<BuddyStatus>()?);
+                } else if let Some(v) = other.strip_prefix("--tool-kind=") {
+                    opts.tool_kind = Some(v.parse()?);
                 } else if let Some(v) = other.strip_prefix("--session=") {
                     opts.session = Some(v.to_owned());
                 } else if let Some(v) = other.strip_prefix("--role=") {
@@ -724,6 +731,14 @@ fn parse_emit_opts(args: &[String]) -> Result<CliCommand, String> {
         }
     }
     let has_express = opts.gesture.is_some() || opts.say.is_some();
+    if opts.tool_kind.is_some()
+        && (opts.raw_json.is_some()
+            || has_express
+            || opts.session.as_deref().is_none_or(|s| s.trim().is_empty())
+            || !matches!(opts.status, Some(BuddyStatus::Busy | BuddyStatus::Search)))
+    {
+        return Err("--tool-kind requires --session and --status busy or search alone".into());
+    }
     if opts.raw_json.is_none() && !has_express && (opts.status.is_none() || opts.session.is_none())
     {
         return Err(
@@ -832,6 +847,7 @@ pub fn manifest_json() -> serde_json::Value {
     json!({
         "schema_version": 1,
         "name": "agent-buddy",
+        "display_name": "DCC Buddy",
         "version": DAEMON_VERSION,
         "protocol_version": PROTOCOL_VERSION,
         "daemon": {
@@ -840,6 +856,7 @@ pub fn manifest_json() -> serde_json::Value {
         },
         "enums": {
             "status": BuddyStatus::value_names(),
+            "tool_kind": [ToolKind::Mcp, ToolKind::Cua],
             "role": BuddyRole::value_names(),
             "gesture": BuddyGesture::value_names(),
         },
@@ -952,12 +969,12 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
 
 fn print_help(bin_name: &str) {
     println!(
-        "{bin_name} {DAEMON_VERSION}\n\n\
+        "DCC Buddy ({bin_name} {DAEMON_VERSION})\n\n\
         USAGE:\n    \
         {bin_name} daemon [--endpoint <PATH>] [--http-addr <ADDR>] [--stdio] [--headless] [--capture-visible] [--guardian] [--skin <SPEC>]\n    \
         {bin_name} ensure [--endpoint <PATH>] [--http-addr <ADDR>] [--capture-visible] [--no-guardian] [--skin <SPEC>] [--json]\n    \
         {bin_name} status [--endpoint <PATH>] [--http-addr <ADDR>] [--target <KEY=VALUE,...>] [--json]\n    \
-        {bin_name} emit [--endpoint <PATH>] (--json <FRAME> | --status <STATUS> --session <ID> [--role <ROLE>] [--detail <TEXT>] [--progress <0..1>] [--label <LABEL>])\n    \
+        {bin_name} emit [--endpoint <PATH>] (--json <FRAME> | --status <STATUS> --session <ID> [--role <ROLE>] [--detail <TEXT>] [--progress <0..1>] [--label <LABEL>] [--tool-kind mcp|cua])\n    \
         {bin_name} emit --session <ID> (--gesture <GESTURE> | --action <VERB> | --say <TEXT>) [--at <X,Y>] [--hwnd <N>] [--ttl-ms <MS>]\n    \
         {bin_name} skin list [--json]\n    \
         {bin_name} skin validate <SPEC> [--json]\n    \
@@ -967,6 +984,7 @@ fn print_help(bin_name: &str) {
         {bin_name} --version\n\n\
         ENUMS (also available via `{bin_name} manifest`):\n    \
         --status <STATUS>: {statuses}\n    \
+        --tool-kind mcp|cua marks confirmed active busy/search work for the personal companion\n    \
         --role <ROLE>:    {roles}\n    \
         --gesture <GESTURE>: {gestures}\n\n\
         SESSION BINDING:\n    \
@@ -986,7 +1004,10 @@ fn print_help(bin_name: &str) {
         CONFIGURATION:\n    \
         AGENT_BUDDY_ENDPOINT (native pipe or Unix socket), AGENT_BUDDY_HTTP_ADDR (read-only HTTP),\n    \
         AGENT_BUDDY_HEADLESS, AGENT_BUDDY_DISABLE, AGENT_BUDDY_SKIN. Nonempty AGENT_BUDDY_* values\n    \
-        take precedence over legacy DCC_BUDDY_* values. Wire protocol v2 is unchanged.",
+        take precedence for shared settings. Windows defaults to a personal portrait for\n    \
+        DCC_BUDDY_PROFILE=classic|fold|chick. Explicit skins and styles take priority.\n    \
+        DCC_BUDDY_PORTRAIT=0 restores pets. Set 1 or auto for portraits. Use --headless for no overlay.\n    \
+        DCC_BUDDY_REDUCED_MOTION=1 keeps PNG bodies still. Wire protocol v2 is unchanged.",
         statuses = BuddyStatus::value_names().join(", "),
         roles = BuddyRole::value_names().join(", "),
         gestures = BuddyGesture::value_names().join(", "),
@@ -1283,7 +1304,7 @@ fn run_status_with_installed_version_in(
         }
         if restart_recommended {
             println!(
-                "Agent Buddy v{installed} is installed; the daemon is still running v{running}. Restart the daemon when active work is finished to use the installed version."
+                "DCC Buddy v{installed} is installed; the daemon is still running v{running}. Restart the daemon when active work is finished to use the installed version."
             );
         }
         print_binding_verification(&verification);
@@ -1319,9 +1340,11 @@ fn print_binding_verification(verification: &BindingVerification) {
 }
 
 fn run_emit(opts: EmitOptions) -> i32 {
+    let mut tool_kind = opts.tool_kind;
     let events: Vec<BuddyEvent> = if let Some(ref raw) = opts.raw_json {
-        if let Ok(cmd) = BuddyCommand::from_jsonl(raw) {
-            match cmd {
+        if let Ok(envelope) = serde_json::from_str::<PresentationFrame>(raw) {
+            tool_kind = envelope.active_tool();
+            match envelope.frame.command {
                 BuddyCommand::Emit { event, .. } => vec![event],
                 _ => {
                     eprintln!("error: --json must describe a BuddyEvent or Emit command");
@@ -1371,8 +1394,34 @@ fn run_emit(opts: EmitOptions) -> i32 {
     if !client.is_connected() {
         return 0; // RFC-0002 zero-cost no-op when daemon is absent
     }
+    let timeout = Duration::from_millis(200);
+    // v2 carries roles only on SessionStart. Bootstrap an unlabelled specialist
+    // once, without resetting a known session's label, parent or failure state.
+    if opts.raw_json.is_none()
+        && opts.role != BuddyRole::Lead
+        && let [BuddyEvent::Status { session, .. }] = events.as_slice()
+        && client
+            .query(Some(session), timeout)
+            .is_some_and(|s| s.sessions.is_empty())
+    {
+        client.emit_sync(
+            BuddyEvent::SessionStart {
+                session: session.clone(),
+                label: session.clone(),
+                role: opts.role,
+                parent: None,
+                dcc_type: None,
+                target: None,
+            },
+            timeout,
+        );
+    }
     for ev in events {
-        let _ = client.emit_sync(ev, Duration::from_millis(200));
+        if let Some(kind) = tool_kind.filter(|_| matches!(ev, BuddyEvent::Status { .. })) {
+            client.emit_tool_sync(ev, kind, timeout);
+        } else {
+            client.emit_sync(ev, timeout);
+        }
     }
     0
 }
@@ -1380,7 +1429,8 @@ fn run_emit(opts: EmitOptions) -> i32 {
 /// `agent-buddy skin` — discover, validate, inspect, and scaffold companion skin packs.
 fn run_skin(opts: SkinOptions) -> i32 {
     use crate::renderer::swarm_cursors::{
-        CliConfigOverrides, discover_available_skins, load_skin_spec_source, resolve_cua_config,
+        CliConfigOverrides, config, discover_available_skins, load_skin_spec_source,
+        resolve_cua_config,
     };
     use agent_buddy_protocol::skin::{BUDDY_SKIN_SCHEMA, SwarmSkinSpec};
 
@@ -1446,14 +1496,31 @@ fn run_skin(opts: SkinOptions) -> i32 {
             };
             match crate::renderer::swarm_cursors::config::resolve_skin_from_config(&resolved) {
                 Ok((skin, source, explicit)) if spec.is_empty() || spec == "active" => {
-                    let pretty =
-                        serde_json::to_string_pretty(&skin).unwrap_or_else(|_| "{}".into());
                     if opts.json {
+                        let (settings, appearance) = resolved.native_settings(
+                            skin.clone(),
+                            explicit,
+                            config::PortraitPreference::read(),
+                        );
                         println!(
                             "{}",
-                            json!({ "source": source, "explicit": explicit, "skin": serde_json::from_str::<serde_json::Value>(&pretty).unwrap_or(serde_json::Value::Null) })
+                            json!({
+                                "source": source, "explicit": explicit, "skin": skin,
+                                "startup": {
+                                    "portrait": appearance.portrait(),
+                                    "appearance": appearance,
+                                    "reduced_motion_requested": config::reduced_motion_requested(),
+                                    "dock": settings.dock,
+                                    "hud_title": settings.hud_title.or_else(|| skin.brand.hud_title.clone()),
+                                    "cursor_scale": settings.cursor_scale,
+                                    "font_scale": settings.font_scale,
+                                    "adaptive_resolution": settings.adaptive_resolution,
+                                }
+                            })
                         );
                     } else {
+                        let pretty =
+                            serde_json::to_string_pretty(&skin).unwrap_or_else(|_| "{}".into());
                         println!("source: {source}");
                         println!("{pretty}");
                     }
@@ -2161,6 +2228,7 @@ mod tests {
             )
             .unwrap(),
             CliCommand::Emit(EmitOptions {
+                tool_kind: None,
                 endpoint: resolve_endpoint(),
                 raw_json: None,
                 status: Some(BuddyStatus::Busy),
@@ -2215,7 +2283,7 @@ mod tests {
             .unwrap(),
             CliCommand::Status(StatusOptions {
                 endpoint: resolve_endpoint(),
-                endpoint_explicit: false,
+                endpoint_explicit: resolve_endpoint_with_source().1,
                 http_addr: None,
                 json: true,
                 session_binding: Some(SessionBinding {
@@ -2586,6 +2654,32 @@ mod tests {
     }
 
     #[test]
+    fn cli_tool_attribution_is_explicit_and_limited_to_active_work() {
+        let parse = |args: &[&str]| {
+            parse_emit_opts(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        };
+        for (flag, expected) in [("mcp", ToolKind::Mcp), ("cua", ToolKind::Cua)] {
+            let CliCommand::Emit(opts) =
+                parse(&["--session", "s", "--status", "busy", "--tool-kind", flag]).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(opts.tool_kind, Some(expected));
+        }
+        assert!(parse(&["--session=s", "--status=search", "--tool-kind=cua"]).is_ok());
+        for args in [
+            &["--session=s", "--status=busy", "--tool-kind=other"][..],
+            &["--session=s", "--status=done", "--tool-kind=mcp"],
+            &["--session=s", "--status=capture", "--tool-kind=cua"],
+            &["--session=s", "--status=busy", "--say=x", "--tool-kind=mcp"],
+            &["--session=s", "--gesture=code", "--tool-kind=mcp"],
+            &["--json={}", "--tool-kind=mcp"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn emit_parse_errors_list_enum_candidates() {
         for (status, expected) in [("running", "BuddyStatus"), ("succeeded", "BuddyStatus")] {
             let err = parse_cli_args(
@@ -2628,13 +2722,9 @@ mod tests {
 
     #[test]
     fn status_and_ensure_track_explicit_endpoint() {
-        // Without --endpoint, discovery fallback is allowed (implicit/default
-        // endpoint); with --endpoint, the target is authoritative.
-        let status_default = parse_cli_args(
-            ["agent-buddy".into(), "status".into(), "--json".into()],
-            false,
-        )
-        .unwrap();
+        // Model an implicit endpoint even when the suite itself uses a private pipe.
+        let status_default =
+            parse_status_opts_from(&["--json".into()], resolve_endpoint(), false).unwrap();
         assert_eq!(
             status_default,
             CliCommand::Status(StatusOptions {
@@ -2683,8 +2773,7 @@ mod tests {
             _ => panic!("expected status command"),
         }
 
-        let ensure_default =
-            parse_cli_args(["agent-buddy".into(), "ensure".into()], false).unwrap();
+        let ensure_default = parse_ensure_opts_from(&[], resolve_endpoint(), false).unwrap();
         match ensure_default {
             CliCommand::Ensure(opts) => assert!(!opts.endpoint_explicit),
             _ => panic!("expected ensure command"),

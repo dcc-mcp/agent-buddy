@@ -1,6 +1,6 @@
 ---
 name: report-agent-work
-description: Reports observed work to an optional Agent Buddy viewer through a host-provided writer. Use alongside an authorized CLI, computer-use, or MCP task when the user wants progress visualization.
+description: Reports observed work to an optional DCC Buddy viewer through a host-provided writer. Use alongside an authorized CLI, computer-use, or MCP task when the user wants progress visualization.
 ---
 
 # Report agent work

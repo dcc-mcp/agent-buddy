@@ -1,31 +1,28 @@
-# Agent Buddy brand kit
+# DCC Buddy brand kit
 
-The Studio lockups in [light](lockup-light.svg) and [dark](lockup-dark.svg) go with the [Windows application icon](../crates/agent-buddy-daemon/studio/brand/app.ico). The daemon build embeds that icon in both Windows executables. The source is the Buddy kit from DCC-MCP Studio.
+[Light](lockup-light.svg) · [Dark](lockup-dark.svg) · [Single ink](lockup-mono.svg) · [Windows icon](../crates/agent-buddy-daemon/studio/brand/app.ico) · [Companion profiles](../docs/PERSONAL-ASSISTANTS.md)
 
-## Legacy Voxy kit
+Use the companion emblem with a square eye, a round eye and a diamond. DCC Buddy also has a desktop application with its own framing symbol. This package uses the overlay emblem from the first-party DCC-MCP Artwork Studio candidate 0.2.0-rc.1, directory `studio/brand/buddy`. The [local design data](../crates/agent-buddy-daemon/studio/system.json) identifies the cast, status art, layout and theme.
 
-The original Voxy files below use `voxy.spec.v1`. Regenerate only those files with the scripts below.
+| Use | Files |
+| --- | --- |
+| Wordmark at 192 px or wider | [Light](lockup-light.svg), [dark](lockup-dark.svg), [mono](lockup-mono.svg) |
+| Symbol at 16 px or wider | [Light](mark-light.svg), [dark](mark-dark.svg), [mono](mark-mono.svg) |
+| Unknown backgrounds | [App tile](agent-buddy-app-icon.svg), [16–1024 px exports](png/), [seven-size icon](ico/agent-buddy.ico) |
+| Menu bar and tray | [Black template](agent-buddy-tray-template.svg), [white](agent-buddy-tray-light.svg) |
 
-Run from `brand/`:
+Keep clear space of at least one eighth of the symbol width. Use text below 16 px. The two Windows binaries embed the same seven-size icon. The existing `agent-buddy-*` filenames remain available. Bright tile exports swap ink and ivory. Tray variants use black or white masks from the single-ink mark. All other Studio tiles and lockups use the supplied artwork. The role colors, crown and pet shapes belong to the characters.
 
-```powershell
-uv run --no-project python generate_logo.py .
-uv run --no-project --with resvg-py --with pillow python export_png.py
+## Offline verification
+
+With an existing local Artwork checkout and its pinned Node dependencies, run the following from the repository root.
+
+```sh
+node brand/sync-studio.mjs ../artwork --check
 ```
 
-| File | Use |
-|---|---|
-| `agent-buddy-app-icon.svg` / `png/agent-buddy-{48..1024}.png` / `ico/agent-buddy.ico` | App icon (dark tile): installer, dock, taskbar, Tauri `src-tauri/icons` |
-| `agent-buddy-app-icon-bright.svg` | Bright tile for marketing and light surfaces |
-| `agent-buddy-mark.svg` | Voxy mark for web nav, README, in-app header |
-| `agent-buddy-favicon.svg` / `ico/favicon.ico` / `png/agent-buddy-{16,24,32}.png` | Small sizes (≤ 32 px): no hands, larger eyes |
-| `agent-buddy-tray-template.svg` / `agent-buddy-tray-light.svg` | macOS menu-bar template image / Windows tray on dark taskbar |
-| `agent-buddy-lockup-{light,dark}.svg` | Mark + wordmark |
+The check verifies the [local manifest](studio-manifest.json), three nine-frame portraits, 15 lead pet poses and the seven [R2 specialists](../docs/assets/voxy/specialists-r2.png) with five poses each. It also checks the 35 specialist PNGs and seven skin definitions against the frozen Artwork `studio/specialists/review.json` digests. Source SVG and JSON use LF for hashing. Binary files are compared byte for byte. Run `node --test docs/tests/studio-assets.test.cjs` to check the vendored files without a checkout.
 
-Rules:
+Use `--manifest-only` to update only the local manifest after verifying the mirrors. For an intentional brand update omit `--check` and review the diff. This never rewrites the supplied character images. No runtime or release build fetches artwork. Source grids live in `studio/portraits/sources`, with crop metadata beside the original frames. The comparison images in the [motion study](../examples/personal-assistant/README.md) are offline proofs. Release and platform sign-off remain separate.
 
-- The crown is not part of the logo. Gold is reserved for the Lead agent at runtime.
-- Keep clear space of at least one hand-width (0.53 r) around the mark.
-- Do not recolour the cube outside the role palette.
-- Outline the wordmark text before print or store submission.
-- See the [distribution RFC](../docs/RFC-0002-product-distribution-and-cli.md) for historical brand provenance; it does not establish trademark clearance for Agent Buddy.
+The Python logo generators reproduce an older Voxy geometry study under `build/legacy`. See the [historical distribution RFC](../docs/RFC-0002-product-distribution-and-cli.md) for earlier assumptions.

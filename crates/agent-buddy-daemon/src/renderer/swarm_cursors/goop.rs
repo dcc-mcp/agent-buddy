@@ -22,6 +22,7 @@ use agent_buddy_protocol::skin::{
     SwarmGoopMood, SwarmIdleAnimation, SwarmParticleKind, SwarmSkinSpec, SwarmSpriteAtlas,
 };
 
+use super::BodyForm;
 use super::behavior::{RestContext, RestPose};
 use super::canvas::{Canvas, CursorTextLayout, Rgba};
 use super::sprites::SpriteCache;
@@ -412,6 +413,8 @@ fn rgb_f32(rgb: (u8, u8, u8)) -> [f32; 3] {
 }
 
 struct CompanionNode {
+    motion: Option<super::motion::Frame>,
+    form: BodyForm,
     rest_pose: RestPose,
     cx: f32,
     cy: f32,
@@ -458,6 +461,7 @@ impl CompanionNode {
         has_sprite: bool,
         has_atlas: bool,
         studio: Option<&Pack>,
+        motion: Option<super::motion::Frame>,
     ) -> Self {
         let base_r = c.goop_radius * scale;
         let mut cx = c.x as f32;
@@ -843,7 +847,9 @@ impl CompanionNode {
             0.35,
         );
 
-        Self {
+        let mut node = Self {
+            form: c.form,
+            motion,
             rest_pose,
             cx,
             cy,
@@ -875,7 +881,67 @@ impl CompanionNode {
             droplet,
             asleep: c.asleep,
             petted: c.petted_age < super::state::PETTING_DURATION_SECS,
+        };
+        if has_sprite {
+            node.stage_sprite(c, base_r, studio);
         }
+        node
+    }
+
+    /// PNG bodies have no separate eyes or paws. Keep the shared work target
+    /// and ledge, apply the body motion once, and never distort a human face.
+    fn stage_sprite(&mut self, c: &ActiveSwarmCursor, base_r: f32, pack: Option<&Pack>) {
+        let ledge = self.rest_pose.ledge_y;
+        if self.motion.is_some() || c.reduced_motion || matches!(c.form, BodyForm::Portrait(_)) {
+            self.cx = c.x as f32;
+            self.cy = ledge.map_or(c.y as f32, |y| y - base_r * 0.65);
+            self.stretch = 1.0;
+            self.squash = 1.0;
+            self.r = base_r;
+            self.asleep = false;
+            self.petted = false;
+            if self.motion.is_none()
+                && let (BodyForm::Portrait(pose), Some(pack)) = (c.form, pack)
+            {
+                let sample = pack.sample_portrait(pose, c.form_age.as_secs_f32(), c.reduced_motion);
+                self.form = BodyForm::Portrait(sample.pose);
+                self.cx += sample.offset[0] * base_r;
+                self.cy += sample.offset[1] * base_r;
+                self.r *= sample.scale;
+            }
+        } else if self.rest_pose.stretch != 0.0 && c.gesture.is_none() {
+            let stretch = 1.0 + self.rest_pose.stretch.clamp(-0.10, 0.12);
+            self.stretch *= stretch;
+            self.squash /= stretch;
+        }
+    }
+
+    fn sprite_pose(&self, c: &ActiveSwarmCursor, skin: &SwarmSkinSpec) -> SwarmGoopMood {
+        use SwarmGoopMood::*;
+        if matches!(c.form, BodyForm::Partner(_)) || matches!(c.mood, Happy | Warn) {
+            return c.mood;
+        }
+        if c.signal
+            .as_ref()
+            .is_some_and(|s| s.impression == SwarmCursorImpression::Wait)
+        {
+            return Look;
+        }
+        let gesture = c.gesture.filter(|_| skin.pet.enabled && skin.pet.gestures);
+        if !c.reduced_motion
+            && gesture.is_none()
+            && !c.asleep
+            && c.mood == Idle
+            && self.rest_pose.gaze.is_some()
+        {
+            return Look;
+        }
+        let phase = if c.reduced_motion {
+            0.5
+        } else {
+            c.gesture_age / super::state::GESTURE_DURATION_SECS
+        };
+        super::studio::gesture_pose(c.mood, gesture, phase)
     }
 
     #[inline]
@@ -1118,10 +1184,19 @@ pub(crate) fn draw_goop_scene_with_context(
         .iter()
         .map(|c| {
             let has_sprite = skin.body_shape == SwarmBodyShape::CustomSprite
-                && sprites.sprite_for_mood(skin, c.mood).is_some();
-            let pack = sprites.studio.map(|p| p.for_role(c.role.as_deref()));
+                && sprites
+                    .frame_for(c.form, c.role.as_deref(), c.mood)
+                    .is_some();
+            let pack = sprites
+                .studio
+                .map(|p| p.body_for(c.role.as_deref(), c.form));
             let body_skin = pack.map_or(skin, |p| &p.skin);
-            CompanionNode::from_cursor(c, body_skin, scale, has_sprite, has_atlas, pack)
+            let motion = if sprites.motion_enabled && has_sprite && !c.reduced_motion {
+                pack.and_then(|p| super::motion::sample(p.key, c.form, c.form_age))
+            } else {
+                None
+            };
+            CompanionNode::from_cursor(c, body_skin, scale, has_sprite, has_atlas, pack, motion)
         })
         .collect();
 
@@ -1195,6 +1270,9 @@ pub(crate) fn draw_goop_scene_with_context(
             );
         }
 
+        if c.reduced_motion {
+            continue;
+        }
         // Optional dashed dispatch tether from parent to active specialist sub-agent.
         // Disabled by default (`motionBlur.showTetherLine = false`) in favor of high-speed
         // comic motion-blur dash afterimages + anime wind wisps!
@@ -1957,54 +2035,7 @@ pub(crate) fn draw_goop_scene_with_context(
             continue;
         }
 
-        let Some(sprite_cfg) = skin.sprites.as_ref() else {
-            continue;
-        };
-        let sprite = if let Some(lead) = sprites.studio {
-            let pack = lead.for_role(c.role.as_deref());
-            let gesture = c.gesture.filter(|_| skin.pet.enabled && skin.pet.gestures);
-            let phase = c.gesture_age / super::state::GESTURE_DURATION_SECS;
-            pack.frame(super::studio::gesture_pose(c.mood, gesture, phase))
-        } else {
-            sprites.sprite_for_mood(skin, c.mood)
-        };
-        let Some(decoded) = sprite else {
-            continue;
-        };
-        if sprite_cfg.accent_ring {
-            canvas.stroke_circle(
-                node.cx,
-                node.cy,
-                r * (sprite_cfg.scale * 0.92).max(1.0),
-                1.8 * scale,
-                Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (175.0 * op) as u8),
-            );
-        }
-        let aspect = (decoded.width as f32) / (decoded.height.max(1) as f32);
-        let base_half = r * sprite_cfg.scale;
-        let (mut half_w, mut half_h) = if aspect >= 1.0 {
-            (base_half, base_half / aspect)
-        } else {
-            (base_half * aspect, base_half)
-        };
-        // Apply squash-and-stretch subtly to the custom mascot sprite so it feels physically alive!
-        let vertical_bias = node.dir_y.abs();
-        let sx = node.squash * vertical_bias + node.stretch * (1.0 - vertical_bias);
-        let sy = node.stretch * vertical_bias + node.squash * (1.0 - vertical_bias);
-        half_w *= sx;
-        half_h *= sy;
-        let flip_x = sprite_cfg.flip_with_gaze && c.look_dx < -0.22;
-        canvas.draw_sprite_rgba(
-            decoded.width,
-            decoded.height,
-            &decoded.rgba,
-            node.cx,
-            node.cy,
-            half_w,
-            half_h,
-            flip_x,
-            op,
-        );
+        draw_png_body(canvas, c, node, skin, sprites, scale);
     }
 
     // 4. Companion particles, celebration effects, expressive eyes/badges,
@@ -2021,8 +2052,11 @@ pub(crate) fn draw_goop_scene_with_context(
     for (idx, (c, node)) in cursors.iter().zip(nodes.iter()).enumerate() {
         let skin = sprites
             .studio
-            .map_or(skin, |p| &p.for_role(c.role.as_deref()).skin);
-        draw_companion_particles(canvas, c, node, skin, scale, skip_legacy_dash_lines);
+            .map_or(skin, |p| &p.body_for(c.role.as_deref(), c.form).skin);
+        let decorative_motion = !c.reduced_motion && !matches!(c.form, BodyForm::Portrait(_));
+        if decorative_motion {
+            draw_companion_particles(canvas, c, node, skin, scale, skip_legacy_dash_lines);
+        }
         if use_fold && !node.use_custom_sprite {
             // Fold Clay Dango already rendered its face, cyan temple fold, amber tack & paws;
             // layer declarative `effects.v1.json` completion / attention badges cleanly on top.
@@ -2061,9 +2095,12 @@ pub(crate) fn draw_goop_scene_with_context(
             draw_companion_face_and_crown(canvas, c, node, skin, scale, sprites.studio.is_none());
             draw_voxy_paws(canvas, c, node, scale);
         }
-        draw_comic_entrance_and_motion_fx(canvas, c, node, scale, skip_legacy_dash_lines);
-        draw_signal_foreground_effects(canvas, c, node, skin, scale);
-        draw_declarative_fx_layers(canvas, c, node, skin, scale);
+        if decorative_motion {
+            draw_comic_entrance_and_motion_fx(canvas, c, node, scale, skip_legacy_dash_lines);
+            draw_signal_foreground_effects(canvas, c, node, skin, scale);
+            draw_declarative_fx_layers(canvas, c, node, skin, scale);
+            draw_gesture_fx(canvas, c, node, skin, scale);
+        }
         draw_pet_overlays(
             canvas,
             c,
@@ -2074,7 +2111,6 @@ pub(crate) fn draw_goop_scene_with_context(
             measure_text,
             &mut layouts,
         );
-        draw_gesture_fx(canvas, c, node, skin, scale);
 
         // Long-running task: keep ONLY the subtle organic breathing clay energy halo around Dango;
         // hide the old blunt 2-line rectangular Work-Station Card when `dynamicIsland.showInlineWorkstationCard == false`.
@@ -2341,6 +2377,81 @@ pub(crate) fn draw_goop_scene_with_context(
     }
 
     layouts
+}
+
+/// The native PNG pass is also used by the offline animation sampler.
+fn draw_png_body(
+    canvas: &mut Canvas<'_>,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
+    skin: &SwarmSkinSpec,
+    sprites: &SpriteCache,
+    scale: f32,
+) {
+    let r = node.r;
+    let op = node.opacity;
+    let Some(sprite_cfg) = skin.sprites.as_ref() else {
+        return;
+    };
+    if let Some(frame) = &node.motion {
+        let [x, y] = frame.origin;
+        let half = r * sprite_cfg.scale;
+        let sheet = &frame.sheet;
+        canvas.draw_sprite_region_rgba(
+            sheet.width,
+            sheet.height,
+            &sheet.rgba,
+            x,
+            y,
+            super::motion::CELL,
+            super::motion::CELL,
+            node.cx,
+            node.cy,
+            half,
+            half,
+            false,
+            op,
+        );
+        return;
+    }
+    let sprite = sprites.frame_for(node.form, c.role.as_deref(), node.sprite_pose(c, skin));
+    let Some(decoded) = sprite else {
+        return;
+    };
+    if sprite_cfg.accent_ring {
+        canvas.stroke_circle(
+            node.cx,
+            node.cy,
+            r * (sprite_cfg.scale * 0.92).max(1.0),
+            1.8 * scale,
+            Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (175.0 * op) as u8),
+        );
+    }
+    let aspect = (decoded.width as f32) / (decoded.height.max(1) as f32);
+    let base_half = r * sprite_cfg.scale;
+    let (mut half_w, mut half_h) = if aspect >= 1.0 {
+        (base_half, base_half / aspect)
+    } else {
+        (base_half * aspect, base_half)
+    };
+    // Apply squash-and-stretch subtly to the custom mascot sprite so it feels physically alive!
+    let vertical_bias = node.dir_y.abs();
+    let sx = node.squash * vertical_bias + node.stretch * (1.0 - vertical_bias);
+    let sy = node.stretch * vertical_bias + node.squash * (1.0 - vertical_bias);
+    half_w *= sx;
+    half_h *= sy;
+    let flip_x = !c.reduced_motion && sprite_cfg.flip_with_gaze && c.look_dx < -0.22;
+    canvas.draw_sprite_rgba(
+        decoded.width,
+        decoded.height,
+        &decoded.rgba,
+        node.cx,
+        node.cy,
+        half_w,
+        half_h,
+        flip_x,
+        op,
+    );
 }
 
 /// Map live cursor motion, mood, verb hints, DCC/Browser signal slot, arrival/handoff,
@@ -6752,6 +6863,10 @@ fn draw_pet_overlays(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "studio_demo.rs"]
+mod studio_demo;
 
 #[cfg(test)]
 mod tests {

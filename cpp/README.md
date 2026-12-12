@@ -1,6 +1,6 @@
-# Agent Buddy for C++17
+# DCC Buddy for C++17
 
-Agent Buddy 0.3.0 is a header-only client for the **v2** local IPC protocol. Use it to report a tool's work to the companion, without making the tool depend on a running daemon. There are no third-party dependencies or extra Windows link libraries.
+DCC Buddy 0.3.0 is a header-only client for the **v2** local IPC protocol. Use it to report a tool's work to the companion, without making the tool depend on a running daemon. There are no third-party dependencies or extra Windows link libraries.
 
 ## Add to a native build
 
@@ -88,3 +88,7 @@ ctest --test-dir cpp/build -C Release --output-on-failure
 ```
 
 The wire test checks the emitted frames on an isolated native pipe/socket and verifies disconnect handling after the peer closes. The daemon test uses another private endpoint and home directory, runs the real line counter on success and partial failure, and checks the daemon's snapshot via native `query`. No desktop or fixed network port is required.
+
+## Optional tool attribution
+
+Use `client.emit_tool_status("job", BuddyStatus::Busy, BuddyToolKind::Mcp)` or `BuddyToolKind::Cua` only for a confirmed active invocation. The source SDK attaches `tool_kind` to the v2 envelope for busy or search. Ordinary tools send a plain status and keep the executing portrait. Use distinct session IDs for concurrent calls, renew active markers before 12 seconds and report a result or end on exit. Existing readers ignore the extra field. See the [DCC Buddy integration contract](../docs/PERSONAL-ASSISTANTS.md#typed-dispatch-bridge).

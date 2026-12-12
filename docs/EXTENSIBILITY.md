@@ -1,6 +1,6 @@
 # Build your own companion
 
-Agent Buddy ships **Voxy**, but the companion is a data-driven skin, not hard-coded art.
+DCC Buddy ships **Voxy**, but the companion is a data-driven skin, not hard-coded art.
 Anyone can ship their own avatar — a parametric body, their own PNG mascot, an animated
 spritesheet, or a Codex pet — and put their own brand on it, with **no Rust recompilation**.
 
@@ -46,12 +46,14 @@ Only `id` and `name` are required. Every other field is optional and defaults to
 }
 ```
 
-`brand` carries your identity: `hud_title` replaces the default `AGENT BUDDY` HUD prefix on screen.
+`brand` carries your identity: `hud_title` replaces the default `DCC Buddy` HUD prefix on screen.
 `organization`, `tagline` and `homepage` are validated pack metadata (visible in `agent-buddy skin show`);
 `logo` is validated and bounded but **not drawn yet** - on-screen logo/tagline rendering is planned.
 Use `effects.pill_bg` / `pill_text` today for brand-coloured chips.
 
 ## Your own PNG mascot
+
+The [five-pose examples](PERSONAL-ASSISTANTS.md#custom-png-skins) use the same motion and gesture selector as a custom sprite. An explicit pack stays in control of its own art even when the startup environment requests personal portraits.
 
 ```json
 {
@@ -106,7 +108,7 @@ agent-buddy daemon --skin codex:boba
 ```
 
 The loader detects v1 (`8×9`) vs v2 (`8×11`) grids, harmonizes the palette from the sheet's
-own pixels, and layers Agent Buddy's signal slots, multi-agent splitting, click bursts, and
+own pixels, and layers DCC Buddy's signal slots, multi-agent splitting, click bursts, and
 celebration effects on top. Atlases are bounded at 4 MiB encoded and 4096×4096 px.
 
 ## Desktop-pet behaviors
@@ -209,7 +211,7 @@ Highest priority first:
    (each also accepts the legacy `DCC_BUDDY_*` and `DCC_CUA_*` spellings)
 3. Workspace `.dcc-mcp/cua-config.json` / `.dcc-mcp/cua-skin.json`
 4. User home `$DCC_CUA_HOME/config.json` (default `~/.dcc-cua/config.json`)
-5. Built-in default: Voxy
+5. The [default lead portrait and R2 specialist cast](PERSONAL-ASSISTANTS.md) when no skin or cursor style is selected. Set `DCC_BUDDY_PORTRAIT=0` for pet-only mode.
 
 Skin search paths include `.dcc-mcp/skins`, `$DCC_CUA_HOME/skins`, `~/.dcc-mcp/skins`, and
 `assets/skins`. Codex pets are discovered under `$CODEX_HOME/pets` and `~/.codex/pets`.

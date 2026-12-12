@@ -1,0 +1,10 @@
+{"cmd":"emit","protocol_version":2,"event":{"type":"session_start","session":"example","label":"Studio"}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"orav","session":"example","phase":"reflect"}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"example","status":"search"}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"example","status":"busy"}}
+{"cmd":"emit","protocol_version":2,"tool_kind":"mcp","event":{"type":"status","session":"example","status":"busy"}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"orav","session":"example","phase":"verify"}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"example","status":"failed"}}
+{"cmd":"emit","protocol_version":2,"tool_kind":"cua","event":{"type":"status","session":"example","status":"busy"}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"status","session":"example","status":"done"}}
+{"cmd":"emit","protocol_version":2,"event":{"type":"express","session":"example","text":"Ready"}}

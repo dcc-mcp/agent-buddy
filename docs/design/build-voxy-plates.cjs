@@ -176,7 +176,7 @@ text{font-family:'Segoe UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif;fill
 const ticked = (x1,x2,y,color) => rule(`M${x1} ${y} H${x2} M${x1} ${y-4} v8 M${x2} ${y-4} v8`,color,1);
 const dashed = (d,col=guide) => rule(d,col,1,' stroke-dasharray="3 5"');
 function header() {
-  return [text(margin,40,'eyebrow','AGENT BUDDY     /     CHARACTER ENGINEERING'), text(W-margin,40,'rev',`REFERENCE SERIES  01     /     v${tokens.version}`,true),
+  return [text(margin,40,'eyebrow','DCC BUDDY     /     CHARACTER ENGINEERING'), text(W-margin,40,'rev',`REFERENCE SERIES  01     /     v${tokens.version}`,true),
     rule('M64 55 H1456',ink,1.6), text(62,117,'atlas','Voxy family atlas'), text(550,115,'cntitle','造型标准板'),
     text(64,151,'sub','同一工种，两种画法。方糖靠工具识别，折角团把工具的形状长成身体。'),
     text(W-margin,151,'ref','08 ROLES   /   02 PROFILES',true),rule('M64 175 H1456',ink,1.2)].join('\n');
@@ -244,7 +244,7 @@ function footer() {
     text(margin,1610,'sec','读取方式 / Reading the plate'),
     text(margin,1640,'note','原点在身体中心；+x 向观者右，+y 向下。图中 1r 是身体半径，不是像素尺寸。'),
     text(margin,1666,'legend','Source: voxy-family.v1.json  ·  Every comparison uses the same drawing radius; the pt label is the role’s nominal deployment radius.'),
-    rule('M64 1686 H1456',ink,1),text(margin,1710,'ref','AGENT BUDDY   /   DESIGN REFERENCE   ·   NOT A RUNTIME CAPTURE'),text(W-margin,1710,'ref','VOXY / 01',true)].join('\n');
+    rule('M64 1686 H1456',ink,1),text(margin,1710,'ref','DCC BUDDY   /   DESIGN REFERENCE   ·   NOT A RUNTIME CAPTURE'),text(W-margin,1710,'ref','VOXY / 01',true)].join('\n');
 }
 function render() {
   validate();

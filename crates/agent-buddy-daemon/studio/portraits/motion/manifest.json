@@ -1,0 +1,329 @@
+{
+  "product": "DCC Buddy",
+  "parent": "0.2.0-rc.1",
+  "format": "webp",
+  "cell": 128,
+  "columns": 12,
+  "rows": 10,
+  "frames": 120,
+  "fps": 60,
+  "durationMs": 2000,
+  "layout": "row-major",
+  "oneShot": [
+    "success",
+    "failed"
+  ],
+  "dispatch": [
+    "mcp",
+    "cua"
+  ],
+  "fallback": "../<id>.json",
+  "actors": {
+    "classic": {
+      "idle": {
+        "bytes": 585312,
+        "sha256": "e9757e0f335b6fb35a0f7a7751bc08b2b5d842da31d38f049788e066cf85ef71",
+        "unique": 120,
+        "firstFrameInk": 6306,
+        "medianDelta": 1.0048,
+        "p95Delta": 1.6255,
+        "maxDelta": 1.8047,
+        "seamDelta": 1.0074
+      },
+      "thinking": {
+        "bytes": 588580,
+        "sha256": "1ecb85ba0a76bb8c1500e6b371ef12e7794e7d2ca2a80b1a040228d18d83473f",
+        "unique": 120,
+        "firstFrameInk": 6291,
+        "medianDelta": 1.1071,
+        "p95Delta": 1.3191,
+        "maxDelta": 1.7701,
+        "seamDelta": 1.0133
+      },
+      "searching": {
+        "bytes": 600130,
+        "sha256": "8d1cede4e7d8b0da3a52c5f43ff7525ffb6d2e4a1213bb10eb1944c32a3d7c0a",
+        "unique": 120,
+        "firstFrameInk": 6274,
+        "medianDelta": 1.6503,
+        "p95Delta": 1.9518,
+        "maxDelta": 2.0097,
+        "seamDelta": 1.6378
+      },
+      "executing": {
+        "bytes": 611766,
+        "sha256": "cae1f38d0ea9ab2c734656ff14f306b1daef80742a4853ffc0c0d0984acb7de7",
+        "unique": 120,
+        "firstFrameInk": 6294,
+        "medianDelta": 1.5223,
+        "p95Delta": 1.8868,
+        "maxDelta": 2.2515,
+        "seamDelta": 1.9224
+      },
+      "waiting": {
+        "bytes": 592232,
+        "sha256": "fe5a72ec09dc7eb191461220097438df18d6308cdfe841d80480fc0495bcdbcd",
+        "unique": 120,
+        "firstFrameInk": 6292,
+        "medianDelta": 1.0947,
+        "p95Delta": 1.4887,
+        "maxDelta": 1.7686,
+        "seamDelta": 1.0445
+      },
+      "success": {
+        "bytes": 611458,
+        "sha256": "58b7785626fbb4ef00383da964a037312b8d7dc1e759392cd60889d2c0e95eaf",
+        "unique": 120,
+        "firstFrameInk": 6298,
+        "medianDelta": 1.3797,
+        "p95Delta": 3.6267,
+        "maxDelta": 4.0662,
+        "seamDelta": 11.1709
+      },
+      "failed": {
+        "bytes": 565462,
+        "sha256": "ce86e04bb22da9bc3145ff7b38ead2620b4731c4d8d8a826ccad087ee1a290e1",
+        "unique": 120,
+        "firstFrameInk": 6306,
+        "medianDelta": 1.1096,
+        "p95Delta": 2.1856,
+        "maxDelta": 2.4376,
+        "seamDelta": 16.3855
+      },
+      "speaking": {
+        "bytes": 602008,
+        "sha256": "7ab98e6f5688da9eadc8fb5fbdb9283234094d5778f7311592a55a137db1bae4",
+        "unique": 120,
+        "firstFrameInk": 6360,
+        "medianDelta": 1.4766,
+        "p95Delta": 1.8565,
+        "maxDelta": 2.0336,
+        "seamDelta": 1.3886
+      },
+      "mcp": {
+        "bytes": 492608,
+        "sha256": "30b7b47f44182cb806d26cfc5df89adb9e7cd27c71b36a9a677387cf40edb0aa",
+        "unique": 120,
+        "firstFrameInk": 6118,
+        "medianDelta": 1.839,
+        "p95Delta": 3.3105,
+        "maxDelta": 3.8085,
+        "seamDelta": 1.8814
+      },
+      "cua": {
+        "bytes": 487038,
+        "sha256": "dfbb1c69973b9045db4fc6ea2aacef427b821659c95d7c751e80a3ec6d663082",
+        "unique": 120,
+        "firstFrameInk": 5975,
+        "medianDelta": 2.6482,
+        "p95Delta": 3.6266,
+        "maxDelta": 3.9717,
+        "seamDelta": 2.5269
+      }
+    },
+    "fold": {
+      "idle": {
+        "bytes": 603944,
+        "sha256": "98ec351bc51201481edcd60b1116da40501e11a0046c97973c83c397a795d5a3",
+        "unique": 120,
+        "firstFrameInk": 7336,
+        "medianDelta": 1.104,
+        "p95Delta": 1.8025,
+        "maxDelta": 2.1984,
+        "seamDelta": 1.0985
+      },
+      "thinking": {
+        "bytes": 609678,
+        "sha256": "df575e7126606f6834299402607669e40295e30f8199479ce736aacc1b854e82",
+        "unique": 120,
+        "firstFrameInk": 7347,
+        "medianDelta": 1.2045,
+        "p95Delta": 1.7837,
+        "maxDelta": 2.3591,
+        "seamDelta": 1.136
+      },
+      "searching": {
+        "bytes": 616828,
+        "sha256": "820d0122636fa51189397e97ea315feeabf28708c54155d91a2e7ac8aeb6b486",
+        "unique": 120,
+        "firstFrameInk": 7313,
+        "medianDelta": 2.0207,
+        "p95Delta": 2.4784,
+        "maxDelta": 2.5944,
+        "seamDelta": 2.4264
+      },
+      "executing": {
+        "bytes": 618848,
+        "sha256": "5f1f48b3127e72d1439859b35202bb71323e899cf5562fe44f7c29196fc0544d",
+        "unique": 120,
+        "firstFrameInk": 7437,
+        "medianDelta": 1.6915,
+        "p95Delta": 2.4827,
+        "maxDelta": 2.7241,
+        "seamDelta": 1.4223
+      },
+      "waiting": {
+        "bytes": 611250,
+        "sha256": "baa3fa4289df4acafd49441f8336593098318ee23cf9ec224064cf59082b3d85",
+        "unique": 120,
+        "firstFrameInk": 7347,
+        "medianDelta": 1.4678,
+        "p95Delta": 2.0973,
+        "maxDelta": 2.5652,
+        "seamDelta": 1.1261
+      },
+      "success": {
+        "bytes": 615888,
+        "sha256": "327ae91b35edd00c944d283c5d569a6eaf75e6b8031272eb2ac6f0cefa358e1c",
+        "unique": 120,
+        "firstFrameInk": 7349,
+        "medianDelta": 1.5617,
+        "p95Delta": 4.1151,
+        "maxDelta": 4.6377,
+        "seamDelta": 12.1144
+      },
+      "failed": {
+        "bytes": 582282,
+        "sha256": "e056a8717b289eed9d16356dc28134f1405a9e4d38289549df9c5bf26554b6a0",
+        "unique": 120,
+        "firstFrameInk": 7336,
+        "medianDelta": 1.2458,
+        "p95Delta": 2.3962,
+        "maxDelta": 2.6926,
+        "seamDelta": 17.9536
+      },
+      "speaking": {
+        "bytes": 612468,
+        "sha256": "0bb8fd4e9e9c8e49c1a4c43c6a25adb2aec1d7790183a51a845f675a28c97e68",
+        "unique": 120,
+        "firstFrameInk": 7335,
+        "medianDelta": 1.6185,
+        "p95Delta": 2.0929,
+        "maxDelta": 2.6853,
+        "seamDelta": 1.7154
+      },
+      "mcp": {
+        "bytes": 405592,
+        "sha256": "804ebfe94f4bad264c131f0b50587012c02735d4512f5d31226e5e6542b257eb",
+        "unique": 120,
+        "firstFrameInk": 5789,
+        "medianDelta": 1.1173,
+        "p95Delta": 1.2919,
+        "maxDelta": 1.3893,
+        "seamDelta": 1.0961
+      },
+      "cua": {
+        "bytes": 406304,
+        "sha256": "a1e0fe4416e593a388d8b6db663503f613b113ca675ae13c01a6709f9c8520fb",
+        "unique": 120,
+        "firstFrameInk": 5713,
+        "medianDelta": 1.6694,
+        "p95Delta": 2.3475,
+        "maxDelta": 2.4331,
+        "seamDelta": 1.9292
+      }
+    },
+    "chick": {
+      "idle": {
+        "bytes": 601600,
+        "sha256": "6e91406cde8e21db49958dfe2d418cf1c6eab48524186a07d3bef5f3ff2432cd",
+        "unique": 120,
+        "firstFrameInk": 6768,
+        "medianDelta": 1.0446,
+        "p95Delta": 1.5773,
+        "maxDelta": 1.8327,
+        "seamDelta": 0.9992
+      },
+      "thinking": {
+        "bytes": 600162,
+        "sha256": "60dcd3fd496b51f32b24a01f4ea7475def12527903d2a9a7a115acdbb6a5563f",
+        "unique": 120,
+        "firstFrameInk": 6751,
+        "medianDelta": 1.1151,
+        "p95Delta": 1.3971,
+        "maxDelta": 1.8796,
+        "seamDelta": 0.9848
+      },
+      "searching": {
+        "bytes": 613646,
+        "sha256": "94cfc4aaf62ef368dad56c8b0366a7f4ca6e369297de6aeb8fb54ba03ef97978",
+        "unique": 120,
+        "firstFrameInk": 6744,
+        "medianDelta": 1.6878,
+        "p95Delta": 2.0472,
+        "maxDelta": 2.1412,
+        "seamDelta": 1.4657
+      },
+      "executing": {
+        "bytes": 622904,
+        "sha256": "e48fb9c5c6c8b2c8c040e05f39adf92e873fa0222688984db34c7cd5b7bf4eca",
+        "unique": 120,
+        "firstFrameInk": 6695,
+        "medianDelta": 1.5908,
+        "p95Delta": 1.9131,
+        "maxDelta": 2.2188,
+        "seamDelta": 1.4632
+      },
+      "waiting": {
+        "bytes": 613202,
+        "sha256": "8fdc68b618ce59f99ad9b90b4e60660df76f1e44795b216968502da810507f67",
+        "unique": 120,
+        "firstFrameInk": 6755,
+        "medianDelta": 1.1264,
+        "p95Delta": 1.5936,
+        "maxDelta": 1.8604,
+        "seamDelta": 1.0301
+      },
+      "success": {
+        "bytes": 627276,
+        "sha256": "1ff12b35e1a0419477ceb752f4ba15dc8a3cc4b689e9cfbd50ba6ace233d3e77",
+        "unique": 120,
+        "firstFrameInk": 6759,
+        "medianDelta": 1.418,
+        "p95Delta": 3.9077,
+        "maxDelta": 4.4851,
+        "seamDelta": 10.9979
+      },
+      "failed": {
+        "bytes": 585368,
+        "sha256": "b2ee9816fa7b090780521fa02845652ede1ca17dcd41aa5a8c2d92f83d05ee21",
+        "unique": 120,
+        "firstFrameInk": 6768,
+        "medianDelta": 1.1256,
+        "p95Delta": 2.2759,
+        "maxDelta": 2.5008,
+        "seamDelta": 17.1904
+      },
+      "speaking": {
+        "bytes": 619532,
+        "sha256": "51d894e3da44dc3bea20435f35a623fb21377dfaa9f4b0e0f146ac1908d05ef4",
+        "unique": 120,
+        "firstFrameInk": 6830,
+        "medianDelta": 1.4671,
+        "p95Delta": 1.9927,
+        "maxDelta": 2.2867,
+        "seamDelta": 1.2537
+      },
+      "mcp": {
+        "bytes": 517990,
+        "sha256": "549b24683e7e53d30d85dff31b396e32f55ac1403ef2277cdc9b042519f1d925",
+        "unique": 120,
+        "firstFrameInk": 6181,
+        "medianDelta": 1.5763,
+        "p95Delta": 2.0071,
+        "maxDelta": 2.0616,
+        "seamDelta": 1.3131
+      },
+      "cua": {
+        "bytes": 515736,
+        "sha256": "cd9a5315188ac8ce5c790a1b663b3dc24f7f806501568dee6a67927769b22f75",
+        "unique": 120,
+        "firstFrameInk": 6195,
+        "medianDelta": 1.9862,
+        "p95Delta": 2.433,
+        "maxDelta": 2.5222,
+        "seamDelta": 2.1512
+      }
+    }
+  }
+}
