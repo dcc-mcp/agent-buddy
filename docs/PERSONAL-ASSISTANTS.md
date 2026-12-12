@@ -12,6 +12,15 @@ On Windows, a fresh configuration uses the lead portrait during a live session. 
 | `fold` | 小X · Xiao X | 折角团 · Fold | Sketching arc |
 | `chick` | 小C · Xiao C | 小C · Guest duck | Reviewing nod |
 
+小C is a boy. His portrait and yellow duck share a curl and two headset cups whose openings face forward. The profile stays `chick` and the skin stays `dcc-mcp.voxy.c` for both builds. Set `DCC_BUDDY_CHICK_BODY` before startup. A nonempty `AGENT_BUDDY_CHICK_BODY` takes precedence.
+
+| Body setting | Windows rendering |
+| --- | --- |
+| `classic` (standard), missing or unknown | Use the original round silhouette. This setting is independent of the `classic` profile for 小L. |
+| `active` (light) | Taper the lower part of each 小C cell by up to 15% at decode time. Height, face, headset and timing stay fixed. Hands and props in the same rows narrow too. |
+
+There is one upstream set of 2D sheets. The light build applies to the embedded 小C portrait and duck PNGs, including reduced motion, and to matching WebPs verified against the compiled manifest. Changed or older external sheets, external PNGs and custom skins retain their artwork. A custom sheet can therefore differ in build from the embedded loading pose. Neither setting writes a preference or changes a role.
+
 | Desired result | Startup choice |
 | --- | --- |
 | Default lead portrait | Leave `DCC_BUDDY_PORTRAIT` unset, blank or `auto` |
@@ -46,7 +55,7 @@ A live unbound personal lead can rest at the desktop perch. No extra resident se
 
 ## Windows motion pack
 
-The default Windows release ZIP places `dcc-buddy-motion/` beside both executables. Keep that directory when extracting the archive. It contains the [Studio motion manifest](../crates/agent-buddy-daemon/studio/portraits/motion/manifest.json) and 30 original transparent WebPs. Both executables share the same files. The installer manifest records their SHA-256 digests. The packager checks the Studio version, layout, full clip set, byte lengths and digests before creating the archive. Linux and macOS archives omit the pack.
+The default Windows release ZIP places `dcc-buddy-motion/` beside both executables. Keep that directory when extracting the archive. It contains the [Studio motion manifest](../crates/agent-buddy-daemon/studio/portraits/motion/manifest.json) and 30 transparent 2D cel sheets in WebP format. The [contact sheet](assets/voxy/assistant-cels.png) shows zero-based cell 42 in fixture order. Both executables share the same files. The installer manifest records their SHA-256 digests. The packager checks the Studio version, layout, full clip set, byte lengths and digests before creating the archive. Linux and macOS archives omit the pack.
 
 For a standalone executable or a source install such as `cargo install`, copy the bundled directory beside the installed executable as `dcc-buddy-motion`, or set `DCC_BUDDY_MOTION_DIR` to the directory containing its manifest before launch. To deploy from this checkout with Node, use a new output directory. No image converter, Artwork checkout or network is required.
 
@@ -118,7 +127,7 @@ The first status with `--role` can start an unknown specialist without a label. 
 
 ## Custom PNG skins
 
-![Five shipping pet poses for each personal profile](assets/voxy/pet-poses.webp)
+[Current 小C duck poses](../crates/agent-buddy-daemon/studio/pets/chick/) · [Earlier five-pose study, before the headset revision](assets/voxy/pet-poses.webp)
 
 Use the [custom sprite contract](EXTENSIBILITY.md#your-own-png-mascot) or the [relative-path Fold pack](../crates/agent-buddy-daemon/studio/pets/fold/fold.skin.json). Standalone PNG packs and Studio pets share the same state selector.
 

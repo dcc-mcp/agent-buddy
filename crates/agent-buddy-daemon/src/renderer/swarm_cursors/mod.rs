@@ -9,6 +9,8 @@
 pub mod behavior;
 #[cfg(windows)]
 pub(crate) mod canvas;
+#[cfg(any(windows, test))]
+mod chick;
 pub mod config;
 #[cfg(any(windows, test))]
 mod footprint;

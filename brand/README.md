@@ -18,10 +18,14 @@ Keep clear space of at least one eighth of the symbol width. Use text below 16 p
 With an existing local Artwork checkout and its pinned Node dependencies, run the following from the repository root.
 
 ```sh
+node scripts/verify-artwork.mjs --artwork ../artwork
 node brand/sync-studio.mjs ../artwork --check
+node scripts/deploy-motion.mjs --artwork ../artwork --check
 ```
 
-The check verifies the [local manifest](studio-manifest.json), three nine-frame portraits, 15 lead pet poses and the seven [R2 specialists](../docs/assets/voxy/specialists-r2.png) with five poses each. It also checks the 35 specialist PNGs and seven skin definitions against the frozen Artwork `studio/specialists/review.json` digests. Source SVG and JSON use LF for hashing. Binary files are compared byte for byte. Run `node --test docs/tests/studio-assets.test.cjs` to check the vendored files without a checkout.
+The first check compares [the source lock](../artwork.lock.json) with local mirrors, the Artwork checkout and its pinned commit. Use the full 40-character commit ID in `revision`. During an isolated review only, a null revision requires explicit `--candidate --artwork <directory>` and verifies files without certifying a commit. A candidate needs a real revision and the normal checks before integration.
+
+The Studio check verifies the [local manifest](studio-manifest.json), three nine-frame portraits, 15 lead pet poses and the seven [R2 specialists](../docs/assets/voxy/specialists-r2.png) with five poses each. It also checks the 35 specialist PNGs and seven skin definitions against the frozen Artwork `studio/specialists/review.json` digests. Source SVG and JSON use LF for hashing. Binary files are compared byte for byte. Run `node --test docs/tests/studio-assets.test.cjs` to check the vendored files without a checkout.
 
 Use `--manifest-only` to update only the local manifest after verifying the mirrors. For an intentional brand update omit `--check` and review the diff. This never rewrites the supplied character images. No runtime or release build fetches artwork. Source grids live in `studio/portraits/sources`, with crop metadata beside the original frames. The comparison images in the [motion study](../examples/personal-assistant/README.md) are offline proofs. Release and platform sign-off remain separate.
 

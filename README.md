@@ -53,9 +53,9 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 
 ### Personal assistants on the Windows overlay
 
-![Xiao L, Xiao X and Xiao C responding to the same example events](docs/assets/voxy/assistant-scenes.webp)
+![Xiao L, Xiao X and Xiao C in ten hand-drawn 2D states](docs/assets/voxy/assistant-cels.png)
 
-The [offline animation and event fixtures](examples/personal-assistant/README.md) show all three assistants thinking, searching, executing, waiting and responding to results. These are native body samples rendered from example events.
+The Windows pack contains 30 transparent 2D cel sheets. Above, cell 42 from each sheet follows the [example event order](examples/personal-assistant/scenes.jsonl). For 小C, set `DCC_BUDDY_PROFILE=chick` and optionally `DCC_BUDDY_CHICK_BODY=active` for the lighter silhouette. The [personal assistant guide](docs/PERSONAL-ASSISTANTS.md) explains both builds and fallback behavior.
 
 **New Windows sessions default to a portrait for the lead.** With no saved skin or style, choose 小L (`DCC_BUDDY_PROFILE=classic`, the default), 小X (`fold`) or 小C (`chick`). During ordinary tool execution the portrait shows the executing pose. Only an active MCP or CUA call explicitly marked by its producer switches the lead to its own work pet. Older v2 producers continue to work without that marker.
 

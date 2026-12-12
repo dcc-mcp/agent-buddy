@@ -1,5 +1,7 @@
 # DCC Buddy motion study
 
+These historical PNG replay samples predate the paired headset revision. See the [current 2D cel samples](../../docs/assets/voxy/assistant-cels.png) for the Windows motion pack.
+
 ![Three assistants responding to the same typed example events](../../docs/assets/voxy/assistant-motion.webp)
 
 [Still comparison](../../docs/assets/voxy/assistant-scenes.webp) · [Ten independent v2 examples](scenes.jsonl) · [Integration contract](../../docs/PERSONAL-ASSISTANTS.md)

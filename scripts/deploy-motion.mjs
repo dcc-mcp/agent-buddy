@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const pin = JSON.parse(await readFile(join(repo, 'brand/studio-manifest.json')))
+const lock = JSON.parse(await readFile(join(repo, 'artwork.lock.json')))
 const source = 'studio/portraits/motion'
 export const bundled = join(repo, 'crates/agent-buddy-daemon', source)
 const clips = ['idle', 'thinking', 'searching', 'executing', 'waiting', 'success', 'failed', 'speaking', 'mcp', 'cua']
@@ -25,6 +26,9 @@ export async function deploy(input, output, check = false) {
   }
   for (const [key, value] of Object.entries(spec)) assert.deepEqual(manifest[key], value, key)
   assert.deepEqual(Object.keys(manifest.actors).sort(), ['chick', 'classic', 'fold'])
+  assert.equal(lock.source, pin.source)
+  assert.equal(lock.version, pin.version)
+  assert.equal(sha256(text), lock.sha256[source + '/manifest.json'], 'Artwork lock: manifest.json')
   let staging
   if (check) {
     assert.equal((await readFile(join(target, 'manifest.json'), 'utf8')).replaceAll('\r\n', '\n'), text)
@@ -40,6 +44,7 @@ export async function deploy(input, output, check = false) {
       for (const clip of clips) {
         const name = profile + '/' + clip + '.webp'
         const entry = poses[clip]
+        assert.equal(entry.sha256, lock.sha256[source + '/' + name], 'Artwork lock: ' + name)
         assert.equal(entry.unique, spec.frames, name)
         const data = await readFile(join(input, name))
         assert.ok(data.length <= 3 * 1024 * 1024, name)

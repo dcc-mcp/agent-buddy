@@ -29,7 +29,12 @@ CLIPS = {"idle", "thinking", "searching", "executing", "waiting", "speaking",
 def stage_motion(source: Path, destination: Path) -> None:
     """Ship one shared Windows pack. Only reviewed files enter the archive."""
     manifest = source / "manifest.json"
-    spec = json.loads(manifest.read_bytes())
+    manifest_bytes = manifest.read_bytes().replace(b"\r\n", b"\n")
+    spec = json.loads(manifest_bytes)
+    lock = json.loads((ROOT / "artwork.lock.json").read_bytes())
+    prefix = "studio/portraits/motion/"
+    if hashlib.sha256(manifest_bytes).hexdigest() != lock["sha256"][prefix + "manifest.json"]:
+        raise ValueError("Artwork lock mismatch for motion manifest")
     studio = json.loads((ROOT / "brand/studio-manifest.json").read_bytes())
     required = {
         "product": "DCC Buddy", "parent": studio["version"], "format": "webp",
@@ -49,10 +54,11 @@ def stage_motion(source: Path, destination: Path) -> None:
             name = f"{actor}/{clip}.webp"
             path = destination / name
             shutil.copy2(source / name, path)
-            if (entry["unique"] != 120 or path.stat().st_size != entry["bytes"]
+            if (entry["sha256"] != lock["sha256"][prefix + name]
+                    or entry["unique"] != 120 or path.stat().st_size != entry["bytes"]
                     or path.stat().st_size > 3 * 1024 * 1024 or sha256(path) != entry["sha256"]):
                 raise ValueError(f"Invalid DCC Buddy motion sheet {name}")
-    shutil.copy2(manifest, destination / manifest.name)
+    (destination / manifest.name).write_bytes(manifest_bytes)
 
 
 def main() -> None:
