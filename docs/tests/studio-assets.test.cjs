@@ -10,6 +10,24 @@ const json = name => JSON.parse(readFileSync(join(root, name)));
 const manifest = json('brand/studio-manifest.json');
 const system = json(studio + 'system.json');
 
+test('both Xiao C silhouettes share one male profile, two forward cups and the same skin', () => {
+  const c = system.profiles.chick;
+  assert.deepEqual([c.id, c.person, c.pet, c.gender], ['voxy.c', '小C', '小C', 'male']);
+  assert.deepEqual([c.anchor, c.sockets, c.earOpening], ['headset', ['headset.R', 'headset.L'], 'forward']);
+  assert.deepEqual([c.bodyDefault, c.bodyVariants], ['classic', ['classic', 'active']]);
+  assert.equal(json(studio + c.skin).id, 'dcc-mcp.voxy.c');
+  assert.equal(Object.keys(system.profiles).length, 10);
+  assert.equal(Object.keys(system.roles).length, 8);
+  assert.ok(!('chick' in system.roles));
+  const lock = json('artwork.lock.json');
+  for (const [input, digest] of Object.entries(manifest.inputs)) assert.equal(lock.sha256[input], digest, input);
+  for (const [path, input] of Object.entries(lock.copies)) {
+    const bytes = readFileSync(join(root, path));
+    const data = /\.(svg|json)$/.test(path) ? bytes.toString('utf8').replaceAll('\r\n', '\n') : bytes;
+    assert.equal(createHash('sha256').update(data).digest('hex'), lock.sha256[input], path);
+  }
+});
+
 test('DCC Buddy local mirrors have stable hashes without an Artwork checkout', () => {
   assert.equal(manifest.schema, 'dcc-buddy.studio-assets.v1');
   assert.equal(manifest.product, 'DCC Buddy');

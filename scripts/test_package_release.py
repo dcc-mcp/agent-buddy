@@ -31,6 +31,12 @@ class ReleaseContract(unittest.TestCase):
             (source / 'classic/idle.webp').write_bytes(b'broken')
             with self.assertRaisesRegex(ValueError, 'classic/idle.webp'):
                 stage_motion(source, root / 'pack')
+            manifest = source / 'manifest.json'
+            data = json.loads(manifest.read_bytes())
+            data['actors']['classic']['idle'].update(bytes=6, sha256=hashlib.sha256(b'broken').hexdigest())
+            manifest.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, 'Artwork lock'):
+                stage_motion(source, root / 'rehashed')
 
     def test_archives_match_install_manifests(self):
         version = check()

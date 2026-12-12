@@ -7,9 +7,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 #[cfg(any(windows, test))]
 use {
+    super::chick::{self, Shape},
     super::persona::{PortraitSample, Pose},
-    super::sprites::{DecodedSprite, decode_png_bytes},
-    agent_buddy_protocol::skin::{MAX_SPRITE_DIM, SwarmGoopMood},
+    super::sprites::DecodedSprite,
+    agent_buddy_protocol::skin::SwarmGoopMood,
     std::sync::OnceLock,
 };
 
@@ -152,7 +153,7 @@ impl Pack {
                             $suffix,
                             ".png"
                         ));
-                        decode_png_bytes(png, MAX_SPRITE_DIM)
+                        chick::still($key, Shape::Portrait, png)
                     })
                     .as_ref()
             }};
@@ -210,7 +211,7 @@ impl Pack {
             .filter(|p| p.key == selected.key || (selected.casts_team() && !p.casts_team()))
         {
             p.frames
-                .get_or_init(|| p.png.map(|bytes| decode_png_bytes(bytes, MAX_SPRITE_DIM)));
+                .get_or_init(|| p.png.map(|bytes| chick::still(p.key, Shape::Duck, bytes)));
         }
         Some(selected)
     }
@@ -303,6 +304,33 @@ mod tests {
                 assert!(pixels.iter().any(|px| px[3] == 255));
             }
         }
+    }
+
+    #[test]
+    fn chick_fit_only_changes_the_lower_part_of_embedded_stills() {
+        use super::super::sprites::decode_png_bytes;
+        let check = |image: &DecodedSprite, bytes: &[u8], active: bool| {
+            let original = decode_png_bytes(bytes, 256).unwrap();
+            let head = 256 * 136 * 4;
+            assert!(image.rgba[..head] == original.rgba[..head]);
+            assert_eq!(image.rgba != original.rgba, active);
+        };
+        for pack in PACKS.iter() {
+            let selected = Pack::prepare(&pack.skin).unwrap();
+            let fit = pack.key == "chick" && *chick::ACTIVE;
+            for (frame, bytes) in selected.frames.get().unwrap().iter().zip(pack.png) {
+                check(frame.as_ref().unwrap(), bytes, fit);
+            }
+        }
+        let c = Pack::find("chick").unwrap();
+        check(
+            c.portrait(Pose::Neutral).unwrap(),
+            include_bytes!("../../../studio/portraits/chick.png"),
+            *chick::ACTIVE,
+        );
+        let mut custom = c.skin.clone();
+        custom.sprites.as_mut().unwrap().scale = 0.9;
+        assert!(Pack::prepare(&custom).is_none());
     }
 
     #[test]

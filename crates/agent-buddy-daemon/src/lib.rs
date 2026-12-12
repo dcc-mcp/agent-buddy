@@ -1006,6 +1006,7 @@ fn print_help(bin_name: &str) {
         AGENT_BUDDY_HEADLESS, AGENT_BUDDY_DISABLE, AGENT_BUDDY_SKIN. Nonempty AGENT_BUDDY_* values\n    \
         take precedence for shared settings. Windows defaults to a personal portrait for\n    \
         DCC_BUDDY_PROFILE=classic|fold|chick. Explicit skins and styles take priority.\n    \
+        DCC_BUDDY_CHICK_BODY=classic|active selects the built-in chick silhouette.\n    \
         DCC_BUDDY_PORTRAIT=0 restores pets. Set 1 or auto for portraits. Use --headless for no overlay.\n    \
         DCC_BUDDY_REDUCED_MOTION=1 keeps PNG bodies still. Wire protocol v2 is unchanged.",
         statuses = BuddyStatus::value_names().join(", "),

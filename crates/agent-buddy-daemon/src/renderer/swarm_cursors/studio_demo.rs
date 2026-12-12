@@ -298,6 +298,10 @@ fn installed_motion_pack_renders_every_frame() {
     let mut timings = Vec::new();
     let mut cold = Vec::new();
     let mut total_distinct = 0;
+    // Optional raw CPU proof, in profile / fixture / frame order. Never opened
+    // by the player or the normal test suite.
+    let mut proof = std::env::var_os("DCC_BUDDY_MOTION_PROOF_BGRA")
+        .map(|path| std::io::BufWriter::new(std::fs::File::create_new(path).unwrap()));
     let mut pixels = vec![0; (SIZE * SIZE * 4) as usize];
     for profile in ["classic", "fold", "chick"] {
         let mut scene = SwarmSceneState::default();
@@ -355,6 +359,9 @@ fn installed_motion_pack_renders_every_frame() {
                     1.0,
                 );
                 timings.push(now.elapsed());
+                if let Some(file) = &mut proof {
+                    file.write_all(&pixels).unwrap();
+                }
                 let mut hash = DefaultHasher::new();
                 pixels.hash(&mut hash);
                 unique.insert(hash.finish());
@@ -375,6 +382,9 @@ fn installed_motion_pack_renders_every_frame() {
             assert_eq!(unique.len(), 120, "{profile} {form:?}");
             total_distinct += unique.len();
         }
+    }
+    if let Some(file) = &mut proof {
+        file.flush().unwrap();
     }
     cold.sort_unstable();
     timings.sort_unstable();

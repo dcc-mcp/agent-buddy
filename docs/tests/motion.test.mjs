@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +22,10 @@ test('the default offline source pins all 3,600 frames and preserves WebP bytes'
   await writeFile(file, bytes)
   await assert.rejects(deploy(bundled, target, true), /chick\/cua/)
   await assert.rejects(deploy(target, join(root, 'damaged')), /chick\/cua/)
+  const changed = structuredClone(manifest)
+  changed.actors.chick.cua.sha256 = createHash('sha256').update(bytes).digest('hex')
+  await writeFile(join(target, 'manifest.json'), JSON.stringify(changed))
+  await assert.rejects(deploy(target, join(root, 'rehashed')), /Artwork lock/)
   const invalid = { ...manifest, fps: 30 }
   await writeFile(join(target, 'manifest.json'), JSON.stringify(invalid))
   await assert.rejects(deploy(target, join(root, 'invalid')), /fps/)

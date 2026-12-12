@@ -121,11 +121,26 @@ fn load(key: Key) -> Option<DecodedSprite> {
 #[cfg(windows)]
 fn load_from(root: &Path, key: Key) -> Option<DecodedSprite> {
     let stem = root.join(key.profile).join(key.clip);
-    load_webp(&stem.with_extension("webp")).or_else(|| load_file(&stem.with_extension("png")))
+    load_webp(&stem.with_extension("webp"), key, *super::chick::ACTIVE)
+        .or_else(|| load_file(&stem.with_extension("png")))
 }
 
 #[cfg(windows)]
-fn load_webp(path: &Path) -> Option<DecodedSprite> {
+fn reviewed_chick_clip(key: Key, bytes: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    // Use the embedded pin, never a manifest supplied by a custom pack.
+    static MANIFEST: LazyLock<serde_json::Value> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../studio/portraits/motion/manifest.json"
+        ))
+        .expect("bundled Studio motion manifest")
+    });
+    key.profile == "chick"
+        && MANIFEST["actors"]["chick"][key.clip]["sha256"] == format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(windows)]
+fn load_webp(path: &Path, key: Key, active: bool) -> Option<DecodedSprite> {
     // Keep decoder I/O bounded even if the deployed file changes under us.
     const LIMIT: u64 = 3 * 1024 * 1024;
     let file = std::fs::File::open(path).ok()?;
@@ -138,6 +153,7 @@ fn load_webp(path: &Path) -> Option<DecodedSprite> {
     if bytes.len() as u64 != meta.len() {
         return None;
     }
+    let fit = active && reviewed_chick_clip(key, &bytes);
     let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
     let (width, height) = decoder.dimensions();
     if (width, height) != (CELL * COLUMNS, CELL * ROWS)
@@ -149,11 +165,20 @@ fn load_webp(path: &Path) -> Option<DecodedSprite> {
     decoder.set_memory_limit(32 * 1024 * 1024);
     let mut rgba = vec![0; (width * height * 4) as usize];
     decoder.read_image(&mut rgba).ok()?;
-    Some(DecodedSprite {
+    let mut sheet = DecodedSprite {
         width,
         height,
         rgba,
-    })
+    };
+    if fit {
+        use super::chick::Shape;
+        let shape = match key.clip {
+            "mcp" | "cua" => Shape::Duck,
+            _ => Shape::Portrait,
+        };
+        shape.fit(&mut sheet, CELL as usize);
+    }
+    Some(sheet)
 }
 
 #[cfg(windows)]
@@ -259,7 +284,38 @@ mod tests {
                 .iter()
                 .any(|pixel| pixel[3] == 255)
         );
-        assert!(load_webp(&root.join("manifest.json")).is_none());
+        assert!(load_webp(&root.join("manifest.json"), key, true).is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn active_only_fits_the_reviewed_chick_bytes_for_that_clip() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("studio/portraits/motion");
+        for clip in ["idle", "cua", "mcp"] {
+            let key = Key {
+                profile: "chick",
+                clip,
+            };
+            let path = root.join(key.profile).join(clip).with_extension("webp");
+            let mut bytes = std::fs::read(&path).unwrap();
+            assert!(reviewed_chick_clip(key, &bytes));
+            bytes[100] ^= 1;
+            assert!(!reviewed_chick_clip(key, &bytes));
+            let base = load_webp(&path, key, false).unwrap();
+            let fit = load_webp(&path, key, true).unwrap();
+            let other = Key {
+                profile: "classic",
+                clip,
+            };
+            assert!(load_webp(&path, other, true).unwrap().rgba == base.rgba);
+            for row in 0..ROWS as usize {
+                let start = row * 128 * 1536 * 4;
+                let head = start..start + 69 * 1536 * 4;
+                assert!(base.rgba[head.clone()] == fit.rgba[head]);
+                let waist = start + 98 * 1536 * 4..start + 123 * 1536 * 4;
+                assert!(base.rgba[waist.clone()] != fit.rgba[waist]);
+            }
+        }
     }
 
     #[test]
