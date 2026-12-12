@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dcc-mcp/agent-buddy/docs/schemas/agent-buddy-skit-v1.schema.json",
+  "title": "Agent Buddy declarative virtual-stage skit",
+  "description": "Declarative three-phase performance skit (Intro -> Sustain/WaitEscalation -> Outro) for Agent Buddy companions across multi-monitor virtual stages. Aligned with Studio 0.2.0-rc.1 artwork invariants: presentation-only, never substitutes for host readback or task results.",
+  "type": "object",
+  "required": ["schema", "id", "name", "version", "stage_scope", "phases"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "agent-buddy.skit.v1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$",
+      "description": "Canonical skit identifier (e.g. 'desktop.empty_trash', 'system.install_app')."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
+    },
+    "artwork_spec": {
+      "type": "string",
+      "default": "studio-0.2.0-rc.1",
+      "description": "Referenced Studio artwork specification tag (candidate baseline)."
+    },
+    "profiles": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["classic", "fold", "chick"]
+      },
+      "description": "Compatible visual appearance profiles. 'chick' is a visual profile only and never a wire BuddyRole."
+    },
+    "preferred_roles": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["lead", "model", "rig", "skin", "anim", "param", "lookdev", "code"]
+      },
+      "description": "Immutable wire BuddyRole identifiers suited for this skit."
+    },
+    "stage_scope": {
+      "type": "string",
+      "enum": [
+        "desktop",
+        "window",
+        "viewport",
+        "timeline",
+        "node_graph",
+        "inspector",
+        "console_store",
+        "dialog",
+        "rim"
+      ]
+    },
+    "landmark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "desktop_icon",
+            "recycle_bin",
+            "taskbar",
+            "system_tray",
+            "window_center",
+            "window_edge",
+            "viewport_target",
+            "timeline_playhead",
+            "node_socket",
+            "inspector_row",
+            "progress_bar",
+            "terminal_input"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "description": "Optional OS/UIA/host landmark name or selector hint."
+        },
+        "portal_fallback": {
+          "type": "boolean",
+          "default": true,
+          "description": "When the OS landmark is occluded or absent, summon a local miniature portal/prop instead of gesturing at empty space."
+        }
+      }
+    },
+    "locomotion": {
+      "type": "string",
+      "enum": ["auto", "walk", "dash", "blink"],
+      "default": "auto"
+    },
+    "surface_attachment": {
+      "type": "string",
+      "enum": ["auto", "floor", "ledge", "left_wall", "right_wall", "corner", "free"],
+      "default": "auto"
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_intro_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "default": 400
+        },
+        "interruptible": {
+          "type": "boolean",
+          "default": true
+        },
+        "coalesce_key": {
+          "type": "string"
+        },
+        "allow_horizontal_flip": {
+          "type": "boolean",
+          "const": false,
+          "default": false,
+          "description": "Artwork invariant: horizontal mirroring of fold tabs or chick headsets is strictly forbidden."
+        },
+        "serious_on_error": {
+          "type": "boolean",
+          "const": true,
+          "default": true,
+          "description": "Artwork UI invariant: warnings, errors, and approvals stay concise and non-joking."
+        }
+      }
+    },
+    "props": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/propMount"
+      }
+    },
+    "phases": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intro", "sustain", "outro_ok", "outro_fail"],
+      "properties": {
+        "intro": { "$ref": "#/$defs/phaseBeat" },
+        "sustain": { "$ref": "#/$defs/sustainPhase" },
+        "outro_ok": { "$ref": "#/$defs/outroOkPhase" },
+        "outro_fail": { "$ref": "#/$defs/phaseBeat" }
+      }
+    },
+    "comic_cues": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/comicCue"
+      }
+    },
+    "reduced_motion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["static_pose", "label"],
+      "properties": {
+        "static_pose": {
+          "type": "string",
+          "enum": ["idle", "look", "work", "happy", "warn"]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "disable_particles": {
+          "type": "boolean",
+          "const": true,
+          "default": true
+        }
+      }
+    }
+  },
+  "$defs": {
+    "propMount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "socket"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "socket": {
+          "type": "string",
+          "enum": [
+            "Socket_LeftPaw",
+            "Socket_RightPaw",
+            "Socket_Keyboard",
+            "Socket_Pencil",
+            "Socket_Head",
+            "Socket_Ground"
+          ]
+        },
+        "detach_on_idle": { "type": "boolean", "default": true }
+      }
+    },
+    "phaseBeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pose", "gesture"],
+      "properties": {
+        "pose": {
+          "type": "string",
+          "enum": ["idle", "look", "work", "happy", "warn"]
+        },
+        "gesture": { "type": "string" },
+        "duration_ms": { "type": "integer", "minimum": 0, "maximum": 15000 },
+        "props": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "particles": { "type": "string" },
+        "comic_cue": { "$ref": "#/$defs/comicCue" }
+      }
+    },
+    "sustainPhase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pose", "gesture"],
+      "properties": {
+        "pose": {
+          "type": "string",
+          "enum": ["idle", "look", "work", "happy", "warn"]
+        },
+        "gesture": { "type": "string" },
+        "props": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "wait_escalation": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["after_ms", "pose", "gesture"],
+            "properties": {
+              "after_ms": { "type": "integer", "minimum": 0, "maximum": 600000 },
+              "stall_after_ms": { "type": "integer", "minimum": 0, "maximum": 600000 },
+              "pose": {
+                "type": "string",
+                "enum": ["idle", "look", "work", "happy", "warn"]
+              },
+              "gesture": { "type": "string" },
+              "props": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "comic_cue": { "$ref": "#/$defs/comicCue" }
+            }
+          }
+        }
+      }
+    },
+    "outroOkPhase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pose", "gesture", "require_readback"],
+      "properties": {
+        "pose": {
+          "type": "string",
+          "enum": ["idle", "look", "work", "happy", "warn"]
+        },
+        "gesture": { "type": "string" },
+        "duration_ms": { "type": "integer", "minimum": 0, "maximum": 15000 },
+        "require_readback": {
+          "type": "boolean",
+          "const": true,
+          "description": "Completion celebration may only trigger after genuine host/command readback succeeds."
+        },
+        "props": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "particles": { "type": "string" },
+        "comic_cue": { "$ref": "#/$defs/comicCue" }
+      }
+    },
+    "comicCue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["speech", "thought", "sfx", "mini_gauge"]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Concise first-person caption or SFX tag; avoids secrets and long paragraphs."
+        },
+        "icon": {
+          "type": "string",
+          "enum": ["gear", "magnifier", "bulb", "camera", "trash", "package", "keycap", "check", "warn"]
+        },
+        "ttl_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 15000
+        }
+      }
+    }
+  }
+}
