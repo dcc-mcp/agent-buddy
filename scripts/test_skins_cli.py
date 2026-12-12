@@ -4,7 +4,7 @@
 python scripts/test_skins_cli.py --bin target/debug/agent-buddy-daemon
 No GUI, network or installation required.
 """
-import argparse, base64, json, os, subprocess, sys, tempfile
+import argparse, base64, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +17,7 @@ def run(binary, *args, **kwargs):
 def check_studio(binary):
     studio = ROOT / "crates" / "agent-buddy-daemon" / "studio"
     profiles = json.loads((studio / "system.json").read_bytes())["profiles"]
-    binary = str(Path(binary).resolve())
+    binary = str(Path(shutil.which(binary) or binary).resolve())
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("AGENT_BUDDY_", "DCC_BUDDY_", "DCC_CUA_"))}
