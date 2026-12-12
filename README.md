@@ -1,5 +1,10 @@
 # Agent Buddy
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/lockup-dark.svg">
+  <img src="brand/lockup-light.svg" width="249" alt="Agent Buddy">
+</picture>
+
 Agent Buddy lets a program show what its agents are doing without embedding a renderer or installing a DCC plugin. A worker sends session and status events to a local daemon; a separate UI can observe them. The worker can run on Windows, macOS or Linux, with or without a desktop. **Voxy** is the bundled visual companion; **DCC Buddy** is a downstream DCC edition, not a prerequisite.
 
 ## Daemon update status
@@ -42,7 +47,30 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 
 - **Status** (`--status`): `idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`
 - **Role** (`--role`, optional, defaults to `lead`): `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`
-- **Gesture** (`--gesture`): `wave`, `nod`, `shake`, `jump`, `spin`, `bow`, `cheer`, `think`, `love`, `shrug`, `sleep`, `wake`, `attention`
+- **Gesture** (`--gesture`) includes social cues such as `wave` and `cheer`, travel cues such as `dash` and `brake`, and work cues such as `search`, `code`, `tweak` and `keyframe`. Run `agent-buddy manifest` for all 28 gestures.
+
+### Choose a Voxy companion
+
+![小L with 方糖 and 小X with 折角团](docs/assets/voxy/studio-cast.webp)
+
+The Windows overlay ships with ten built-in Studio skins. Each has five transparent 256 px poses. Start a new daemon with the lead you want. An already running daemon keeps its current skin.
+
+| Lead | Startup option | Motion while busy |
+|---|---|---|
+| 小L · 方糖, coding (default) | `--skin voxy:classic` | Taps the keyboard in pairs |
+| 小X · 折角团, art and project management | `--skin voxy:fold` | Sketches an arc |
+| 小C, guest duck reviewer | `--skin voxy:chick` | Nods to the beat |
+
+All three leads give specialists their own look. The existing roles select 拓扑方糖 (`model`), 关节豆 (`rig`), 笔尖团 (`skin`), 帧章 (`anim`), 刻度团 (`param`), 灯滴 (`lookdev`) and 折页团 (`code`). To use one specialist for every role, choose its skin directly, for example `--skin voxy:rig`.
+
+```sh
+agent-buddy skin list
+agent-buddy skin show active --json
+agent-buddy skin validate voxy:fold
+agent-buddy daemon --skin voxy:fold
+```
+
+Set `AGENT_BUDDY_PROFILE` to `classic`, `fold` or `chick` for a startup preference. Explicit CLI, environment, config and drop-in skins take priority. Use `--skin voxy` for the previous vector renderer. With that skin, `AGENT_BUDDY_PROFILE=classic` selects the original SubD cube and `fold` selects the vector dango.
 
 ### Companion expressions
 
@@ -52,6 +80,8 @@ An agent can ask the companion for a one-shot gesture and/or a speech bubble. Th
 agent-buddy emit --session lead --gesture cheer --say "Mesh ready!"
 agent-buddy emit --session lead --say "Checking the topology…" --ttl-ms 4000
 ```
+
+Try `--gesture code` during an idle session. The companion glances up, brings out its work props, then settles back into the current status. A `done` or `failed` face stays visible throughout any gesture.
 
 ### Skin packs: build your own companion
 
@@ -74,8 +104,10 @@ For demo and showcase videos, a choreography file drives the companion on an exa
 ```python
 from agent_buddy.choreo import play_file
 
-play_file("examples/choreography/brand-showcase.choreo.json", speed=1.0)
+play_file("examples/choreography/studio-review.choreo.json", speed=1.0)
 ```
+
+[The missing bounce](examples/choreography/studio-review.choreo.json) runs for 12 seconds. Watch the lead search for a missing key, settle into its own work rhythm, then test the landing. The [original brand showcase](examples/choreography/brand-showcase.choreo.json) also demonstrates specialist dispatch.
 
 See [examples/choreography](examples/choreography/README.md) and
 [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json).

@@ -1,6 +1,10 @@
 # Agent Buddy brand kit
 
-Generated from the canonical Voxy geometry (voxy.spec.v1). Do not hand-edit the SVGs; change `generate_logo.py` and re-export.
+The Studio lockups in [light](lockup-light.svg) and [dark](lockup-dark.svg) go with the [Windows application icon](../crates/agent-buddy-daemon/studio/brand/app.ico). The daemon build embeds that icon in both Windows executables. The source is the Buddy kit from DCC-MCP Studio.
+
+## Legacy Voxy kit
+
+The original Voxy files below use `voxy.spec.v1`. Regenerate only those files with the scripts below.
 
 Run from `brand/`:
 

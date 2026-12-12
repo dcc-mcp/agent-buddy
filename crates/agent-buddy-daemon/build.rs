@@ -99,6 +99,17 @@ pub(crate) const FRAME_ALPHA_MAX: u8 = {};\n",
 }
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let icon = "studio/brand/app.ico";
+        println!("cargo:rerun-if-changed={icon}");
+        winresource::WindowsResource::new()
+            .set_icon(icon)
+            .set("ProductName", "Agent Buddy")
+            .set("FileDescription", "Agent Buddy")
+            .set("CompanyName", "DCC-MCP")
+            .compile()
+            .expect("embed Agent Buddy icon and version metadata");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let source = "src/renderer/macos_frame.m";
         println!("cargo:rerun-if-changed={source}");

@@ -22,7 +22,7 @@ use agent_buddy_protocol::skin::{
 };
 use serde::Serialize;
 
-use super::sprites;
+use super::{sprites, studio};
 
 /// CLI flag overrides passed into [`resolve_cua_config`].
 #[derive(Debug, Clone, Default)]
@@ -618,8 +618,11 @@ pub fn resolve_skin_from_config(
         }
     }
 
-    // 4. Built-in default: Voxy
-    Ok((SwarmSkinSpec::voxy_default(), "default".to_owned(), false))
+    // 4. Profile selection is a fallback. It never replaces a configured skin.
+    let profile = overlay_env("PROFILE");
+    let skin = studio::default_skin(profile.as_ref().map(|(_, value)| value.as_str()));
+    let source = profile.map_or_else(|| "default".to_owned(), |(key, _)| key);
+    Ok((skin, source, false))
 }
 
 /// Load a skin pack from a preset alias, `codex:<pet-id>`, inline JSON,
@@ -661,6 +664,10 @@ pub fn load_skin_spec_with_paths(
             if pet_json.is_file() {
                 return load_skin_file(&pet_json);
             }
+        }
+        // Keep installed slugs ahead of new shorthand names like "code".
+        if let Some(pack) = studio::Pack::find(trimmed) {
+            return Ok(pack.skin.clone());
         }
     }
 
@@ -768,8 +775,17 @@ pub(crate) fn load_skin_file(path: &Path) -> Result<SwarmSkinSpec, String> {
 #[must_use]
 pub fn discover_available_skins(resolved: &ResolvedCuaConfig) -> Vec<DiscoveredSkin> {
     let mut out = Vec::new();
+    for pack in studio::PACKS.iter() {
+        out.push(DiscoveredSkin {
+            id: format!("voxy:{}", pack.key),
+            name: pack.skin.name.clone(),
+            kind: "custom_sprite".to_owned(),
+            source: "builtin".to_owned(),
+            path: None,
+        });
+    }
     for (alias, label) in [
-        ("voxy", "Voxy (DCC-MCP Default)"),
+        ("voxy", "Voxy (legacy vector)"),
         ("mint", "Voxy Studio Mint"),
         ("ember", "Voxy Ember Forge"),
         ("violet", "Voxy Hyper Violet"),

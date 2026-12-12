@@ -1,0 +1,337 @@
+{
+  "version": "0.2.0-rc.1",
+  "status": "candidate",
+  "date": "2026-12-12",
+  "space": "sRGB",
+  "products": {
+    "family": "DCC-MCP",
+    "desktop": "DCC-MCP Desktop",
+    "buddy": "Agent Buddy"
+  },
+  "color": {
+    "ink": "#102544",
+    "signal": "#16B9E6",
+    "cobalt": "#215AC4",
+    "paper": "#FFFAF0",
+    "milk": "#FFF6E5",
+    "ivory": "#FFFEF8",
+    "plum": "#392735",
+    "tab": "#62C6D2",
+    "tabBack": "#465785",
+    "amber": "#E9AD55",
+    "gold": "#FFCB46",
+    "blush": "#F19D90",
+    "coral": "#E56550",
+    "violet": "#8B5CF6",
+    "butter": "#FFD258",
+    "bill": "#F5853E"
+  },
+  "usagePercent": {
+    "ui": {
+      "surface": 80,
+      "structure": 15,
+      "highlight": 5
+    },
+    "story": {
+      "base": 60,
+      "character": 30,
+      "accent": 10
+    }
+  },
+  "theme": {
+    "light": {
+      "canvas": "#F1F5F9",
+      "panel": "#FFFFFF",
+      "inset": "#E6EEF6",
+      "text": "#102544",
+      "secondary": "#49607A",
+      "line": "#D5DFEA",
+      "action": "#1559BC",
+      "hover": "#10489E",
+      "pressed": "#0E377B",
+      "onAction": "#FFFFFF",
+      "focus": "#00658D",
+      "success": "#04725B",
+      "warning": "#914700",
+      "danger": "#B12640"
+    },
+    "dark": {
+      "canvas": "#0D1728",
+      "panel": "#142338",
+      "inset": "#20344D",
+      "text": "#F1F7FC",
+      "secondary": "#B2C4D9",
+      "line": "#314962",
+      "action": "#57D4F3",
+      "hover": "#83E2F9",
+      "pressed": "#38BDDF",
+      "onAction": "#102544",
+      "focus": "#78E2FE",
+      "success": "#59DDB1",
+      "warning": "#FFC373",
+      "danger": "#FF94A0"
+    }
+  },
+  "layout": {
+    "unit": 4,
+    "space": [
+      4,
+      8,
+      12,
+      16,
+      24,
+      32,
+      48
+    ],
+    "radius": [
+      4,
+      8,
+      12,
+      16
+    ],
+    "type": [
+      12,
+      14,
+      16,
+      20,
+      28,
+      36
+    ],
+    "lineHeight": [
+      16,
+      20,
+      24,
+      28,
+      36,
+      44
+    ],
+    "target": 44,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "motion": {
+    "pressMs": 100,
+    "enterMs": 180,
+    "panelMs": 240,
+    "ease": "cubic-bezier(.23,1,.32,1)",
+    "reducedMs": 0
+  },
+  "profiles": {
+    "classic": {
+      "id": "voxy.l",
+      "person": "小L",
+      "pet": "方糖",
+      "gender": "male",
+      "specialty": "code",
+      "props": [
+        "keyboard",
+        "debug-link"
+      ],
+      "anchor": "crown",
+      "skin": "pets/classic/classic.skin.json",
+      "sku": "01"
+    },
+    "fold": {
+      "id": "voxy.x",
+      "person": "小X",
+      "pet": "折角团",
+      "gender": "female",
+      "specialty": "art",
+      "props": [
+        "pencil",
+        "sketchbook"
+      ],
+      "anchor": "tab.L",
+      "skin": "pets/fold/fold.skin.json",
+      "sku": "02"
+    },
+    "chick": {
+      "id": "voxy.c",
+      "person": "小C",
+      "pet": "小C",
+      "specialty": "review",
+      "anchor": "headset.R",
+      "props": [
+        "headset",
+        "keycap"
+      ],
+      "skin": "pets/chick/chick.skin.json",
+      "sku": "03"
+    },
+    "model": {
+      "id": "voxy.team.model",
+      "pet": "拓扑方糖",
+      "specialty": "建模",
+      "role": "model",
+      "silhouette": "topology_cube",
+      "shell": "#ABCFF7",
+      "anchor": "tab.L",
+      "props": [
+        "wireframe_cube"
+      ],
+      "skin": "pets/model/model.skin.json",
+      "sku": "04"
+    },
+    "rig": {
+      "id": "voxy.team.rig",
+      "pet": "关节豆",
+      "specialty": "绑定",
+      "role": "rig",
+      "silhouette": "joint_bean",
+      "shell": "#CAB7F1",
+      "anchor": "tab.L",
+      "props": [
+        "joint_diamond"
+      ],
+      "skin": "pets/rig/rig.skin.json",
+      "sku": "05"
+    },
+    "skin": {
+      "id": "voxy.team.skin",
+      "pet": "笔尖团",
+      "specialty": "蒙皮",
+      "role": "skin",
+      "silhouette": "brush_drop",
+      "shell": "#AFDFBF",
+      "anchor": "tab.L",
+      "props": [
+        "weight_brush"
+      ],
+      "skin": "pets/skin/skin.skin.json",
+      "sku": "06"
+    },
+    "anim": {
+      "id": "voxy.team.anim",
+      "pet": "帧章",
+      "specialty": "动画",
+      "role": "anim",
+      "silhouette": "frame_diamond",
+      "shell": "#F3B0BC",
+      "anchor": "tab.L",
+      "props": [
+        "keyframe_halo"
+      ],
+      "skin": "pets/anim/anim.skin.json",
+      "sku": "07"
+    },
+    "param": {
+      "id": "voxy.team.param",
+      "pet": "刻度团",
+      "specialty": "调参",
+      "role": "param",
+      "silhouette": "detent_wheel",
+      "shell": "#F4CD86",
+      "anchor": "tab.L",
+      "props": [
+        "param_dial"
+      ],
+      "skin": "pets/param/param.skin.json",
+      "sku": "08"
+    },
+    "lookdev": {
+      "id": "voxy.team.lookdev",
+      "pet": "灯滴",
+      "specialty": "材质灯光",
+      "role": "lookdev",
+      "silhouette": "light_drop",
+      "shell": "#F6BA91",
+      "anchor": "tab.L",
+      "props": [
+        "rim_light_orb"
+      ],
+      "skin": "pets/lookdev/lookdev.skin.json",
+      "sku": "09"
+    },
+    "code": {
+      "id": "voxy.team.code",
+      "pet": "折页团",
+      "specialty": "代码文档",
+      "role": "code",
+      "silhouette": "folded_strip",
+      "shell": "#EFA8C9",
+      "anchor": "tab.L",
+      "props": [
+        "code_brackets"
+      ],
+      "skin": "pets/code/code.skin.json",
+      "sku": "10"
+    }
+  },
+  "roles": {
+    "lead": "#16B9E6",
+    "model": "#3B82F6",
+    "rig": "#8B5CF6",
+    "skin": "#10B981",
+    "anim": "#F43F5E",
+    "param": "#F59E0B",
+    "lookdev": "#F97316",
+    "code": "#EC4899"
+  },
+  "statusArt": {
+    "idle": "idle",
+    "capture": "look",
+    "search": "look",
+    "busy": "work",
+    "connecting": "look",
+    "done": "happy",
+    "failed": "warn"
+  },
+  "hosts": [
+    {
+      "type": "maya",
+      "name": "Maya",
+      "motif": "连杆",
+      "role": "rig",
+      "task": "关节与控制环"
+    },
+    {
+      "type": "blender",
+      "name": "Blender",
+      "motif": "折面",
+      "role": "model",
+      "task": "低模与布线"
+    },
+    {
+      "type": "houdini",
+      "name": "Houdini",
+      "motif": "星尘",
+      "role": "param",
+      "task": "粒子发射与轨迹"
+    },
+    {
+      "type": "nuke",
+      "name": "Nuke",
+      "motif": "叠片",
+      "role": "lookdev",
+      "task": "前景与遮罩合成"
+    },
+    {
+      "type": "unreal",
+      "name": "Unreal Engine",
+      "motif": "场记",
+      "role": "anim",
+      "task": "镜头与关键帧"
+    },
+    {
+      "type": "3dsmax",
+      "name": "3ds Max",
+      "motif": "叠层",
+      "role": "model",
+      "task": "修改器堆栈"
+    },
+    {
+      "type": "c4d",
+      "name": "Cinema 4D",
+      "motif": "阵列",
+      "role": "param",
+      "task": "克隆与偏移"
+    },
+    {
+      "type": "zbrush",
+      "name": "ZBrush",
+      "motif": "刻痕",
+      "role": "model",
+      "task": "笔刷与体积"
+    }
+  ]
+}
