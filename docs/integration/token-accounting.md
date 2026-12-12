@@ -4,7 +4,7 @@ An IPC message is bytes crossing a local boundary. A model token is a unit of co
 
 | Design | Additional model input | Additional model output |
 |---|---|---|
-| An existing tool privately emits Agent Buddy events; no new prompt, schema or output | None from the instrumentation itself | None from the instrumentation itself |
+| An existing tool privately emits DCC Buddy events; no new prompt, schema or output | None from the instrumentation itself | None from the instrumentation itself |
 | Initial instructions + preinstalled reporter; executor emits 100 private ticks | Instruction tokens each time included in model context; any model-visible schema changes | Any extra code/calls the model produces to use the reporter; **not** 100 messages from the loop |
 | The model calls a dedicated reporting tool for every tick | Tool schema and prior turns when resent, tool responses, optional screenshots | Each generated tool name and its arguments; potentially additional inference turns |
 | Trace copied into chat, or an overlay included in images sent to the model | The trace text or provider-specific image units; retention/replay can charge again | Any resulting additional replies |

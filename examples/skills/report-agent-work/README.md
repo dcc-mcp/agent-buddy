@@ -1,4 +1,4 @@
-# Add Agent Buddy reporting to a skill
+# Add DCC Buddy reporting to a skill
 
 Copy [SKILL.md](SKILL.md) and optionally [reporter.mjs](reporter.mjs) into your host's documented skill location, or merge the reporting instructions into an existing task. Nothing here installs a hook, starts a daemon or requires a desktop application. For hosts without skills, see the [integration guide](../../../docs/integration/skill-and-transports.md).
 

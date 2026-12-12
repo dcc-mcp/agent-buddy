@@ -15,6 +15,9 @@ mod footprint;
 #[cfg(windows)]
 pub(crate) mod goop;
 #[cfg(any(windows, test))]
+mod motion;
+mod persona;
+#[cfg(any(windows, test))]
 pub(crate) mod placement;
 pub(crate) mod sprites;
 #[cfg(windows)]
@@ -28,6 +31,8 @@ use std::path::PathBuf;
 
 use agent_buddy_protocol::skin::{SwarmCursorEvent, SwarmOverlaySettings, SwarmSkinSpec};
 
+pub(super) use persona::BodyForm;
+
 pub use config::{
     CliConfigOverrides, DiscoveredSkin, ResolvedCuaConfig, ResolvedOverlayScales,
     compute_adaptive_scales, default_home_config_path, discover_available_skins,
@@ -36,7 +41,7 @@ pub use config::{
 };
 
 /// Window title used by the native Swarm Cursor overlay window.
-pub const OVERLAY_WINDOW_TITLE: &str = "Agent Buddy Overlay";
+pub const OVERLAY_WINDOW_TITLE: &str = "DCC Buddy Overlay";
 
 /// Configuration for one window-bound Swarm Cursor overlay instance.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,12 +113,16 @@ impl SwarmOverlayHandle {
     /// Push a trusted planner-generated event that may use the internal `x = NaN`
     /// hold-position / follow-parent sentinel (`y == 0.0` holds last work position;
     /// `y >= 1.0` orbits parent in slot `y`).
-    pub(crate) fn push_planned_event(&self, event: SwarmCursorEvent) -> Result<(), String> {
+    pub(super) fn push_planned_event(
+        &self,
+        event: SwarmCursorEvent,
+        form: BodyForm,
+    ) -> Result<(), String> {
         let normalized = normalize_planned_event(event)?;
         #[cfg(windows)]
-        self.inner.push_planned_event(normalized);
+        self.inner.push_presented_event(normalized, form);
         #[cfg(not(windows))]
-        let _ = normalized;
+        let _ = (normalized, form);
         Ok(())
     }
 

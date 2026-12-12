@@ -10,15 +10,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
-    BuddyCommand, BuddyEvent, DEFAULT_ENDPOINT, DaemonSnapshot, IpcFrame, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION, PongAck, QuerySnapshotAck, TimestampedBuddyEvent, YieldOverlayAck,
+    BuddyCommand, BuddyEvent, DEFAULT_ENDPOINT, DaemonSnapshot, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    PongAck, PresentationFrame, QuerySnapshotAck, TimestampedBuddyEvent, YieldOverlayAck,
     resolve_lock_path, resolve_runtime_dir,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, watch};
 
-use crate::reducer::BuddyReducer;
+use crate::reducer::{BuddyReducer, PresentationContext};
 use crate::renderer::OverlayRenderer;
 
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -110,28 +110,24 @@ impl DaemonCore {
         } else {
             None
         };
-        let owners = snap.as_ref().map(|_| guard.owned_sessions());
+        let context = snap.as_ref().map(|_| guard.presentation_context());
         drop(guard);
         if before_yield && !after_yield {
             self.renderer.restore_overlay();
         }
-        if let Some((snap, owners)) = snap.zip(owners) {
-            self.publish_snapshot(snap, &owners);
+        if let Some((snap, context)) = snap.zip(context) {
+            self.publish_snapshot(snap, &context);
         }
     }
 
     /// Process a single JSONL frame and return `Some(response_jsonl)` for
     /// synchronous commands (`YieldOverlay`, `Query`, `Ping`).
     pub fn handle_jsonl(&self, line: &str) -> Result<Option<String>, serde_json::Error> {
-        self.handle_command(BuddyCommand::from_jsonl(line)?, None, false)
+        self.handle_command(serde_json::from_str(line)?, None, false)
     }
 
-    fn publish_snapshot(
-        &self,
-        snapshot: DaemonSnapshot,
-        owners: &std::collections::HashSet<String>,
-    ) {
-        self.renderer.on_owned_snapshot(&snapshot, owners);
+    fn publish_snapshot(&self, snapshot: DaemonSnapshot, context: &PresentationContext) {
+        self.renderer.on_presentation(&snapshot, context);
         let _ = self.stream_tx.send(StreamMessage::Snapshot {
             seq: snapshot.seq,
             snapshot,
@@ -140,28 +136,29 @@ impl DaemonCore {
 
     fn handle_command(
         &self,
-        cmd: BuddyCommand,
+        envelope: PresentationFrame,
         owner: Option<u64>,
         owner_transport: bool,
     ) -> Result<Option<String>, serde_json::Error> {
         let now = now_ms();
-        match cmd {
+        let tool_kind = envelope.active_tool();
+        match envelope.frame.command {
             BuddyCommand::Emit { event, .. } => {
                 let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
                 let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
-                let (event, publish_event) = guard.reduce(event, owner, now);
+                let (event, publish_event) = guard.reduce_presented(event, owner, now, tool_kind);
                 let snapshot = guard.snapshot(now, None);
-                let owners = guard.owned_sessions();
+                let context = guard.presentation_context();
                 drop(guard);
                 if publish_event {
-                    self.renderer.on_owned_snapshot(&snapshot, &owners);
+                    self.renderer.on_presentation(&snapshot, &context);
                     let _ = self.stream_tx.send(StreamMessage::Event {
                         seq: snapshot.seq,
                         event,
                         snapshot,
                     });
                 } else {
-                    self.publish_snapshot(snapshot, &owners);
+                    self.publish_snapshot(snapshot, &context);
                 }
                 Ok(None)
             }
@@ -196,13 +193,13 @@ impl DaemonCore {
                 let still_yielded = guard.is_yielded();
                 let snap = guard.snapshot(now, None);
 
-                let owners = guard.owned_sessions();
+                let context = guard.presentation_context();
                 drop(guard);
                 if !still_yielded {
                     self.renderer.restore_overlay();
                 }
                 if changed {
-                    self.renderer.on_owned_snapshot(&snap, &owners);
+                    self.renderer.on_presentation(&snap, &context);
                     let _ = self.stream_tx.send(StreamMessage::Snapshot {
                         seq: snap.seq,
                         snapshot: snap,
@@ -440,10 +437,10 @@ struct IpcConnection<'a> {
 
 impl IpcConnection<'_> {
     fn handle(&mut self, line: &str) -> Result<Option<String>, serde_json::Error> {
-        let frame: IpcFrame = serde_json::from_str(line)?;
-        if frame.connection_owned
+        let envelope: PresentationFrame = serde_json::from_str(line)?;
+        if envelope.frame.connection_owned
             && matches!(
-                frame.command,
+                envelope.frame.command,
                 BuddyCommand::Emit {
                     event: BuddyEvent::SessionStart { .. },
                     ..
@@ -453,7 +450,7 @@ impl IpcConnection<'_> {
             self.owner
                 .get_or_insert_with(|| self.core.next_owner.fetch_add(1, Ordering::Relaxed));
         }
-        self.core.handle_command(frame.command, self.owner, true)
+        self.core.handle_command(envelope, self.owner, true)
     }
 }
 
@@ -469,9 +466,9 @@ impl Drop for IpcConnection<'_> {
             let mut guard = self.core.reducer.lock().unwrap_or_else(|p| p.into_inner());
             if guard.abandon(owner, now) {
                 let snapshot = guard.snapshot(now, None);
-                let owners = guard.owned_sessions();
+                let context = guard.presentation_context();
                 drop(guard);
-                self.core.publish_snapshot(snapshot, &owners);
+                self.core.publish_snapshot(snapshot, &context);
             }
         }
     }

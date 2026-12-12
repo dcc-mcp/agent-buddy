@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use agent_buddy_protocol::skin::{
     DEFAULT_REFERENCE_HEIGHT, MAX_CURSOR_SCALE, MAX_FONT_SCALE, MAX_REFERENCE_HEIGHT,
     MIN_CURSOR_SCALE, MIN_FONT_SCALE, MIN_REFERENCE_HEIGHT, SwarmCuaConfig, SwarmCursorLod,
-    SwarmCursorStyle, SwarmDockMode, SwarmSkinSpec,
+    SwarmCursorStyle, SwarmDockMode, SwarmOverlaySettings, SwarmSkinSpec,
 };
 use serde::Serialize;
 
@@ -52,6 +52,104 @@ pub struct ResolvedCuaConfig {
     pub skin_search_paths: Vec<PathBuf>,
     pub codex_pet_paths: Vec<PathBuf>,
     pub sources: BTreeMap<String, String>,
+}
+
+/// Application-only preference. A missing value means the new default.
+/// An invalid explicit value cannot silently enable a new presentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortraitPreference {
+    Auto,
+    On,
+    Off,
+    Invalid,
+}
+
+impl PortraitPreference {
+    pub(crate) fn read() -> Self {
+        Self::parse(agent_buddy_protocol::config_env("DCC_BUDDY_PORTRAIT").as_deref())
+    }
+
+    fn parse(value: Option<&str>) -> Self {
+        match value
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "" | "auto" => Self::Auto,
+            "1" | "on" | "true" | "yes" => Self::On,
+            "0" | "off" | "false" | "no" => Self::Off,
+            _ => Self::Invalid,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Appearance {
+    DefaultPortrait,
+    SelectedPortrait,
+    Pet,
+    InvalidPreference,
+    ExplicitSkin,
+    CursorStyle,
+    NoPortrait,
+}
+
+impl Appearance {
+    pub(crate) fn portrait(self) -> bool {
+        matches!(self, Self::DefaultPortrait | Self::SelectedPortrait)
+    }
+}
+
+pub(crate) fn reduced_motion_requested() -> bool {
+    agent_buddy_protocol::config_flag("DCC_BUDDY_REDUCED_MOTION")
+        || agent_buddy_protocol::config_flag("AGENT_BUDDY_REDUCED_MOTION")
+}
+
+impl ResolvedCuaConfig {
+    /// Use the same restored settings as skin inspection. A concrete skin takes
+    /// precedence over a legacy cursor style. The latter still works by itself.
+    pub(crate) fn native_settings(
+        &self,
+        skin: SwarmSkinSpec,
+        explicit: bool,
+        preference: PortraitPreference,
+    ) -> (SwarmOverlaySettings, Appearance) {
+        let cfg = &self.effective;
+        let style = cfg.cursor_style.filter(|_| !explicit);
+        let use_skin = style.is_none_or(|s| s == SwarmCursorStyle::Voxy);
+        let selected_style = self
+            .sources
+            .get("cursor_style")
+            .is_some_and(|s| s != "default");
+        let appearance = if explicit {
+            Appearance::ExplicitSkin
+        } else if !use_skin || selected_style {
+            Appearance::CursorStyle
+        } else {
+            match preference {
+                PortraitPreference::Off => Appearance::Pet,
+                PortraitPreference::Invalid => Appearance::InvalidPreference,
+                _ if !studio::portrait_available(&skin) => Appearance::NoPortrait,
+                PortraitPreference::On => Appearance::SelectedPortrait,
+                PortraitPreference::Auto => Appearance::DefaultPortrait,
+            }
+        };
+        let settings = SwarmOverlaySettings {
+            cursor_style: style,
+            skin: use_skin.then_some(skin),
+            dock: cfg.dock,
+            lod: cfg.lod,
+            hud_title: cfg.hud_title.clone(),
+            cursor_scale: cfg.cursor_scale,
+            font_scale: cfg.font_scale,
+            adaptive_resolution: cfg.adaptive_resolution,
+            reference_height: cfg.reference_height,
+            ..Default::default()
+        };
+        (settings, appearance)
+    }
 }
 
 /// One discoverable skin or Codex pet entry returned by [`discover_available_skins`].
@@ -958,6 +1056,117 @@ mod tests {
         // Compact 13" laptop (1366x768 @ 125% DPI -> logical 1093x614)
         let s_laptop = compute_adaptive_scales(120, 1366, 768, 1.0, 1.0, true, 1080);
         assert!(s_laptop.cursor_scale < 1.05 && s_laptop.cursor_scale > 0.85);
+    }
+
+    #[test]
+    fn restored_configuration_keeps_custom_settings_and_migrates_only_product_titles() {
+        let dir = std::env::temp_dir().join(format!("dcc-buddy-restored-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let original = r#"{"schema":"dcc-buddy.config.v1","default_skin":"voxy:fold",
+            "hud_title":"AGENT BUDDY","dock":"off","cursor_scale":1.25,"font_scale":1.3,
+            "adaptive_resolution":false,"reference_height":1440}"#;
+        std::fs::write(&path, original).unwrap();
+        let config = load_config_file(&path).unwrap();
+        let resolved = ResolvedCuaConfig {
+            home_dir: Some(dir.clone()),
+            home_config_path: Some(path.clone()),
+            workspace_config_path: None,
+            explicit_config_path: None,
+            effective: config,
+            skin_search_paths: vec![],
+            codex_pet_paths: vec![],
+            sources: BTreeMap::new(),
+        };
+        let (skin, _, explicit) = resolve_skin_from_config(&resolved).unwrap();
+        let (settings, appearance) =
+            resolved.native_settings(skin, explicit, PortraitPreference::On);
+        assert!(explicit && !appearance.portrait());
+        assert_eq!(appearance, Appearance::ExplicitSkin);
+        assert_eq!(settings.skin.unwrap().id, "dcc-mcp.voxy.x");
+        assert_eq!(settings.hud_title.as_deref(), Some("DCC Buddy"));
+        assert_eq!(settings.dock, Some(SwarmDockMode::Off));
+        assert_eq!(settings.cursor_scale, Some(1.25));
+        assert_eq!(settings.font_scale, Some(1.3));
+        assert_eq!(settings.adaptive_resolution, Some(false));
+        assert_eq!(settings.reference_height, Some(1440));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+
+        let mut exported = studio::default_skin(Some("classic"));
+        exported.brand.hud_title = Some("Agent Buddy".into());
+        let overlay = SwarmOverlaySettings {
+            skin: Some(exported),
+            hud_title: Some("My Agent Buddy project".into()),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(overlay.hud_title.as_deref(), Some("My Agent Buddy project"));
+        assert_eq!(overlay.skin.unwrap(), studio::default_skin(Some("classic")));
+    }
+
+    #[test]
+    fn fresh_profile_defaults_to_portrait_and_preserves_explicit_choices() {
+        use PortraitPreference::*;
+        let mut resolved = ResolvedCuaConfig {
+            home_dir: None,
+            home_config_path: None,
+            workspace_config_path: None,
+            explicit_config_path: None,
+            effective: SwarmCuaConfig {
+                cursor_style: Some(SwarmCursorStyle::Voxy),
+                ..Default::default()
+            },
+            skin_search_paths: vec![],
+            codex_pet_paths: vec![],
+            sources: BTreeMap::from([("cursor_style".into(), "default".into())]),
+        };
+        for raw in [None, Some(""), Some("  "), Some("Auto")] {
+            assert_eq!(PortraitPreference::parse(raw), Auto);
+        }
+        for raw in ["0", "no", " OFF ", "false"] {
+            assert_eq!(PortraitPreference::parse(Some(raw)), Off);
+        }
+        for raw in ["yes", "on", "1", "True"] {
+            assert_eq!(PortraitPreference::parse(Some(raw)), On);
+        }
+        assert_eq!(PortraitPreference::parse(Some("typo")), Invalid);
+        for profile in [None, Some("classic"), Some("voxy.x"), Some("chick")] {
+            let choose = |explicit, pref| {
+                resolved
+                    .native_settings(studio::default_skin(profile), explicit, pref)
+                    .1
+            };
+            assert_eq!(choose(false, Auto), Appearance::DefaultPortrait);
+            assert_eq!(choose(false, On), Appearance::SelectedPortrait);
+            assert_eq!(choose(false, Off), Appearance::Pet);
+            assert_eq!(choose(false, Invalid), Appearance::InvalidPreference);
+            assert_eq!(choose(true, On), Appearance::ExplicitSkin);
+            assert_eq!(choose(true, Auto), Appearance::ExplicitSkin);
+        }
+        for profile in ["legacy", "voxy:rig", "dcc-mcp.voxy.team.code"] {
+            assert_eq!(
+                resolved
+                    .native_settings(studio::default_skin(Some(profile)), false, Auto)
+                    .1,
+                Appearance::NoPortrait
+            );
+        }
+        resolved
+            .sources
+            .insert("cursor_style".into(), "home".into());
+        for style in [
+            SwarmCursorStyle::Voxy,
+            SwarmCursorStyle::Classic,
+            SwarmCursorStyle::Nody,
+        ] {
+            resolved.effective.cursor_style = Some(style);
+            let (settings, appearance) =
+                resolved.native_settings(studio::default_skin(None), false, Auto);
+            assert_eq!(appearance, Appearance::CursorStyle);
+            assert_eq!(settings.cursor_style, Some(style));
+        }
     }
 
     #[test]

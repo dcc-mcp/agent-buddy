@@ -22,9 +22,10 @@ pub(crate) mod input_capture;
 pub(crate) mod interrupt;
 pub mod swarm_cursors;
 
+use crate::reducer::PresentationContext;
 pub use avatar::{AvatarExpression, BannerAvatar};
 use interrupt::{interrupt_generation, interrupt_generation_changed};
-use swarm_cursors::{SwarmOverlayConfig, SwarmOverlayHandle};
+use swarm_cursors::{BodyForm, SwarmOverlayConfig, SwarmOverlayHandle};
 
 #[allow(dead_code)]
 pub(crate) mod theme_tokens {
@@ -380,7 +381,7 @@ impl BannerTarget {
 
     fn identity(&self) -> String {
         format!(
-            "Agent Buddy · {} · {}",
+            "DCC Buddy · {} · {}",
             display_name(&self.agent_name, "Agent"),
             display_name(&self.application_name, "application")
         )
@@ -823,6 +824,9 @@ pub trait OverlayRenderer: Send + Sync {
     fn on_owned_snapshot(&self, snapshot: &DaemonSnapshot, _owners: &HashSet<String>) {
         self.on_snapshot(snapshot);
     }
+    fn on_presentation(&self, snapshot: &DaemonSnapshot, context: &PresentationContext) {
+        self.on_owned_snapshot(snapshot, &context.owners);
+    }
     fn yield_overlay(&self, hwnd: Option<u64>, timeout: Duration) -> bool;
     fn restore_overlay(&self);
 }
@@ -1034,15 +1038,6 @@ fn query_window_dpi_scale(hwnd: u64) -> f64 {
     }
 }
 
-#[cfg(windows)]
-fn query_window_center_screen_px(hwnd: u64) -> Option<(f64, f64)> {
-    let wr = query_window_rect_screen_px(hwnd)?;
-    Some((
-        wr.x + wr.width * ARRIVAL_POINT[0],
-        wr.y + wr.height * ARRIVAL_POINT[1],
-    ))
-}
-
 #[cfg(not(windows))]
 fn is_valid_target_window(hwnd: u64) -> bool {
     hwnd != 0
@@ -1056,11 +1051,6 @@ pub(crate) fn query_window_rect_screen_px(_hwnd: u64) -> Option<ScreenRect> {
 #[cfg(not(windows))]
 fn query_window_dpi_scale(_hwnd: u64) -> f64 {
     1.0
-}
-
-#[cfg(not(windows))]
-fn query_window_center_screen_px(_hwnd: u64) -> Option<(f64, f64)> {
-    None
 }
 
 /// Resolve a `TargetRef::rect` into `(ScreenRect, SwarmCursorSpace)` honoring
@@ -1171,13 +1161,19 @@ pub(crate) fn resolve_target_point(
 /// and split-dispatch per-app agents (e.g. OBS / Blender / Maya stationed standby),
 /// and yields per-HWND without clearing spring state or blinking sibling windows.
 pub struct NativeOverlayRenderer {
-    skin: SwarmSkinSpec,
+    settings: SwarmOverlaySettings,
+    portrait: bool,
     capture_visible: bool,
     yielded_all: AtomicBool,
     yielded_hwnds: Mutex<HashSet<u64>>,
     overlays: Mutex<HashMap<u64, SwarmOverlayHandle>>,
     active_agents_by_hwnd: Mutex<HashMap<u64, HashSet<String>>>,
-    last_snapshot: Mutex<Option<(DaemonSnapshot, HashSet<String>)>>,
+    last_snapshot: Mutex<Option<(DaemonSnapshot, PresentationContext)>>,
+}
+
+struct PlannedBody {
+    event: SwarmCursorEvent,
+    form: BodyForm,
 }
 
 impl NativeOverlayRenderer {
@@ -1186,9 +1182,31 @@ impl NativeOverlayRenderer {
     }
 
     pub fn with_options(skin_spec: Option<&str>, capture_visible: bool) -> Self {
-        let skin = swarm_cursors::resolve_skin_spec(skin_spec).unwrap_or_default();
+        let overrides = swarm_cursors::CliConfigOverrides {
+            skin: skin_spec.map(str::to_owned),
+            ..Default::default()
+        };
+        let (settings, appearance) = swarm_cursors::resolve_cua_config(&overrides)
+            .and_then(|resolved| {
+                let (skin, _, explicit) = swarm_cursors::resolve_skin_from_config(&resolved)?;
+                Ok(resolved.native_settings(
+                    skin,
+                    explicit,
+                    swarm_cursors::config::PortraitPreference::read(),
+                ))
+            })
+            .unwrap_or_else(|_| {
+                (
+                    SwarmOverlaySettings {
+                        skin: Some(SwarmSkinSpec::default()),
+                        ..Default::default()
+                    },
+                    swarm_cursors::config::Appearance::NoPortrait,
+                )
+            });
         Self {
-            skin,
+            settings,
+            portrait: appearance.portrait(),
             capture_visible,
             yielded_all: AtomicBool::new(false),
             yielded_hwnds: Mutex::new(HashSet::new()),
@@ -1221,7 +1239,7 @@ impl NativeOverlayRenderer {
     where
         F: FnMut(u64) -> bool,
     {
-        Self::plan_overlay_events_with_resolver(snapshot, hwnd_valid, query_window_rect_screen_px)
+        Self::plan_overlay_events_with_resolver(snapshot, hwnd_valid, |_| None)
     }
 
     #[cfg(test)]
@@ -1243,6 +1261,7 @@ impl NativeOverlayRenderer {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn plan_owned_overlay<F, R>(
         snapshot: &DaemonSnapshot,
         owners: &HashSet<String>,
@@ -1258,17 +1277,46 @@ impl NativeOverlayRenderer {
             owners,
             hwnd_valid,
             resolve_window_rect,
-            query_main_window_for_pid,
+            |_| None,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn plan_owned_overlay_with_pid_resolver<F, R, P>(
         snapshot: &DaemonSnapshot,
         owners: &HashSet<String>,
+        hwnd_valid: F,
+        resolve_window_rect: R,
+        resolve_pid_hwnd: P,
+    ) -> BTreeMap<u64, Vec<SwarmCursorEvent>>
+    where
+        F: FnMut(u64) -> bool,
+        R: FnMut(u64) -> Option<ScreenRect>,
+        P: FnMut(u32) -> Option<u64>,
+    {
+        Self::plan_bodies(
+            snapshot,
+            owners,
+            None,
+            hwnd_valid,
+            resolve_window_rect,
+            resolve_pid_hwnd,
+            |_| 1.0,
+        )
+        .into_iter()
+        .map(|(hwnd, bodies)| (hwnd, bodies.into_iter().map(|b| b.event).collect()))
+        .collect()
+    }
+
+    fn plan_bodies<F, R, P>(
+        snapshot: &DaemonSnapshot,
+        owners: &HashSet<String>,
+        personal_tools: Option<&HashMap<String, agent_buddy_protocol::ToolKind>>,
         mut hwnd_valid: F,
         mut resolve_window_rect: R,
         mut resolve_pid_hwnd: P,
-    ) -> BTreeMap<u64, Vec<SwarmCursorEvent>>
+        mut resolve_dpi: impl FnMut(u64) -> f64,
+    ) -> BTreeMap<u64, Vec<PlannedBody>>
     where
         F: FnMut(u64) -> bool,
         R: FnMut(u64) -> Option<ScreenRect>,
@@ -1290,7 +1338,24 @@ impl NativeOverlayRenderer {
         let attached = |s: &SessionSnapshot| {
             owners.contains(&s.session) && (s.parent.is_some() || s.role != BuddyRole::Lead)
         };
-        let mut by_hwnd: BTreeMap<u64, Vec<SwarmCursorEvent>> = BTreeMap::new();
+        // Choose before replacing session ids with stable per-window ids. A cue
+        // borrowed by the elected lead must never lend it another claim's pet.
+        let body = |session: &SessionSnapshot, mut event: SwarmCursorEvent| {
+            let form = personal_tools.map_or(BodyForm::Skin, |tools| {
+                BodyForm::personal(session, &event, tools.get(&session.session).copied())
+            });
+            if matches!(form, BodyForm::Partner(_)) {
+                // Only typed activity chooses work art. The overlay's existing
+                // quiet-label rules may still suppress a noisy RPC caption.
+                event.mood = Some(if session.status == BuddyStatus::Search {
+                    SwarmGoopMood::Look
+                } else {
+                    SwarmGoopMood::Work
+                });
+            }
+            PlannedBody { event, form }
+        };
+        let mut by_hwnd: BTreeMap<u64, Vec<PlannedBody>> = BTreeMap::new();
         let recent_arrivals: HashSet<&str> = snapshot
             .recent_events
             .iter()
@@ -1321,6 +1386,7 @@ impl NativeOverlayRenderer {
             .collect();
 
         let mut desktop_leads: Vec<&SessionSnapshot> = Vec::new();
+        let mut desktop_specialists = Vec::new();
         let mut sessions_by_hwnd: BTreeMap<u64, Vec<&SessionSnapshot>> = BTreeMap::new();
         for session in &snapshot.sessions {
             let resolved_hwnd = session
@@ -1329,8 +1395,22 @@ impl NativeOverlayRenderer {
                 .and_then(&mut resolve_target_hwnd)
                 .unwrap_or(0);
             if resolved_hwnd == 0 {
-                if session.parent.is_none() && session.role == BuddyRole::Lead {
+                let lost_binding = session.target.as_ref().is_some_and(|t| {
+                    t.hwnd.unwrap_or_default() != 0 || t.pid.unwrap_or_default() != 0
+                });
+                if session.parent.is_none()
+                    && session.role == BuddyRole::Lead
+                    && !(personal_tools.is_some() && lost_binding)
+                {
                     desktop_leads.push(session);
+                } else if session.role != BuddyRole::Lead
+                    && !lost_binding
+                    && (Self::display_status(session) != BuddyStatus::Idle
+                        || Self::presentation_signal(session))
+                {
+                    // A CLI specialist can work without an application window. Never
+                    // relocate a lost host binding onto an unrelated desktop.
+                    desktop_specialists.push(session);
                 }
                 continue;
             }
@@ -1353,7 +1433,7 @@ impl NativeOverlayRenderer {
             let win_rect = *window_rects
                 .entry(hwnd)
                 .or_insert_with(|| resolve_window_rect(hwnd));
-            let dpi_scale = query_window_dpi_scale(hwnd);
+            let dpi_scale = resolve_dpi(hwnd);
             let candidate_ids: HashSet<&str> =
                 candidates.iter().map(|s| s.session.as_str()).collect();
             let parents: HashSet<&str> = candidates
@@ -1421,18 +1501,7 @@ impl NativeOverlayRenderer {
                     {
                         // A role station is presentation geometry, never a fabricated tool target.
                         // The same sentinel survives normalized/local/screen projection.
-                        ev.x = f64::NAN;
-                        ev.y = -f64::from(match other.role {
-                            BuddyRole::Anim => 1,
-                            BuddyRole::Lookdev => 2,
-                            BuddyRole::Model => 3,
-                            BuddyRole::Rig => 4,
-                            BuddyRole::Skin => 5,
-                            BuddyRole::Param => 6,
-                            BuddyRole::Code => 7,
-                            BuddyRole::Lead => 8,
-                        });
-                        ev.latch_anchor = None;
+                        Self::station_role(&mut ev, other.role);
                         ev.name = Some(Self::humanize_session_label(other));
                         ev.verb = None;
                         ev.detail = None;
@@ -1441,7 +1510,7 @@ impl NativeOverlayRenderer {
                         }
                     }
                     ev.parent_id = Some(Self::lead_agent_id_for_hwnd(hwnd));
-                    by_hwnd.entry(hwnd).or_default().push(ev);
+                    by_hwnd.entry(hwnd).or_default().push(body(other, ev));
                 }
             }
 
@@ -1492,13 +1561,14 @@ impl NativeOverlayRenderer {
                         .flatten()
                         .any(|session| session.parent.as_deref() == Some(lead.session.as_str())))
         });
-        let any_active_anywhere = any_active_window
+        let any_active_anywhere = any_active_window || !desktop_specialists.is_empty()
             || desktop_lead_active
             // A resting session that was asked to gesture / speak still needs its body.
             || desktop_lead_presenting;
 
+        let personal_perch = personal_tools.is_some() && primary_per_hwnd.is_empty();
         if let Some(d_lead) = chosen_desktop_lead
-            && (desktop_lead_active || desktop_lead_presenting)
+            && (desktop_lead_active || desktop_lead_presenting || personal_perch)
         {
             let mut ev = Self::session_to_cursor_event(d_lead, snapshot.timestamp_ms);
             ev.agent_id = Self::lead_agent_id_for_hwnd(DESKTOP_STAGE_HWND);
@@ -1512,7 +1582,13 @@ impl NativeOverlayRenderer {
                 .as_ref()
                 .and_then(|t| t.rect)
                 .filter(|r| r.width >= 0.0 && r.height >= 0.0 && (r.x != 0.0 || r.y != 0.0));
-            if let Some(r) = explicit_rect {
+            if personal_tools.is_some_and(|tools| !tools.contains_key(&d_lead.session)) {
+                // A normal or thinking assistant sits quietly off the work surface.
+                // No synthetic window binding or permanent body after SessionEnd.
+                ev.space = SwarmCursorSpace::WindowNormalized;
+                ev.x = RESTING_PERCH_X;
+                ev.y = RESTING_PERCH_Y;
+            } else if let Some(r) = explicit_rect {
                 let cx = r.x + r.width * 0.5;
                 let cy = r.y + r.height * 0.5;
                 ev.space = if cx > 1.0 || cy > 1.0 {
@@ -1556,7 +1632,10 @@ impl NativeOverlayRenderer {
                 ev.look_at = Some(point);
                 ev.look_at_space = Some(aim_space);
             }
-            by_hwnd.entry(DESKTOP_STAGE_HWND).or_default().push(ev);
+            by_hwnd
+                .entry(DESKTOP_STAGE_HWND)
+                .or_default()
+                .push(body(d_lead, ev));
 
             // Emit short-lived split-out travelers on Desktop Stage for freshly dispatched child agents
             for (&child_hwnd, &primary) in &primary_per_hwnd {
@@ -1564,19 +1643,29 @@ impl NativeOverlayRenderer {
                     && snapshot.timestamp_ms.saturating_sub(primary.spawned_at_ms)
                         <= DISPATCH_TRAVEL_WINDOW_MS
                 {
-                    let dst = query_window_center_screen_px(child_hwnd).or_else(|| {
-                        primary
-                            .target
-                            .as_ref()
-                            .and_then(|t| t.rect)
-                            .filter(|r| r.width > 0.0 && r.height > 0.0)
-                            .map(|r| {
-                                (
-                                    r.x + r.width * ARRIVAL_POINT[0],
-                                    r.y + r.height * ARRIVAL_POINT[1],
-                                )
-                            })
-                    });
+                    let dst = window_rects
+                        .get(&child_hwnd)
+                        .copied()
+                        .flatten()
+                        .map(|wr| {
+                            (
+                                wr.x + wr.width * ARRIVAL_POINT[0],
+                                wr.y + wr.height * ARRIVAL_POINT[1],
+                            )
+                        })
+                        .or_else(|| {
+                            primary
+                                .target
+                                .as_ref()
+                                .and_then(|t| t.rect)
+                                .filter(|r| r.width > 0.0 && r.height > 0.0)
+                                .map(|r| {
+                                    (
+                                        r.x + r.width * ARRIVAL_POINT[0],
+                                        r.y + r.height * ARRIVAL_POINT[1],
+                                    )
+                                })
+                        });
                     if let Some((dx, dy)) = dst {
                         let spec = primary.role.spec();
                         let sp = if dx > 1.0 || dy > 1.0 {
@@ -1584,10 +1673,9 @@ impl NativeOverlayRenderer {
                         } else {
                             SwarmCursorSpace::WindowNormalized
                         };
-                        by_hwnd
-                            .entry(DESKTOP_STAGE_HWND)
-                            .or_default()
-                            .push(SwarmCursorEvent {
+                        by_hwnd.entry(DESKTOP_STAGE_HWND).or_default().push(body(
+                            primary,
+                            SwarmCursorEvent {
                                 agent_id: format!("dispatch-travel-{}", primary.session),
                                 name: Some(primary.label.clone()),
                                 avatar: None,
@@ -1631,10 +1719,24 @@ impl NativeOverlayRenderer {
                                 bubble_age_secs: None,
                                 ttl_ms: Some(1_000),
                                 remove: false,
-                            });
+                            },
+                        ));
                     }
                 }
             }
+        }
+
+        for specialist in desktop_specialists {
+            let mut ev = Self::session_to_cursor_event(specialist, snapshot.timestamp_ms);
+            ev.window_handle = Some(DESKTOP_STAGE_HWND);
+            ev.parent_id = None;
+            if specialist.active_interaction.is_none() && ev.highlight_rect.is_none() {
+                Self::station_role(&mut ev, specialist.role);
+            }
+            by_hwnd
+                .entry(DESKTOP_STAGE_HWND)
+                .or_default()
+                .push(body(specialist, ev));
         }
 
         let resting_idle_hwnd: Option<u64> = if any_active_anywhere {
@@ -1669,7 +1771,7 @@ impl NativeOverlayRenderer {
                 continue;
             }
             let win_rect = window_rects.get(&hwnd).copied().flatten();
-            let dpi_scale = query_window_dpi_scale(hwnd);
+            let dpi_scale = resolve_dpi(hwnd);
             let mut ev = Self::session_to_cursor_event_with_slot_and_bounds(
                 primary,
                 1,
@@ -1733,9 +1835,11 @@ impl NativeOverlayRenderer {
             if primary.parent.is_some() && child_age_ms <= ARRIVAL_HANDOFF_WINDOW_MS {
                 ev.handoff_from = Some(ARRIVAL_POINT);
             }
-            let has_owned_peers = by_hwnd
-                .get(&hwnd)
-                .is_some_and(|peers| peers.iter().any(|peer| owners.contains(&peer.agent_id)));
+            let has_owned_peers = by_hwnd.get(&hwnd).is_some_and(|peers| {
+                peers
+                    .iter()
+                    .any(|peer| owners.contains(&peer.event.agent_id))
+            });
             if has_owned_peers
                 && primary.active_interaction.is_none()
                 && ev.highlight_rect.is_none()
@@ -1746,10 +1850,28 @@ impl NativeOverlayRenderer {
                 ev.latch_anchor = None;
                 ev.handoff_from = None;
             }
-            by_hwnd.entry(hwnd).or_default().insert(0, ev);
+            by_hwnd
+                .entry(hwnd)
+                .or_default()
+                .insert(0, body(primary, ev));
         }
 
         by_hwnd
+    }
+
+    fn station_role(event: &mut SwarmCursorEvent, role: BuddyRole) {
+        event.x = f64::NAN;
+        event.y = -f64::from(match role {
+            BuddyRole::Anim => 1,
+            BuddyRole::Lookdev => 2,
+            BuddyRole::Model => 3,
+            BuddyRole::Rig => 4,
+            BuddyRole::Skin => 5,
+            BuddyRole::Param => 6,
+            BuddyRole::Code => 7,
+            BuddyRole::Lead => 8,
+        });
+        event.latch_anchor = None;
     }
 
     fn show_arrival_notice(event: &mut SwarmCursorEvent, session: &SessionSnapshot) {
@@ -1903,8 +2025,10 @@ impl NativeOverlayRenderer {
         let is_sub = session.role != BuddyRole::Lead || session.parent.is_some();
 
         let status = Self::display_status(session);
-        let waiting_for_result = status == BuddyStatus::Busy
-            && session.active_interaction.is_none()
+        let waiting_for_result = matches!(
+            status,
+            BuddyStatus::Idle | BuddyStatus::Busy | BuddyStatus::Connecting
+        ) && session.active_interaction.is_none()
             && session.orav_phase == Some(agent_buddy_protocol::OravPhase::Verify)
             && session.orav_ok.is_none();
         let stay_perched = session.active_interaction.is_none()
@@ -2471,7 +2595,7 @@ impl NativeOverlayRenderer {
                     None,
                     None,
                 ),
-                (BuddyStatus::Busy, _) if waiting_for_result => (
+                (_, _) if waiting_for_result => (
                     // Waiting for a response is not an input operation.
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
@@ -3002,8 +3126,18 @@ impl OverlayRenderer for NativeOverlayRenderer {
     }
 
     fn on_owned_snapshot(&self, snapshot: &DaemonSnapshot, owners: &HashSet<String>) {
+        self.on_presentation(
+            snapshot,
+            &PresentationContext {
+                owners: owners.clone(),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn on_presentation(&self, snapshot: &DaemonSnapshot, context: &PresentationContext) {
         if let Ok(mut last) = self.last_snapshot.lock() {
-            *last = Some((snapshot.clone(), owners.clone()));
+            *last = Some((snapshot.clone(), context.clone()));
         }
         if self.yielded_all.load(Ordering::Acquire) {
             return;
@@ -3036,11 +3170,15 @@ impl OverlayRenderer for NativeOverlayRenderer {
             active_by_hwnd.remove(&hwnd);
         }
 
-        let desired_by_hwnd = Self::plan_owned_overlay(
-            snapshot,
-            owners,
+        let display = context.for_overlay(snapshot);
+        let desired_by_hwnd = Self::plan_bodies(
+            &display,
+            &context.owners,
+            self.portrait.then_some(&context.tools),
             is_valid_target_window,
             query_window_rect_screen_px,
+            query_main_window_for_pid,
+            query_window_dpi_scale,
         );
 
         // 2. Remove stale agents or clear windows that no longer host any active/focused companion.
@@ -3054,7 +3192,7 @@ impl OverlayRenderer for NativeOverlayRenderer {
             };
             let desired_events = desired_by_hwnd.get(&hwnd);
             let desired_ids: HashSet<&str> = desired_events
-                .map(|evs| evs.iter().map(|e| e.agent_id.as_str()).collect())
+                .map(|evs| evs.iter().map(|e| e.event.agent_id.as_str()).collect())
                 .unwrap_or_default();
 
             if let Some(handle) = overlays.get(&hwnd) {
@@ -3089,10 +3227,7 @@ impl OverlayRenderer for NativeOverlayRenderer {
                         export_frame_path: std::env::var_os("AGENT_BUDDY_FRAME_EXPORT_DIR")
                             .map(std::path::PathBuf::from)
                             .map(|dir| dir.join(format!("window-{hwnd}.bgra"))),
-                        initial_settings: SwarmOverlaySettings {
-                            skin: Some(self.skin.clone()),
-                            ..SwarmOverlaySettings::default()
-                        },
+                        initial_settings: self.settings.clone(),
                     };
                     let Ok(started) = SwarmOverlayHandle::start(cfg) else {
                         continue;
@@ -3101,9 +3236,9 @@ impl OverlayRenderer for NativeOverlayRenderer {
                 }
             };
             let mut ids = HashSet::with_capacity(events.len());
-            for ev in events {
-                ids.insert(ev.agent_id.clone());
-                let _ = handle.push_planned_event(ev);
+            for PlannedBody { event, form } in events {
+                ids.insert(event.agent_id.clone());
+                let _ = handle.push_planned_event(event, form);
             }
             active_by_hwnd.insert(hwnd, ids);
         }
@@ -3174,9 +3309,9 @@ impl OverlayRenderer for NativeOverlayRenderer {
             }
         }
         let snap = self.last_snapshot.lock().ok().and_then(|g| g.clone());
-        if let Some((mut s, owners)) = snap {
+        if let Some((mut s, context)) = snap {
             s.yielded = false;
-            self.on_owned_snapshot(&s, &owners);
+            self.on_presentation(&s, &context);
         }
     }
 }
@@ -3493,8 +3628,8 @@ mod tests {
     }
 
     #[test]
-    fn overlay_window_title_is_rebranded_to_agent_buddy() {
-        assert_eq!(swarm_cursors::OVERLAY_WINDOW_TITLE, "Agent Buddy Overlay");
+    fn overlay_window_title_uses_dcc_buddy() {
+        assert_eq!(swarm_cursors::OVERLAY_WINDOW_TITLE, "DCC Buddy Overlay");
     }
 
     #[test]

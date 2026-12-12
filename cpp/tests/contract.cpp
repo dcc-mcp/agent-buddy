@@ -34,6 +34,10 @@ int main(int argc, char** argv) {
   CHECK(!buddy.emit_raw_event("{\n}"));
   CHECK(buddy.session_start("test", BuddyRole::Code, u8"Count \"lines\"\n\u4e66", "lead", "cli"));
   CHECK(buddy.emit_status("test", BuddyStatus::Busy, "working", 0.5));
+  CHECK(buddy.emit_tool_status("test", BuddyStatus::Busy, BuddyToolKind::Mcp));
+  CHECK(buddy.emit_tool_status("test", BuddyStatus::Search, BuddyToolKind::Cua));
+  CHECK(!buddy.emit_tool_status("test", BuddyStatus::Done, BuddyToolKind::Cua));
+  CHECK(!buddy.emit_tool_status("test", BuddyStatus::Busy, static_cast<BuddyToolKind>(-1)));
   CHECK(buddy.emit_status("test", BuddyStatus::Idle));
   CHECK(buddy.emit_orav("test", OravPhase::Act));
   CHECK(buddy.emit_orav("test", OravPhase::Verify, false, "failed"));

@@ -124,6 +124,37 @@ fn wait_removed(reader: &BuddyClient, id: &str) {
 }
 
 #[test]
+fn cli_specialist_without_label_preserves_its_role_and_known_actor() {
+    let daemon = Daemon::launch(env!("CARGO_BIN_EXE_agent-buddy-daemon"), "r2-cli");
+    let reader = daemon.connect();
+    let emit = |status: &str, label: Option<&str>| {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_agent-buddy"));
+        cli.args([
+            "emit",
+            "--endpoint",
+            &daemon.endpoint,
+            "--session",
+            "worker",
+            "--status",
+            status,
+            "--role",
+            "rig",
+        ]);
+        if let Some(label) = label {
+            cli.args(["--label", label]);
+        }
+        assert!(cli.status().unwrap().success());
+    };
+    emit("busy", None);
+    assert_eq!(actor(&reader, "worker").role, BuddyRole::Rig);
+    emit("failed", Some("Rig review"));
+    emit("done", None);
+    let preserved = actor(&reader, "worker");
+    assert_eq!(preserved.label, "Rig review");
+    assert_eq!(preserved.status, BuddyStatus::Failed);
+}
+
+#[test]
 fn independent_native_connections_release_only_their_work() {
     let daemon = Daemon::launch(env!("CARGO_BIN_EXE_agent-buddy-daemon"), "ownership");
     let a = daemon.connect();

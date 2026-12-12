@@ -251,9 +251,15 @@ class BuddyClient {
 
   sessionEnd(session) { return typeof session === "string" && this.emit({ type: "session_end", session }); }
 
-  emitStatus(session, status, { detail, progress, target } = {}) {
+  emitStatus(session, status, options = {}) {
+    const { detail, progress, target } = options;
     if (typeof session !== "string" || !isTag(BuddyStatus, status) || (progress !== undefined && !Number.isFinite(progress))) return false;
-    return this.emit({ type: "status", session, status, detail, progress, target });
+    const event = { type: "status", session, status, detail, progress, target };
+    const kind = Object.hasOwn(options, "toolKind") ? options.toolKind : undefined;
+    if (kind === undefined) return this.emit(event);
+    if (!this.isConnected || !session.trim() || (kind !== "mcp" && kind !== "cua") ||
+        (status !== BuddyStatus.BUSY && status !== BuddyStatus.SEARCH)) return false;
+    return this._write({ cmd: "emit", protocol_version: PROTOCOL_VERSION, event, tool_kind: kind });
   }
 
   emitOrav(session, phase, { ok, detail, target } = {}) {

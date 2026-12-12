@@ -1,6 +1,6 @@
 # Choreographed companion recordings
 
-A **choreography** is a JSON file listing timed Agent Buddy v2 events. Playing one drives
+A **choreography** is a JSON file listing timed DCC Buddy v2 events. Playing one drives
 the companion body on an exact, repeatable schedule, so a demo or showcase recording can
 choreograph companion visuals instead of hoping live telemetry happens to look good.
 

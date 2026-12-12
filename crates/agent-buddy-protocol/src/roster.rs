@@ -1,4 +1,4 @@
-//! Canonical Agent Buddy Artist-Role Roster & Color-Family Specification (`voxy.spec.v1`).
+//! Canonical DCC Buddy Artist-Role Roster & Color-Family Specification (`voxy.spec.v1`).
 //!
 //! Provides deterministic role metadata (primary color, 2.5D bevel color, accessory prop,
 //! and Master Commander Crown eligibility) so DCC-MCP Gateway, DCC-CUA, and third-party

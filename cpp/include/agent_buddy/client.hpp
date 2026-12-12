@@ -1,6 +1,6 @@
 #pragma once
 
-// Agent Buddy v2: synchronous, header-only native IPC for C++17 hosts.
+// DCC Buddy v2: synchronous, header-only native IPC for C++17 hosts.
 // Keep connect/write on a worker; never use transport success as the tool result.
 #include <atomic>
 #include <cerrno>
@@ -42,6 +42,7 @@ inline constexpr const char* kDefaultEndpoint = "~/.dcc-mcp/buddy.sock";
 
 enum class BuddyRole { Lead, Model, Rig, Skin, Anim, Param, Lookdev, Code };
 enum class BuddyStatus { Idle, Capture, Search, Busy, Connecting, Done, Failed };
+enum class BuddyToolKind { Mcp, Cua };
 enum class OravPhase { Observe, Reflect, Act, Verify };
 enum class InteractionPhase { Begin, Update, End, Cancel };
 enum class BuddyGesture {
@@ -318,13 +319,14 @@ class BuddyClient {
   }
   bool emit_status(const std::string& session, BuddyStatus status,
                    const std::optional<std::string>& detail_text = {}, std::optional<double> progress = {}) {
-    if (!is_connected() || !detail::valid_session(session) || !to_string(status) ||
-        !detail::valid_text(detail_text) || (progress && (!std::isfinite(*progress) || *progress < 0 || *progress > 1))) return false;
-    auto out = event_builder("status", session);
-    out << R"(,"status":")" << to_string(status) << '"';
-    detail::opt_field(out, "detail", detail_text);
-    if (progress) out << R"(,"progress":)" << *progress;
-    return finish(out);
+    return write_status(session, status, detail_text, progress, {});
+  }
+  // Attribute only an active dispatch. Ordinary tools continue to use emit_status.
+  bool emit_tool_status(const std::string& session, BuddyStatus status, BuddyToolKind kind,
+                        const std::optional<std::string>& detail_text = {}, std::optional<double> progress = {}) {
+    if ((kind != BuddyToolKind::Mcp && kind != BuddyToolKind::Cua) ||
+        (status != BuddyStatus::Busy && status != BuddyStatus::Search)) return false;
+    return write_status(session, status, detail_text, progress, kind);
   }
   bool emit_orav(const std::string& session, OravPhase phase, std::optional<bool> ok = {},
                  const std::optional<std::string>& detail_text = {}) {
@@ -429,9 +431,23 @@ class BuddyClient {
     return out;
   }
   bool finish(std::ostringstream& out) { out << '}'; return write_event(out.str()); }
-  bool write_event(const std::string& event) {
+  bool write_status(const std::string& session, BuddyStatus status,
+                    const std::optional<std::string>& detail_text, std::optional<double> progress,
+                    std::optional<BuddyToolKind> kind) {
+    if (!is_connected() || !detail::valid_session(session) || !to_string(status) ||
+        !detail::valid_text(detail_text) || (progress && (!std::isfinite(*progress) || *progress < 0 || *progress > 1))) return false;
+    auto out = event_builder("status", session);
+    out << R"(,"status":")" << to_string(status) << '"';
+    detail::opt_field(out, "detail", detail_text);
+    if (progress) out << R"(,"progress":)" << *progress;
+    out << '}';
+    return write_event(out.str(), kind);
+  }
+  bool write_event(const std::string& event, std::optional<BuddyToolKind> kind = {}) {
     auto out = detail::json_stream();
-    out << R"({"cmd":"emit","protocol_version":)" << kProtocolVersion << R"(,"event":)" << event << "}\n";
+    out << R"({"cmd":"emit","protocol_version":)" << kProtocolVersion << R"(,"event":)" << event;
+    if (kind) out << R"(,"tool_kind":")" << (*kind == BuddyToolKind::Mcp ? "mcp" : "cua") << '"';
+    out << "}\n";
     const auto frame = out.str();
     return frame.size() <= kMaxFrameBytes && write_all(frame);
   }

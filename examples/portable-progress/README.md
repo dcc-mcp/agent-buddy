@@ -9,7 +9,7 @@ A Node program and an **unmodified filesystem MCP server** copy the same synthet
 
 Each copy starts a v2 session. `status.detail` carries the exact count and unit (e.g. `65536/200000 bytes`); `status.progress` carries a fraction from 0 to 1. `busy` at 1 is **not** verified success. `done` follows independent verification; `failed` retains the last measured count and the operation rethrows its error. A tool failure is not counted. The MCP caller also emits an `orav` event with phase `act` and the allowlisted tool name after each successful call. A whole-file MCP tool does not expose byte-level progress.
 
-The MCP client negotiates over stdio with the [reference filesystem server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem), discovers `read_text_file`, `write_file` and `get_file_info`, then calls them. All files are created under one disposable directory, the server's only allowed root. Set `PORTABLE_PROGRESS_SCRATCH` to an existing directory to choose its parent. File contents and paths go to the filesystem tool to perform the copy, **not** to Agent Buddy.
+The MCP client negotiates over stdio with the [reference filesystem server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem), discovers `read_text_file`, `write_file` and `get_file_info`, then calls them. All files are created under one disposable directory, the server's only allowed root. Set `PORTABLE_PROGRESS_SCRATCH` to an existing directory to choose its parent. File contents and paths go to the filesystem tool to perform the copy, **not** to DCC Buddy.
 
 ## Reproduce
 

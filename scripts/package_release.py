@@ -10,7 +10,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from check_release import check
+from check_release import ROOT, check
 
 
 def sha256(path: Path) -> str:
@@ -19,6 +19,40 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+MOTION = ROOT / "crates/agent-buddy-daemon/studio/portraits/motion"
+CLIPS = {"idle", "thinking", "searching", "executing", "waiting", "speaking",
+         "success", "failed", "mcp", "cua"}
+
+
+def stage_motion(source: Path, destination: Path) -> None:
+    """Ship one shared Windows pack. Only reviewed files enter the archive."""
+    manifest = source / "manifest.json"
+    spec = json.loads(manifest.read_bytes())
+    studio = json.loads((ROOT / "brand/studio-manifest.json").read_bytes())
+    required = {
+        "product": "DCC Buddy", "parent": studio["version"], "format": "webp",
+        "columns": 12, "rows": 10, "cell": 128, "frames": 120, "fps": 60,
+        "layout": "row-major", "durationMs": 2000, "oneShot": ["success", "failed"],
+        "dispatch": ["mcp", "cua"],
+    }
+    if any(spec.get(k) != v for k, v in required.items()):
+        raise ValueError("Unsupported DCC Buddy motion manifest")
+    if set(spec["actors"]) != {"classic", "fold", "chick"}:
+        raise ValueError("Incomplete motion profiles")
+    for actor, poses in spec["actors"].items():
+        if set(poses) != CLIPS:
+            raise ValueError(f"Incomplete motion clips for {actor}")
+        (destination / actor).mkdir(parents=True, exist_ok=True)
+        for clip, entry in poses.items():
+            name = f"{actor}/{clip}.webp"
+            path = destination / name
+            shutil.copy2(source / name, path)
+            if (entry["unique"] != 120 or path.stat().st_size != entry["bytes"]
+                    or path.stat().st_size > 3 * 1024 * 1024 or sha256(path) != entry["sha256"]):
+                raise ValueError(f"Invalid DCC Buddy motion sheet {name}")
+    shutil.copy2(manifest, destination / manifest.name)
 
 
 def main() -> None:
@@ -43,6 +77,9 @@ def main() -> None:
     for doc in ("LICENSE", "README.md"):
         shutil.copy2(doc, stage / doc)
     shutil.copytree("assets", stage / "assets", dirs_exist_ok=True)
+
+    if "windows" in target.split("-"):
+        stage_motion(MOTION, stage / "dcc-buddy-motion")
 
     archive_name = f"agent-buddy-{version}-{target}.{archive_ext}"
     archive_path = dist / archive_name

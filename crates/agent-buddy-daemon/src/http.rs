@@ -163,6 +163,7 @@ async fn handle_health(State(core): State<Arc<DaemonCore>>) -> impl IntoResponse
     Json(serde_json::json!({
         "ok": true,
         "service": "agent-buddy-daemon",
+        "display_name": "DCC Buddy",
         "version": DAEMON_VERSION,
         "protocol_version": PROTOCOL_VERSION,
         "pid": std::process::id(),

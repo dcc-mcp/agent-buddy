@@ -21,7 +21,7 @@ def check_studio(binary):
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("AGENT_BUDDY_", "DCC_BUDDY_", "DCC_CUA_"))}
-        env.update(HOME=home, USERPROFILE=home, CODEX_HOME=home)
+        env.update(HOME=home, USERPROFILE=home, CODEX_HOME=home, DCC_BUDDY_HOME=home)
 
         def skin(*args):
             result = run(binary, "skin", *args, "--json", cwd=home, env=env)
@@ -29,12 +29,36 @@ def check_studio(binary):
             return json.loads(result.stdout)
 
         listed = {entry["id"] for entry in skin("list")}
-        assert skin("show", "active")["skin"]["id"] == "dcc-mcp.voxy.l"
+        def active():
+            return skin("show", "active")
+
+        fresh = active()
+        supported = os.name == "nt"
+        assert fresh["skin"]["id"] == "dcc-mcp.voxy.l"
+        assert fresh["startup"]["portrait"] == supported
+        assert fresh["startup"]["appearance"] == ("default_portrait" if supported else "no_portrait")
+        for value in ("0", "false", "off", "no", "typo"):
+            env["DCC_BUDDY_PORTRAIT"] = value
+            assert not active()["startup"]["portrait"]
+        env.update(DCC_BUDDY_PORTRAIT="auto", DCC_BUDDY_REDUCED_MOTION="1")
+        assert active()["startup"]["portrait"] == supported
+        assert active()["startup"]["reduced_motion_requested"]
+        del env["DCC_BUDDY_PORTRAIT"], env["DCC_BUDDY_REDUCED_MOTION"]
         for key, meta in profiles.items():
             alias = f"voxy:{key}"
             assert alias in listed
             spec = skin("show", alias)
             assert spec["id"] == "dcc-mcp." + meta["id"]
+            assert spec["brand"]["hud_title"] == "DCC Buddy"
+            assert spec["sprites"]["flip_with_gaze"] is False
+            env["DCC_BUDDY_PROFILE"] = key
+            assert active()["startup"]["portrait"] == (supported and "role" not in meta)
+            env.update(DCC_BUDDY_SKIN=alias, DCC_BUDDY_PORTRAIT="1")
+            selected = active()
+            assert selected["skin"]["id"] == spec["id"]
+            assert selected["startup"]["appearance"] == "explicit_skin"
+            assert not selected["startup"]["portrait"]
+            del env["DCC_BUDDY_SKIN"], env["DCC_BUDDY_PORTRAIT"], env["DCC_BUDDY_PROFILE"]
             for pose in ("idle", "look", "work", "happy", "warn"):
                 data = spec["sprites"][pose].split(",", 1)[1]
                 source = (studio / meta["skin"]).with_name(pose + ".png")
@@ -43,6 +67,30 @@ def check_studio(binary):
         assert skin("show", "active")["skin"]["id"] == "dcc-mcp.voxy.c"
         env["AGENT_BUDDY_SKIN"] = "voxy"
         assert skin("show", "active")["skin"]["body_shape"] == "voxy_subd"
+        del env["AGENT_BUDDY_SKIN"], env["AGENT_BUDDY_PROFILE"]
+        env.update(DCC_BUDDY_HOME=home, DCC_BUDDY_PORTRAIT="1")
+        for key in ("classic", "fold", "chick"):
+            env["DCC_BUDDY_PROFILE"] = key
+            selected = active()
+            assert selected["skin"]["id"] == "dcc-mcp." + profiles[key]["id"]
+            assert selected["startup"]["portrait"] == supported
+        env["DCC_CUA_CURSOR_STYLE"] = "classic"
+        assert active()["startup"]["appearance"] == "cursor_style"
+        del env["DCC_CUA_CURSOR_STYLE"]
+        custom_skin = Path(home, "cua-skin.json")
+        custom_skin.write_text(json.dumps({"schema": "dcc-cua.skin.v1", "id": "dcc-mcp.voxy.l",
+                                          "name": "My studio", "body_shape": "orb_bot"}), encoding="utf-8")
+        custom = active()
+        assert custom["skin"]["name"] == "My studio" and not custom["startup"]["portrait"]
+        config = Path(home, "config.json")
+        saved = json.dumps({"schema": "agent-buddy.config.v1", "default_skin": "voxy:rig",
+                            "hud_title": "AGENT BUDDY", "dock": "off", "cursor_scale": 1.25})
+        config.write_text(saved, encoding="utf-8")
+        restored = active()
+        assert restored["explicit"] and restored["skin"]["id"] == "dcc-mcp.voxy.team.rig"
+        assert restored["startup"]["hud_title"] == "DCC Buddy"
+        assert restored["startup"]["dock"] == "off" and restored["startup"]["cursor_scale"] == 1.25
+        assert not restored["startup"]["portrait"] and config.read_text("utf-8") == saved
 
 
 def main():
@@ -69,6 +117,8 @@ def main():
     from agent_buddy import BuddyGesture, SEMANTIC_ACTIONS
     from agent_buddy.choreo import Choreography
     manifest = json.loads(run(a.bin, "manifest").stdout)
+    assert manifest["display_name"] == "DCC Buddy"
+    assert manifest["protocol_version"] == 2 and manifest["enums"]["tool_kind"] == ["mcp", "cua"]
     review = Choreography.from_file(ROOT / "examples/choreography/studio-review.choreo.json")
     for cue in review.cues:
         if cue.event["type"] == "express":

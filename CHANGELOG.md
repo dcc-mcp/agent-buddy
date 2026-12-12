@@ -2,6 +2,8 @@
 
 ## Unreleased — companion interactions, extensibility and choreographed recordings
 
+- DCC Buddy keeps the existing CLI, SDK packages and v2 IPC identifiers. [Personal mode](docs/PERSONAL-ASSISTANTS.md) defaults the Windows lead to an expressive portrait and keeps all seven R2 specialist roles independent. Ordinary execution retains the portrait. Existing skins, still PNGs, explicit cursor styles and restored HUD settings remain available. Use `DCC_BUDDY_PORTRAIT=0` for pet-only mode.
+
 ### Added (work-semantic behaviors)
 - 15 gestures (`run`, `dash`, `brake`, `search`, `code`, `click`, `delete`, `clean`, `tweak`, `keyframe`, `build`, `read`, `oops`, `stretch`, `yawn`) with anime-style squash/stretch, anticipation/overshoot and prop effects.
 - Facing and aim: `emit --at X,Y|--hwnd N`, `target` on `express`/`act` (Python/Node); the body turns toward its target, gesture props/speed lines flip to the correct side, and a marching attention beam with a reticle marks the acted-on point.
@@ -16,7 +18,7 @@
 - **SDK coverage:** Node and C++ gained the previously missing typed helpers (`emitInteraction`, `focus`, `spotlight`, `express`, `say`); C++ also gained an `InteractionPhase` enum.
 - **Schemas:** [`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) and [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json) document both contracts. See [Build your own companion](docs/EXTENSIBILITY.md).
 
-## 0.3.0 — Agent Buddy
+## 0.3.0 — DCC Buddy
 
 - **Install names:** the CLI is `agent-buddy`; the companion service is `agent-buddy-daemon`. Rust crates use the `agent-buddy-` prefix, Python imports `agent_buddy`, Node imports `agent-buddy`, and C++ includes `<agent_buddy/client.hpp>`.
 - **One host-independent contract:** producers send protocol v2 over a local Windows named pipe or Unix socket. A session ID and a status are enough for an ordinary CLI or worker; a DCC name, native window handle and renderer are optional. The HTTP/SSE/WebSocket interface is an observer, not a command channel.

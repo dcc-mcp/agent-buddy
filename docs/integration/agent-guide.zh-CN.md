@@ -1,6 +1,10 @@
-# 把 Agent Buddy 接入现有工具
+# 把 DCC Buddy 接入现有工具
 
-Agent Buddy 是本机执行器的可选状态通道，不是自动化工具本身。命令行脚本、编辑器插件、MCP 工具或普通后台任务都可以上报；不需要安装 DCC、桌面应用、网关或模型服务。在无图形界面环境也能核对状态；只用角色素材时甚至不需要运行 daemon。
+Windows 新配置的主助手默认显示半身像。启动前用 `DCC_BUDDY_PROFILE=classic|fold|chick` 选择小L、小X或小C。普通工具执行时显示执行态立绘。只有执行器已确认正在运行的 MCP 或 CUA 调用，才为 `busy` 或 `search` 携带 `--tool-kind mcp` 或 `--tool-kind cua`。七个专员使用[各自的 R2 造型](../PERSONAL-ASSISTANTS.md#r2-specialists)。
+
+已选皮肤与光标样式优先。设置 `DCC_BUDDY_PORTRAIT=0` 恢复桌宠，取消该变量或改为 `auto` 恢复默认。设置 `DCC_BUDDY_REDUCED_MOTION=1` 保留静态姿态，使用 `--headless` 关闭叠层。运行 `agent-buddy skin show active --json` 查看下次启动的选择和原因。参见[接入契约](../PERSONAL-ASSISTANTS.md)和[离线动效示例](../../examples/personal-assistant/README.md)。
+
+DCC Buddy 是本机执行器的可选状态通道，不是自动化工具本身。命令行脚本、编辑器插件、MCP 工具或普通后台任务都可以上报；不需要安装 DCC、桌面应用、网关或模型服务。在无图形界面环境也能核对状态；只用角色素材时甚至不需要运行 daemon。
 
 ## 第一次验证：不接触桌面
 

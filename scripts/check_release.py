@@ -45,6 +45,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag', help='expected Git tag, e.g. v0.3.0')
     try:
-        print(f'Agent Buddy {check(parser.parse_args().tag)}: release identities agree')
+        print(f'DCC Buddy {check(parser.parse_args().tag)}: release identities agree')
     except ValueError as error:
         parser.exit(1, f'{error}\n')

@@ -996,7 +996,7 @@ impl Drop for ThreadDpiAwareness {
     }
 }
 
-fn system_animation_preference() -> Option<bool> {
+pub(super) fn system_animation_preference() -> Option<bool> {
     let mut enabled = BOOL(1);
     unsafe {
         SystemParametersInfoW(

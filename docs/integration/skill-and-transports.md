@@ -1,4 +1,4 @@
-# Add Agent Buddy to an existing executor
+# Add DCC Buddy to an existing executor
 
 [简体中文](agent-guide.zh-CN.md) · [Daemon quickstart](../USING-DAEMON.md) · [Copyable reporting skill](../../examples/skills/report-agent-work/SKILL.md)
 

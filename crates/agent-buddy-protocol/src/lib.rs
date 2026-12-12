@@ -20,7 +20,7 @@ pub const MAX_FRAME_BYTES: usize = 262_144;
 /// Environment variable that overrides the default IPC endpoint.
 pub const ENV_ENDPOINT: &str = "AGENT_BUDDY_ENDPOINT";
 
-/// Environment variable that disables Agent Buddy IPC (forces headless no-op).
+/// Environment variable that disables DCC Buddy IPC (forces headless no-op).
 pub const ENV_DISABLE: &str = "AGENT_BUDDY_DISABLE";
 
 /// Environment variable that forces `agent-buddy-daemon` to use the zero-GUI headless renderer.
@@ -87,7 +87,7 @@ fn config_env_with(name: &str, read: impl Fn(&str) -> Option<String>) -> Option<
     })
 }
 
-/// Parse a boolean Agent Buddy setting. Blank or unrecognized values mean false.
+/// Parse a boolea DCC Buddy setting. Blank or unrecognized values mean false.
 pub fn config_flag(name: &str) -> bool {
     config_env(name).is_some_and(|v| {
         matches!(
@@ -1041,6 +1041,81 @@ pub struct IpcFrame {
     pub connection_owned: bool,
 }
 
+/// Producer-confirmed tool family, used only to select an overlay body.
+/// A status, role, target, expression or ORAV phase cannot establish this on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Mcp,
+    Cua,
+}
+
+impl std::str::FromStr for ToolKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "mcp" => Ok(Self::Mcp),
+            "cua" => Ok(Self::Cua),
+            _ => Err("expected --tool-kind mcp or cua".into()),
+        }
+    }
+}
+
+/// Optional v2 envelope extension. Keeping this outside BuddyEvent and IpcFrame
+/// preserves existing Rust struct literals, event history and query decoders.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PresentationFrame {
+    #[serde(flatten)]
+    pub frame: IpcFrame,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_tool_kind"
+    )]
+    pub tool_kind: Option<ToolKind>,
+}
+
+// A future or malformed hint still delivers the underlying status, unmarked.
+fn read_tool_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ToolKind>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+impl PresentationFrame {
+    pub fn emit(event: BuddyEvent, connection_owned: bool, tool_kind: Option<ToolKind>) -> Self {
+        Self {
+            frame: IpcFrame {
+                command: BuddyCommand::emit(event),
+                connection_owned,
+            },
+            tool_kind,
+        }
+    }
+
+    /// Only live, explicitly attributed v2 work can dispatch a personal pet.
+    pub fn active_tool(&self) -> Option<ToolKind> {
+        match &self.frame.command {
+            BuddyCommand::Emit {
+                protocol_version: PROTOCOL_VERSION,
+                event:
+                    BuddyEvent::Status {
+                        session,
+                        status: BuddyStatus::Busy | BuddyStatus::Search,
+                        ..
+                    },
+            } if !session.trim().is_empty() => self.tool_kind,
+            _ => None,
+        }
+    }
+
+    pub fn to_jsonl(&self) -> Result<String, serde_json::Error> {
+        let mut line = serde_json::to_string(self)?;
+        line.push('\n');
+        Ok(line)
+    }
+}
+
 impl BuddyCommand {
     /// Wrap a [`BuddyEvent`] into a versioned `Emit` command.
     pub fn emit(event: BuddyEvent) -> Self {
@@ -1066,6 +1141,66 @@ impl BuddyCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_metadata_is_optional_and_old_v2_commands_are_byte_compatible() {
+        let event = BuddyEvent::Status {
+            session: "a".into(),
+            status: BuddyStatus::Busy,
+            detail: Some("cua".into()),
+            progress: None,
+            target: None,
+        };
+        let plain = BuddyCommand::emit(event.clone());
+        let legacy = plain.to_jsonl().unwrap();
+        assert_eq!(
+            PresentationFrame::emit(event.clone(), false, None)
+                .to_jsonl()
+                .unwrap(),
+            legacy
+        );
+        assert_eq!(
+            serde_json::from_str::<PresentationFrame>(&legacy)
+                .unwrap()
+                .active_tool(),
+            None
+        );
+        for kind in [ToolKind::Cua, ToolKind::Mcp] {
+            let line = PresentationFrame::emit(event.clone(), false, Some(kind))
+                .to_jsonl()
+                .unwrap();
+            let current: PresentationFrame = serde_json::from_str(&line).unwrap();
+            assert_eq!(current.active_tool(), Some(kind));
+            assert_eq!(BuddyCommand::from_jsonl(&line).unwrap(), plain);
+            assert_eq!(
+                serde_json::from_str::<IpcFrame>(&line).unwrap().command,
+                plain
+            );
+        }
+        for hint in [
+            serde_json::json!("unknown"),
+            serde_json::json!(true),
+            serde_json::json!({"name":"cua"}),
+        ] {
+            let mut raw = serde_json::to_value(&plain).unwrap();
+            raw["tool_kind"] = hint;
+            let read: PresentationFrame = serde_json::from_value(raw).unwrap();
+            assert_eq!(read.active_tool(), None);
+            assert_eq!(read.frame.command, plain);
+        }
+        let mut raw = serde_json::to_value(&plain).unwrap();
+        raw["event"]["tool_kind"] = "mcp".into();
+        assert!(serde_json::from_value::<PresentationFrame>(raw.clone())
+            .unwrap()
+            .active_tool()
+            .is_none());
+        raw["tool_kind"] = "mcp".into();
+        raw["protocol_version"] = 3.into();
+        assert!(serde_json::from_value::<PresentationFrame>(raw)
+            .unwrap()
+            .active_tool()
+            .is_none());
+    }
 
     #[test]
     fn default_endpoint_matches_platform() {

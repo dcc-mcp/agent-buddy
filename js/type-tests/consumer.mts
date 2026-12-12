@@ -7,6 +7,10 @@ async function consume(): Promise<void> {
   client.sessionStart('s');
   client.sessionStart('s', role, 'Label');
   client.emitStatus('s', BuddyStatus.BUSY, { detail: 'step', progress: 0.2 });
+  client.emitStatus('s', BuddyStatus.BUSY, { toolKind: 'mcp' });
+  client.emitStatus('s', BuddyStatus.SEARCH, { toolKind: 'cua' });
+  // @ts-expect-error A generic command uses an ordinary status, without tool attribution.
+  client.emitStatus('s', BuddyStatus.BUSY, { toolKind: 'command' });
   client.emitOrav('s', OravPhase.ACT);
   const event: BuddyEvent = { type: 'focus', target: {}, session: 's' };
   client.emit(event);

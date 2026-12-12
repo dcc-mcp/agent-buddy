@@ -574,7 +574,7 @@ pub struct SwarmSkinBrand {
     /// Short tagline rendered beside the organization name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tagline: Option<String>,
-    /// Overrides the default `AGENT BUDDY` HUD pill prefix.
+    /// Overrides the default `DCC Buddy` HUD pill prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hud_title: Option<String>,
     /// Bounded `data:image/png;base64,...` or safe relative `.png` brand mark.
@@ -1413,7 +1413,7 @@ impl SwarmSkinSpec {
         }
     }
 
-    /// Parse and normalize an Agent Buddy or legacy CUA/Buddy v1 skin.
+    /// Parse and normalize a DCC Buddy or legacy CUA/Buddy v1 skin.
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self =
             serde_json::from_str(raw).map_err(|e| format!("invalid skin json: {e}"))?;
@@ -1566,12 +1566,7 @@ impl SwarmSkinSpec {
             .take()
             .map(|v| sanitize_display_text(&v, MAX_BRAND_TEXT_CHARS))
             .filter(|v| !v.is_empty());
-        self.brand.hud_title = self
-            .brand
-            .hud_title
-            .take()
-            .map(|v| sanitize_display_text(&v, MAX_HUD_TEXT_CHARS))
-            .filter(|v| !v.is_empty());
+        self.brand.hud_title = normalized_hud_title(self.brand.hud_title.as_deref());
         self.brand.homepage = self
             .brand
             .homepage
@@ -2031,11 +2026,7 @@ impl SwarmOverlaySettings {
             .map(|value| sanitize_display_text(value, MAX_AGENT_ID_CHARS))
             .filter(|value| !value.is_empty());
         self.skin = self.skin.map(SwarmSkinSpec::normalized);
-        self.hud_title = self
-            .hud_title
-            .as_deref()
-            .map(|value| sanitize_display_text(value, MAX_HUD_TEXT_CHARS))
-            .filter(|value| !value.is_empty());
+        self.hud_title = normalized_hud_title(self.hud_title.as_deref());
         self.metrics_text = self
             .metrics_text
             .as_deref()
@@ -2121,7 +2112,7 @@ impl Default for SwarmCuaConfig {
 }
 
 impl SwarmCuaConfig {
-    /// Parse an Agent Buddy or legacy CUA/Buddy v1 config, validating bounded fields.
+    /// Parse a DCC Buddy or legacy CUA/Buddy v1 config, validating bounded fields.
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self = serde_json::from_str(raw)
             .map_err(|err| format!("invalid dcc-cua config JSON: {err}"))?;
@@ -2175,11 +2166,7 @@ impl SwarmCuaConfig {
         self.reference_height = self
             .reference_height
             .map(|h| h.clamp(MIN_REFERENCE_HEIGHT, MAX_REFERENCE_HEIGHT));
-        self.hud_title = self
-            .hud_title
-            .as_deref()
-            .map(|value| sanitize_display_text(value, MAX_HUD_TEXT_CHARS))
-            .filter(|value| !value.is_empty());
+        self.hud_title = normalized_hud_title(self.hud_title.as_deref());
         self
     }
 
@@ -2398,6 +2385,30 @@ pub enum SwarmCursorCommand {
 pub enum SwarmControlVerb {
     Clear,
     Quit,
+}
+
+/// Migrate only exact old product captions on read, including saved overlay
+/// settings and previously exported Studio packs. User titles stay intact.
+fn normalized_hud_title(raw: Option<&str>) -> Option<String> {
+    let title = sanitize_display_text(raw?, MAX_HUD_TEXT_CHARS);
+    if title.is_empty() {
+        return None;
+    }
+    if [
+        "Agent Buddy",
+        "DCC Buddy",
+        "DCC Body",
+        "DCC Assistant",
+        "DCC-MCP Buddy",
+        "DCC-MCP Body",
+        "DCC-MCP Assistant",
+    ]
+    .iter()
+    .any(|name| title.eq_ignore_ascii_case(name))
+    {
+        return Some("DCC Buddy".into());
+    }
+    Some(title)
 }
 
 /// Sanitize user/agent display text by stripping control and bidi override chars.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dcc-mcp/agent-buddy/docs/schemas/agent-buddy-skin-v1.schema.json",
-  "title": "Agent Buddy companion skin pack",
+  "title": "DCC Buddy companion skin pack",
   "description": "Declarative companion skin. Every object field is optional and defaults to the built-in Voxy pack, so a partial pack is valid. All bounds are enforced fail-closed by SwarmSkinSpec::normalized(); out-of-range numbers are clamped and unsafe sources are dropped rather than rejecting the pack.",
   "type": "object",
   "required": ["id", "name"],

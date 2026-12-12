@@ -1,6 +1,8 @@
-# Using Agent Buddy
+# Using DCC Buddy
 
-Agent Buddy reports what a local executor is doing. A shell command, background worker, editor extension or MCP tool can all be producers; none requires a DCC host, plugin, gateway, API key or desktop. The optional native overlay and read-only viewers consume the same per-session state. They do not run the underlying task.
+For the Windows companion, see [personal assistants, explicit pet skins and typed tool dispatch](PERSONAL-ASSISTANTS.md). The CLI and wire service retain their `agent-buddy` identifiers.
+
+DCC Buddy reports what a local executor is doing. A shell command, background worker, editor extension or MCP tool can all be producers; none requires a DCC host, plugin, gateway, API key or desktop. The optional native overlay and read-only viewers consume the same per-session state. They do not run the underlying task.
 
 ## First run: a private headless session
 
@@ -52,7 +54,7 @@ Default `status` and `ensure` verify a discovered service with a protocol v2 Pin
 
 ### Optional settings
 
-Use the `AGENT_BUDDY_*` spelling for new configuration. For supported environment settings the first nonblank spelling wins: `AGENT_BUDDY_*`, then the public v0.2.2 `DCC_BUDDY_*` spelling, then the default. These are aliases for configuration, not extra listeners.
+The default Windows lead uses a portrait. Set `DCC_BUDDY_PORTRAIT=0` for the previous pet overlay or `DCC_BUDDY_REDUCED_MOTION=1` for still PNG bodies. Existing explicit skins and cursor styles retain priority. For shared settings the first nonblank `AGENT_BUDDY_*` value still takes priority over its `DCC_BUDDY_*` alias. Both refer to the same service.
 
 - `AGENT_BUDDY_DISABLE=1` disables SDK reporting. Offline or disabled reporting must not fail the business task.
 - `--headless` / `AGENT_BUDDY_HEADLESS=1` suppresses the daemon's GUI. This is separate from disabling emission.

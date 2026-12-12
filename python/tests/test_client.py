@@ -163,6 +163,22 @@ class TestBuddyClientV2(unittest.TestCase):
         self.assertIsNone(t.app)
         self.assertEqual(t.label, "Viewport")
 
+    def test_tool_metadata_is_optional_and_limited_to_real_work(self) -> None:
+        emit_t = _MockTransport()
+        kind = agent_buddy.BuddyToolKind
+        with BuddyClient(endpoint="mock://buddy", emit_transport=emit_t, sync_transport=_MockTransport()) as client:
+            self.assertTrue(client.emit_status("job", "busy", detail="mcp__tool__run"))
+            self.assertTrue(client.emit_status("job", "busy", tool_kind=kind.MCP))
+            self.assertTrue(client.session("job").search(tool_kind=kind.CUA))
+            self.assertFalse(client.emit_status("job", "failed", tool_kind=kind.CUA))
+            self.assertFalse(client.emit_status("job", "busy", tool_kind="unknown"))
+            self.assertFalse(client.emit_status("  ", "busy", tool_kind=kind.MCP))
+            self.assertTrue(client.flush())
+        frames = [json.loads(line) for line in emit_t.frames]
+        self.assertEqual([frame.get("tool_kind") for frame in frames], [None, "mcp", "cua"])
+        self.assertTrue(all(frame["protocol_version"] == 2 and "tool_kind" not in frame["event"]
+                            for frame in frames))
+
     def test_connected_v2_events_query_ping_and_yield_roundtrip(self) -> None:
         emit_t = _MockTransport()
         yield_ack = json.dumps({"token": 1, "yielded": True, "elapsed_ms": 3}) + "\n"

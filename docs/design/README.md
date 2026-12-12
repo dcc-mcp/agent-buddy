@@ -1,4 +1,6 @@
-# Voxy 家族 · Agent 实现手册
+# DCC Buddy · Voxy 旧版矢量实现手册
+
+当前版本请先看 [Studio 角色与动作](../PERSONAL-ASSISTANTS.md) 和[三位助手的逐场景示例](../../examples/personal-assistant/README.md)。小L、方糖对应 `classic`，小X、折角团对应 `fold`，小C 对应 `chick`。以下内容只适用于旧版矢量素材与离线工具。
 
 **设计标准 1.0 · 适用对象：实现桌面挂件、DCC 视口叠层或浏览器伴随角色的 Agent。** 本手册把经典方糖 `classic` 与折角团 `fold` 定为同一角色的两种画法。没有指定外观时沿用 `classic`；选择 `fold` 不改变工种、目标、输入次序或验收条件。这里定义的是**设计参考契约**，不是可安装的 skin、IPC 新版本或已交付的原生渲染器。
 

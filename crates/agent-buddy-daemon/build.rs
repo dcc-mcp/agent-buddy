@@ -104,11 +104,11 @@ fn main() {
         println!("cargo:rerun-if-changed={icon}");
         winresource::WindowsResource::new()
             .set_icon(icon)
-            .set("ProductName", "Agent Buddy")
-            .set("FileDescription", "Agent Buddy")
+            .set("ProductName", "DCC Buddy")
+            .set("FileDescription", "DCC Buddy")
             .set("CompanyName", "DCC-MCP")
             .compile()
-            .expect("embed Agent Buddy icon and version metadata");
+            .expect("embed DCC Buddy icon and version metadata");
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let source = "src/renderer/macos_frame.m";

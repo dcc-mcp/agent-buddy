@@ -1,4 +1,4 @@
-# Check barcodes with optional Agent Buddy reporting
+# Check barcodes with optional DCC Buddy reporting
 
 The [POSIX sh](checksums.sh) and [PowerShell 7+](checksums.ps1) scripts check EAN-13 check digits. No SDK, daemon, network client or desktop application is required. Neither script searches for or starts a service.
 

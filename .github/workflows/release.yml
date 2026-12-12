@@ -278,12 +278,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          name: Agent Buddy ${{ inputs.tag || github.ref_name }}
+          name: DCC Buddy ${{ inputs.tag || github.ref_name }}
           files: artifacts/*
           fail_on_unmatched_files: true
           draft: false
           body: |
-            Agent Buddy speaks protocol v2. Download the archive for your OS, verify its SHA-256, then run `agent-buddy daemon --headless` and `agent-buddy status --json` from a second terminal.
+            DCC Buddy speaks protocol v2. Download the archive for your OS, verify its SHA-256, then run `agent-buddy daemon --headless` and `agent-buddy status --json` from a second terminal.
 
             The Python wheel and npm tarball below install directly with `pip` and `npm`. Rust packages are `agent-buddy-client`, `agent-buddy-protocol`, and `agent-buddy-daemon`; C++ headers are in the source tag.
 

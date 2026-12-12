@@ -1,6 +1,8 @@
 //! Deterministic RFC-0002 §3.2 state-machine reducer for `agent-buddy-daemon`.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+use agent_buddy_protocol::ToolKind;
 
 use agent_buddy_protocol::{
     BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_DONE_DECAY_MS, DEFAULT_EXPRESSION_TTL_MS,
@@ -40,9 +42,48 @@ impl Default for ReducerConfig {
     }
 }
 
+/// Local presentation metadata follows the elected work claim. It never enters
+/// query snapshots, event history, HTTP streams or the work-status election.
+#[derive(Debug, Default, Clone)]
+pub struct PresentationContext {
+    pub owners: HashSet<String>,
+    pub tools: HashMap<String, ToolKind>,
+    pub(crate) superseded_phases: HashSet<String>,
+}
+
+impl PresentationContext {
+    /// v2 reports the last observed ORAV phase even across status updates.
+    /// A subsequent execution must not inherit a previous wait or success.
+    pub(crate) fn for_overlay<'a>(
+        &self,
+        source: &'a DaemonSnapshot,
+    ) -> std::borrow::Cow<'a, DaemonSnapshot> {
+        use std::borrow::Cow;
+        if self.superseded_phases.is_empty() {
+            return Cow::Borrowed(source);
+        }
+        let mut display = source.clone();
+        for session in &mut display.sessions {
+            if self.superseded_phases.contains(&session.session) {
+                session.orav_phase = None;
+                session.orav_ok = None;
+            }
+        }
+        Cow::Owned(display)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveTool {
+    kind: ToolKind,
+    expires_at_ms: u64,
+}
+
 #[derive(Debug, Clone)]
 struct SessionRecord {
     snapshot: SessionSnapshot,
+    active_tool: Option<ActiveTool>,
+    phase_superseded: bool,
     decay_at_ms: Option<u64>,
     tracked_pid: Option<(u32, bool)>,
     last_pid_check_ms: u64,
@@ -68,6 +109,8 @@ struct Actor {
 impl Actor {
     fn new(session: &str, owner: Owner, now: u64) -> Self {
         let record = SessionRecord {
+            active_tool: None,
+            phase_superseded: false,
             snapshot: SessionSnapshot {
                 session: session.to_owned(),
                 role: BuddyRole::Lead,
@@ -100,10 +143,14 @@ impl Actor {
     }
 
     fn visible(&self) -> &SessionSnapshot {
+        &self.visible_record().snapshot
+    }
+
+    fn visible_record(&self) -> &SessionRecord {
         self.work
             .values()
-            .map(|r| &r.snapshot)
-            .max_by_key(|s| {
+            .max_by_key(|rec| {
+                let s = &rec.snapshot;
                 let active = matches!(
                     s.status,
                     BuddyStatus::Busy
@@ -208,6 +255,8 @@ impl Actor {
             owner,
             SessionRecord {
                 snapshot,
+                active_tool: None,
+                phase_superseded: false,
                 decay_at_ms: None,
                 tracked_pid: None,
                 last_pid_check_ms: now,
@@ -228,6 +277,10 @@ impl Actor {
         now: u64,
     ) {
         self.ensure_work(owner, now);
+        self.work
+            .get_mut(&owner)
+            .expect("claimed session")
+            .active_tool = None;
         if owner.is_none() {
             let rec = self.work.get_mut(&owner).expect("detached work exists");
             reset_session_to_idle(&mut rec.snapshot, now);
@@ -268,6 +321,8 @@ impl Actor {
             }
             if old.pid != target.pid || (old.hwnd.is_some() && old.hwnd != target.hwnd) {
                 rec.snapshot.active_interaction = None;
+                rec.active_tool = None;
+                rec.phase_superseded = true;
                 rec.focus = None;
             }
         }
@@ -413,6 +468,23 @@ impl BuddyReducer {
             .filter(|a| a.work.keys().any(Option::is_some))
             .map(|a| a.session.clone())
             .collect()
+    }
+
+    pub(crate) fn presentation_context(&self) -> PresentationContext {
+        let mut context = PresentationContext {
+            owners: self.owned_sessions(),
+            ..Default::default()
+        };
+        for actor in self.sessions.values() {
+            let rec = actor.visible_record();
+            if let Some(tool) = rec.active_tool {
+                context.tools.insert(actor.session.clone(), tool.kind);
+            }
+            if rec.phase_superseded && rec.snapshot.orav_phase.is_some() {
+                context.superseded_phases.insert(actor.session.clone());
+            }
+        }
+        context
     }
 
     pub fn role_for_session(&self, session: &str) -> BuddyRole {
@@ -586,6 +658,15 @@ impl BuddyReducer {
                     reset_session_to_idle(&mut rec.snapshot, now_ms);
                     changed = true;
                 }
+                // Even owned connections may remain alive indefinitely. Only another
+                // marked status renews the presentation lease, never a cue or a ping.
+                if let Some(tool) = rec.active_tool
+                    && (!matches!(rec.snapshot.status, BuddyStatus::Busy | BuddyStatus::Search)
+                        || now_ms >= tool.expires_at_ms)
+                {
+                    rec.active_tool = None;
+                    changed = true;
+                }
                 if let Some(ref inter) = rec.snapshot.active_interaction
                     && now_ms
                         >= inter
@@ -593,6 +674,12 @@ impl BuddyReducer {
                             .saturating_add(self.config.interaction_ttl_ms)
                 {
                     rec.snapshot.active_interaction = None;
+                    if rec
+                        .active_tool
+                        .is_some_and(|tool| tool.kind == ToolKind::Cua)
+                    {
+                        rec.active_tool = None;
+                    }
                     rec.snapshot.updated_at_ms = now_ms;
                     changed = true;
                 }
@@ -636,6 +723,16 @@ impl BuddyReducer {
         event: BuddyEvent,
         owner: Owner,
         now_ms: u64,
+    ) -> (TimestampedBuddyEvent, bool) {
+        self.reduce_presented(event, owner, now_ms, None)
+    }
+
+    pub(crate) fn reduce_presented(
+        &mut self,
+        event: BuddyEvent,
+        owner: Owner,
+        now_ms: u64,
+        tool_kind: Option<ToolKind>,
     ) -> (TimestampedBuddyEvent, bool) {
         self.tick(now_ms);
         self.seq = self.seq.saturating_add(1);
@@ -708,6 +805,15 @@ impl BuddyReducer {
                 }
                 let config = self.config;
                 let seq = self.seq;
+                // A detached idle can be rejected by the v2 priority rules. It
+                // must still revoke that producer's earlier dispatch.
+                if matches!(update, BuddyEvent::Status { .. })
+                    && let Some(rec) = self
+                        .actor_mut(session)
+                        .and_then(|actor| actor.work.get_mut(&owner))
+                {
+                    rec.active_tool = None;
+                }
                 if let Some(actor) = self.actor_mut(session).filter(|actor| {
                     actor.work.get(&owner).is_some_and(|rec| match &update {
                         BuddyEvent::Status { status, .. } => {
@@ -752,6 +858,16 @@ impl BuddyReducer {
                                 }
                             }
                             apply_status_update(rec, status, detail, progress, now_ms, &config);
+                            if matches!(status, BuddyStatus::Busy | BuddyStatus::Search) {
+                                // Spawn staggering can move the status clock forward. It
+                                // cannot extend a producer's actual tool attribution.
+                                rec.active_tool = tool_kind.map(|kind| ActiveTool {
+                                    kind,
+                                    expires_at_ms: now_ms
+                                        .saturating_add(DEFAULT_ACTIVE_STATUS_TTL_MS),
+                                });
+                                rec.phase_superseded = true;
+                            }
                             // Only real work-status updates renew the fail-safe deadline.
                             rec.status_updated_at_ms = now_ms;
                             // Real telemetry takes ownership away from a cue-only record.
@@ -775,7 +891,13 @@ impl BuddyReducer {
                                     });
                                 }
                                 InteractionPhase::End | InteractionPhase::Cancel => {
-                                    rec.snapshot.active_interaction = None
+                                    rec.snapshot.active_interaction = None;
+                                    if rec
+                                        .active_tool
+                                        .is_some_and(|tool| tool.kind == ToolKind::Cua)
+                                    {
+                                        rec.active_tool = None;
+                                    }
                                 }
                             }
                         }
@@ -784,6 +906,10 @@ impl BuddyReducer {
                         } => {
                             rec.snapshot.orav_phase = Some(phase);
                             rec.snapshot.orav_ok = ok;
+                            rec.phase_superseded = false;
+                            if phase != agent_buddy_protocol::OravPhase::Act {
+                                rec.active_tool = None;
+                            }
                             if detail.is_some() {
                                 rec.snapshot.detail = detail;
                             }
@@ -1557,6 +1683,110 @@ mod tests {
             owner,
             at,
         );
+    }
+
+    #[test]
+    fn tool_lease_follows_the_elected_producer_and_expires_even_when_owned() {
+        let mut r = BuddyReducer::default();
+        let busy = || BuddyEvent::Status {
+            session: "worker".into(),
+            status: BuddyStatus::Busy,
+            detail: Some("MCP CUA".into()),
+            progress: None,
+            target: None,
+        };
+        let selected = |r: &BuddyReducer| r.presentation_context().tools.get("worker").copied();
+        claim(&mut r, "worker", Some(1), "First", None, 0);
+        claim(&mut r, "worker", Some(2), "Second", None, 1);
+        r.reduce_presented(busy(), Some(1), 2, Some(ToolKind::Mcp));
+        assert_eq!(selected(&r), Some(ToolKind::Mcp));
+        r.reduce(busy(), Some(2), 3);
+        assert_eq!(selected(&r), None);
+        r.reduce_presented(busy(), Some(2), 4, Some(ToolKind::Cua));
+        assert_eq!(selected(&r), Some(ToolKind::Cua));
+        assert!(r.abandon(2, 5));
+        assert_eq!(selected(&r), Some(ToolKind::Mcp));
+        r.reduce(
+            BuddyEvent::Express {
+                session: "worker".into(),
+                gesture: agent_buddy_protocol::BuddyGesture::Think,
+                text: Some("mcp".into()),
+                ttl_ms: Some(1000),
+                target: None,
+            },
+            Some(1),
+            DEFAULT_ACTIVE_STATUS_TTL_MS,
+        );
+        r.tick_for_query(DEFAULT_ACTIVE_STATUS_TTL_MS + 2);
+        assert!(r.take_replan_due());
+        assert_eq!(selected(&r), None);
+        assert_eq!(
+            r.snapshot(13_000, None).sessions[0].status,
+            BuddyStatus::Busy
+        );
+        r.reduce_presented(busy(), Some(1), 14_000, Some(ToolKind::Mcp));
+        r.reduce(
+            BuddyEvent::Orav {
+                session: "worker".into(),
+                phase: agent_buddy_protocol::OravPhase::Verify,
+                ok: None,
+                detail: None,
+                target: None,
+            },
+            Some(1),
+            14_001,
+        );
+        assert_eq!(selected(&r), None);
+        r.reduce_presented(busy(), Some(1), 14_002, Some(ToolKind::Cua));
+        r.reduce(busy(), Some(1), 14_003);
+        assert_eq!(selected(&r), None);
+        assert!(r.abandon(1, 14_004));
+        assert!(r.presentation_context().tools.is_empty());
+    }
+
+    #[test]
+    fn queued_actor_cannot_renew_an_expired_tool_when_it_becomes_visible() {
+        let mut r = BuddyReducer::new(ReducerConfig {
+            spawn_stagger_ms: DEFAULT_ACTIVE_STATUS_TTL_MS + 100,
+            ..Default::default()
+        });
+        claim(&mut r, "first", Some(1), "First", None, 0);
+        claim(&mut r, "queued", Some(2), "Queued", None, 1);
+        r.reduce_presented(
+            BuddyEvent::Status {
+                session: "queued".into(),
+                status: BuddyStatus::Busy,
+                detail: None,
+                progress: None,
+                target: None,
+            },
+            Some(2),
+            2,
+            Some(ToolKind::Mcp),
+        );
+        r.tick(DEFAULT_ACTIVE_STATUS_TTL_MS + 101);
+        assert_eq!(
+            r.snapshot(13_000, Some("queued")).sessions[0].status,
+            BuddyStatus::Busy
+        );
+        assert!(r.presentation_context().tools.is_empty());
+    }
+
+    #[test]
+    fn detached_idle_revokes_a_tool_even_when_v2_retains_busy() {
+        let mut r = BuddyReducer::default();
+        let status = |status| BuddyEvent::Status {
+            session: "worker".into(),
+            status,
+            detail: None,
+            progress: None,
+            target: None,
+        };
+        r.reduce_presented(status(BuddyStatus::Busy), None, 0, Some(ToolKind::Cua));
+        assert_eq!(r.presentation_context().tools.len(), 1);
+        r.apply_event(status(BuddyStatus::Idle), 1);
+        assert!(r.presentation_context().tools.is_empty());
+        assert_eq!(r.snapshot(1, None).sessions[0].status, BuddyStatus::Busy);
     }
 
     #[test]

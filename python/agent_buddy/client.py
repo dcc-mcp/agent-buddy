@@ -1,4 +1,4 @@
-"""Zero-dependency cross-platform Python IPC SDK for Agent Buddy (RFC-0002 v2+).
+"""Zero-dependency cross-platform Python IPC SDK for DCC Buddy (RFC-0002 v2+).
 
 For CLI tools, desktop apps, agent frameworks and creative hosts. Fire-and-forget
 events use a bounded queue and a background writer; no GUI or framework imports.
@@ -52,6 +52,13 @@ class BuddyRole(str, enum.Enum):
     PARAM = "param"
     LOOKDEV = "lookdev"
     CODE = "code"
+
+
+class BuddyToolKind(str, enum.Enum):
+    """Confirmed running tool families. This is optional emit metadata."""
+
+    MCP = "mcp"
+    CUA = "cua"
 
 
 class BuddyStatus(str, enum.Enum):
@@ -1355,9 +1362,12 @@ class BuddySession:
         detail: Optional[str] = None,
         progress: Optional[float] = None,
         target: Optional[TargetLike] = None,
+        tool_kind: Optional[BuddyToolKind] = None,
     ) -> bool:
         st_val = status.value if isinstance(status, BuddyStatus) else str(status)
         if st_val in (BuddyStatus.DONE.value, BuddyStatus.FAILED.value):
+            if tool_kind is not None:
+                return False
             self._terminal_emitted = True
         return self._client.emit_status(
             self.session_id,
@@ -1365,6 +1375,7 @@ class BuddySession:
             detail=detail,
             progress=progress,
             target=self._resolve_target(target),
+            tool_kind=tool_kind,
         )
 
     def busy(
@@ -1373,16 +1384,18 @@ class BuddySession:
         *,
         progress: Optional[float] = None,
         target: Optional[TargetLike] = None,
+        tool_kind: Optional[BuddyToolKind] = None,
     ) -> bool:
-        return self.status(BuddyStatus.BUSY, detail=detail, progress=progress, target=target)
+        return self.status(BuddyStatus.BUSY, detail=detail, progress=progress, target=target, tool_kind=tool_kind)
 
     def search(
         self,
         detail: Optional[str] = None,
         *,
         target: Optional[TargetLike] = None,
+        tool_kind: Optional[BuddyToolKind] = None,
     ) -> bool:
-        return self.status(BuddyStatus.SEARCH, detail=detail, target=target)
+        return self.status(BuddyStatus.SEARCH, detail=detail, target=target, tool_kind=tool_kind)
 
     def capture(
         self,
@@ -1888,6 +1901,9 @@ class BuddyClient:
 
     def emit(self, event: Dict[str, Any]) -> bool:
         """Fire-and-forget event emit. Never blocks or raises."""
+        return self._emit_frame(event)
+
+    def _emit_frame(self, event: Dict[str, Any], tool_kind: Optional[BuddyToolKind] = None) -> bool:
         q = self._queue
         if not self._connected or q is None:
             self._maybe_schedule_reconnect()
@@ -1897,6 +1913,8 @@ class BuddyClient:
             "protocol_version": PROTOCOL_VERSION,
             "event": event,
         }
+        if tool_kind is not None:
+            payload["tool_kind"] = tool_kind.value
         try:
             frame = json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n"
         except (TypeError, ValueError):
@@ -2024,11 +2042,17 @@ class BuddyClient:
         detail: Optional[str] = None,
         progress: Optional[float] = None,
         target: Optional[TargetLike] = None,
+        tool_kind: Optional[BuddyToolKind] = None,
     ) -> bool:
         if not self._connected:
             self._maybe_schedule_reconnect()
             return False
         status_val = status.value if isinstance(status, BuddyStatus) else str(status)
+        if tool_kind is not None and (
+            not isinstance(tool_kind, BuddyToolKind) or status_val not in ("busy", "search")
+            or not isinstance(session, str) or not session.strip()
+        ):
+            return False
         event: Dict[str, Any] = {
             "type": "status",
             "session": session,
@@ -2043,7 +2067,7 @@ class BuddyClient:
         t_dict = _target_to_dict(target)
         if t_dict is not None:
             event["target"] = t_dict
-        return self.emit(event)
+        return self.emit(event) if tool_kind is None else self._emit_frame(event, tool_kind)
 
     def emit_interaction(
         self,
@@ -2760,9 +2784,10 @@ def emit_status(
     detail: Optional[str] = None,
     progress: Optional[float] = None,
     target: Optional[TargetLike] = None,
+    tool_kind: Optional[BuddyToolKind] = None,
 ) -> bool:
     return get_client().emit_status(
-        session, status, detail=detail, progress=progress, target=target
+        session, status, detail=detail, progress=progress, target=target, tool_kind=tool_kind
     )
 
 
@@ -3055,6 +3080,7 @@ __all__ = [
     "BuddyRole",
     "BuddySession",
     "BuddyStatus",
+    "BuddyToolKind",
     "CoordSpace",
     "DaemonSnapshot",
     "DEFAULT_ENDPOINT",
