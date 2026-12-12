@@ -43,6 +43,7 @@ pub(crate) struct DecodedSprite {
 #[cfg(any(windows, test))]
 #[derive(Debug, Default)]
 pub(crate) struct SpriteCache {
+    pub(super) studio: Option<&'static super::studio::Pack>,
     entries: HashMap<String, DecodedSprite>,
     atlas: Option<DecodedSprite>,
 }
@@ -53,6 +54,10 @@ impl SpriteCache {
     pub(crate) fn sync_for_skin(&mut self, skin: &SwarmSkinSpec) {
         self.entries.clear();
         self.atlas = None;
+        self.studio = super::studio::Pack::prepare(skin);
+        if self.studio.is_some() {
+            return;
+        }
         if let Some(sprites) = skin.sprites.as_ref() {
             for src in [
                 sprites.idle.as_deref(),
@@ -89,6 +94,9 @@ impl SpriteCache {
         skin: &SwarmSkinSpec,
         mood: SwarmGoopMood,
     ) -> Option<&DecodedSprite> {
+        if let Some(pack) = self.studio {
+            return pack.frame(mood);
+        }
         let sprites = skin.sprites.as_ref()?;
         if let Some(src) = sprites.source_for_mood(mood)
             && let Some(decoded) = self.entries.get(src)

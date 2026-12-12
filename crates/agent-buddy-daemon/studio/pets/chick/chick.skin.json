@@ -1,0 +1,26 @@
+{
+  "schema": "agent-buddy.skin.v1",
+  "id": "dcc-mcp.voxy.c",
+  "name": "小C",
+  "author": "DCC-MCP",
+  "version": "0.2.0-rc.1",
+  "body_shape": "custom_sprite",
+  "palette": {
+    "primary": "#FFD258",
+    "secondary": "#465785",
+    "accent": "#E9AD55"
+  },
+  "sprites": {
+    "idle": "idle.png",
+    "look": "look.png",
+    "work": "work.png",
+    "happy": "happy.png",
+    "warn": "warn.png",
+    "flip_with_gaze": false,
+    "scale": 1
+  },
+  "brand": {
+    "organization": "DCC-MCP",
+    "hud_title": "AGENT BUDDY"
+  }
+}

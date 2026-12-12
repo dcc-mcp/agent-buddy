@@ -4,20 +4,52 @@
 python scripts/test_skins_cli.py --bin target/debug/agent-buddy-daemon
 No GUI, network or installation required.
 """
-import argparse, json, subprocess, sys, tempfile
+import argparse, base64, json, os, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(binary, *args):
-    return subprocess.run([binary, *args], capture_output=True, text=True, timeout=30)
+def run(binary, *args, **kwargs):
+    return subprocess.run([binary, *args], capture_output=True, encoding="utf-8", timeout=30, **kwargs)
+
+
+def check_studio(binary):
+    studio = ROOT / "crates" / "agent-buddy-daemon" / "studio"
+    profiles = json.loads((studio / "system.json").read_bytes())["profiles"]
+    binary = str(Path(binary).resolve())
+    with tempfile.TemporaryDirectory() as home:
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("AGENT_BUDDY_", "DCC_BUDDY_", "DCC_CUA_"))}
+        env.update(HOME=home, USERPROFILE=home, CODEX_HOME=home)
+
+        def skin(*args):
+            result = run(binary, "skin", *args, "--json", cwd=home, env=env)
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
+
+        listed = {entry["id"] for entry in skin("list")}
+        assert skin("show", "active")["skin"]["id"] == "dcc-mcp.voxy.l"
+        for key, meta in profiles.items():
+            alias = f"voxy:{key}"
+            assert alias in listed
+            spec = skin("show", alias)
+            assert spec["id"] == "dcc-mcp." + meta["id"]
+            for pose in ("idle", "look", "work", "happy", "warn"):
+                data = spec["sprites"][pose].split(",", 1)[1]
+                source = (studio / meta["skin"]).with_name(pose + ".png")
+                assert base64.b64decode(data, validate=True) == source.read_bytes()
+        env["AGENT_BUDDY_PROFILE"] = "chick"
+        assert skin("show", "active")["skin"]["id"] == "dcc-mcp.voxy.c"
+        env["AGENT_BUDDY_SKIN"] = "voxy"
+        assert skin("show", "active")["skin"]["body_shape"] == "voxy_subd"
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
     a = ap.parse_args()
+    check_studio(a.bin)
     skins = sorted((ROOT / "assets" / "skins").glob("*.json"))
     assert skins, "no shipped skins found"
     for skin in skins:
@@ -35,7 +67,12 @@ def main():
     # Single source of truth: every SDK must agree with the daemon manifest.
     sys.path.insert(0, str(ROOT / "python"))
     from agent_buddy import BuddyGesture, SEMANTIC_ACTIONS
+    from agent_buddy.choreo import Choreography
     manifest = json.loads(run(a.bin, "manifest").stdout)
+    review = Choreography.from_file(ROOT / "examples/choreography/studio-review.choreo.json")
+    for cue in review.cues:
+        if cue.event["type"] == "express":
+            assert cue.event["gesture"] in manifest["enums"]["gesture"]
     assert [g.value for g in BuddyGesture] == manifest["enums"]["gesture"], "python gestures drifted"
     assert dict(SEMANTIC_ACTIONS) == manifest["actions"], "python actions drifted"
     node = subprocess.run(
@@ -60,7 +97,7 @@ def main():
     assert r.returncode == 2, f"bad gesture should exit 2, got {r.returncode}"
     choreo = json.loads((ROOT / "examples/choreography/brand-showcase.choreo.json").read_text("utf-8"))
     assert choreo.get("schema") == "agent-buddy.choreography.v1"
-    print(f"OK: {len(skins)} shipped skins, init/validate/overwrite guard, gesture CLI")
+    print(f"OK: 10 Studio packs, 50 embedded poses, {len(skins)} legacy skins, init/validate/overwrite guard, gesture CLI")
 
 
 if __name__ == "__main__":

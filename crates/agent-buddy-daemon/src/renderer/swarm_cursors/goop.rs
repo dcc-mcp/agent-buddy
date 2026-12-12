@@ -1,7 +1,7 @@
 //! Pure-Rust 2D Signed Distance Field (SDF) + polynomial `smin` skin-driven
 //! DCC-MCP companion & Swarm Cursor renderer.
 //!
-//! Default morphology: **Voxy (SubD Voxel-Puff)** — DCC-MCP's exclusive living
+//! Voxy Studio sprites share the movement and FX passes with the legacy
 //! Subdivision Default Cube (`sd_round_box` with real-time `subd_level 0..=3`
 //! morphing), signature 2.5D left bevel depth, drifting top-left square
 //! pixel-voxels, expressive rounded-square voxel eyes, zero dark halo, and
@@ -26,6 +26,7 @@ use super::behavior::{RestContext, RestPose};
 use super::canvas::{Canvas, CursorTextLayout, Rgba};
 use super::sprites::SpriteCache;
 use super::state::{ActiveSwarmCursor, BUBBLE_FADE_SECS, BUBBLE_HOLD_SECS, resolve_pill_repulsion};
+use super::studio::Pack;
 use super::vector_pack::{
     DynamicIslandRenderParams, FoldDangoRenderParams, MouseActionCue, MouseActiveButton,
     RelayAssetKind, compute_operator_desk_keyboard_pos, compute_operator_desk_mouse_pos,
@@ -456,6 +457,7 @@ impl CompanionNode {
         scale: f32,
         has_sprite: bool,
         has_atlas: bool,
+        studio: Option<&Pack>,
     ) -> Self {
         let base_r = c.goop_radius * scale;
         let mut cx = c.x as f32;
@@ -615,6 +617,19 @@ impl CompanionNode {
         // Facing: toward the thing being worked on (`look_at`), defaulting to the right.
         let face = facing_sign(c, cx);
         let active_gesture = c.gesture.filter(|_| skin.pet.gestures);
+        // Work in place without changing the spring, target or gesture clock.
+        if let Some(pack) = studio
+            && c.mood == SwarmGoopMood::Work
+            && active_gesture.is_none()
+            && !c.asleep
+            && spd < 18.0
+            && rest_pose.ledge_y.is_none()
+            && skin.motion.idle_animation != SwarmIdleAnimation::Still
+        {
+            let [dx, dy] = pack.work_beat(c.elapsed_secs);
+            cx += base_r * dx;
+            cy += base_r * dy;
+        }
         match active_gesture {
             Some(BuddyGesture::Wave) => {
                 gesture_dx = (c.gesture_age * 9.0).sin() * base_r * 0.22;
@@ -1104,7 +1119,9 @@ pub(crate) fn draw_goop_scene_with_context(
         .map(|c| {
             let has_sprite = skin.body_shape == SwarmBodyShape::CustomSprite
                 && sprites.sprite_for_mood(skin, c.mood).is_some();
-            CompanionNode::from_cursor(c, skin, scale, has_sprite, has_atlas)
+            let pack = sprites.studio.map(|p| p.for_role(c.role.as_deref()));
+            let body_skin = pack.map_or(skin, |p| &p.skin);
+            CompanionNode::from_cursor(c, body_skin, scale, has_sprite, has_atlas, pack)
         })
         .collect();
 
@@ -1943,7 +1960,15 @@ pub(crate) fn draw_goop_scene_with_context(
         let Some(sprite_cfg) = skin.sprites.as_ref() else {
             continue;
         };
-        let Some(decoded) = sprites.sprite_for_mood(skin, c.mood) else {
+        let sprite = if let Some(lead) = sprites.studio {
+            let pack = lead.for_role(c.role.as_deref());
+            let gesture = c.gesture.filter(|_| skin.pet.enabled && skin.pet.gestures);
+            let phase = c.gesture_age / super::state::GESTURE_DURATION_SECS;
+            pack.frame(super::studio::gesture_pose(c.mood, gesture, phase))
+        } else {
+            sprites.sprite_for_mood(skin, c.mood)
+        };
+        let Some(decoded) = sprite else {
             continue;
         };
         if sprite_cfg.accent_ring {
@@ -1994,6 +2019,9 @@ pub(crate) fn draw_goop_scene_with_context(
 
     let skip_legacy_dash_lines = use_fold && design_pack.family.motion_blur.enabled;
     for (idx, (c, node)) in cursors.iter().zip(nodes.iter()).enumerate() {
+        let skin = sprites
+            .studio
+            .map_or(skin, |p| &p.for_role(c.role.as_deref()).skin);
         draw_companion_particles(canvas, c, node, skin, scale, skip_legacy_dash_lines);
         if use_fold && !node.use_custom_sprite {
             // Fold Clay Dango already rendered its face, cyan temple fold, amber tack & paws;
@@ -2030,7 +2058,7 @@ pub(crate) fn draw_goop_scene_with_context(
                 );
             }
         } else {
-            draw_companion_face_and_crown(canvas, c, node, skin, scale);
+            draw_companion_face_and_crown(canvas, c, node, skin, scale, sprites.studio.is_none());
             draw_voxy_paws(canvas, c, node, scale);
         }
         draw_comic_entrance_and_motion_fx(canvas, c, node, scale, skip_legacy_dash_lines);
@@ -3655,6 +3683,7 @@ fn draw_companion_face_and_crown(
     node: &CompanionNode,
     skin: &SwarmSkinSpec,
     scale: f32,
+    draw_crown: bool,
 ) {
     let r = node.r;
     let op = node.opacity;
@@ -4119,6 +4148,10 @@ fn draw_companion_face_and_crown(
         }
     }
 
+    // Studio artwork already carries the crown, folded tab or headset.
+    if !draw_crown {
+        return;
+    }
     // Minimal geometric DCC Crown badge perched cleanly above the top edge
     let crown_x = node.cx + front_bias;
     let crown_y = node.cy - r * 1.12;
@@ -6762,6 +6795,57 @@ mod tests {
     };
     use base64::Engine as _;
     use std::time::Instant;
+
+    #[test]
+    fn studio_switch_recasts_existing_cursors_without_resetting_springs() {
+        let mut scene = SwarmSceneState::default();
+        let event = serde_json::from_str(
+            r#"{"agent_id":"studio","role":"lead","x":120,"y":100,"space":"window_px","mood":"work"}"#,
+        ).unwrap();
+        scene.apply_event(event, [0, 0, 240, 200], Instant::now());
+        let render = |scene: &SwarmSceneState| {
+            let mut pixels = vec![0; 240 * 200 * 4];
+            let mut canvas = Canvas::new(240, 200, &mut pixels);
+            draw_goop_scene(
+                &mut canvas,
+                &[&scene.cursors["studio"]],
+                &scene.skin,
+                &scene.sprite_cache,
+                1.0,
+                1.0,
+                &mut |_| 40,
+            );
+            pixels
+        };
+        let select = |scene: &mut SwarmSceneState, key: &str| {
+            scene.apply_settings(SwarmOverlaySettings {
+                skin: Some(super::super::config::load_skin_spec_with_paths(key, &[], &[]).unwrap()),
+                ..Default::default()
+            });
+        };
+        let cursor = scene.cursors.get_mut("studio").unwrap();
+        cursor.vx = 2.5;
+        let before = (cursor.x, cursor.y, cursor.vx, cursor.target_x);
+        select(&mut scene, "voxy:classic");
+        let l = render(&scene);
+        select(&mut scene, "voxy:fold");
+        let x = render(&scene);
+        select(&mut scene, "voxy:chick");
+        let c = render(&scene);
+        assert!(l != x && x != c && c != l);
+        let cursor = scene.cursors.get_mut("studio").unwrap();
+        assert_eq!((cursor.x, cursor.y, cursor.vx, cursor.target_x), before);
+        cursor.role = Some("rig".into());
+        let rig = render(&scene);
+        assert!(rig != c);
+        select(&mut scene, "voxy:classic");
+        assert!(
+            rig == render(&scene),
+            "the rig specialist keeps its own art"
+        );
+        select(&mut scene, "voxy");
+        assert!(scene.sprite_cache.studio.is_none());
+    }
 
     fn make_solid_png_data_uri(r: u8, g: u8, b: u8) -> String {
         let mut out = Vec::new();

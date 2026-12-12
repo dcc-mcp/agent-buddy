@@ -19,6 +19,7 @@ pub(crate) mod placement;
 pub(crate) mod sprites;
 #[cfg(windows)]
 pub(crate) mod state;
+mod studio;
 pub mod vector_pack;
 #[cfg(windows)]
 mod windows_overlay;
@@ -189,7 +190,7 @@ impl SwarmOverlayHandle {
 /// 2. `DCC_CUA_SKIN_JSON` / `DCC_CUA_SKIN_PATH` / `DCC_CUA_SKIN` env vars
 /// 3. Workspace `.dcc-mcp/cua-config.json` / `.dcc-mcp/cua-skin.json`
 /// 4. User Home `$DCC_CUA_HOME/config.json` (default `~/.dcc-cua/config.json`) / `~/.dcc-mcp/cua-skin.json`
-/// 5. Built-in default: **Voxy** (`SwarmSkinSpec::voxy_default()`)
+/// 5. Built-in Voxy Studio family, or the selected legacy vector profile.
 pub fn resolve_skin_spec(cli_skin: Option<&str>) -> Result<SwarmSkinSpec, String> {
     resolve_skin_spec_with_source(cli_skin).map(|(skin, _)| skin)
 }

@@ -1,0 +1,17 @@
+{
+  "schema": "agent-buddy.choreography.v1",
+  "name": "Studio review · The missing bounce",
+  "duration_ms": 12000,
+  "cues": [
+    { "at_ms": 0, "event": { "type": "session_start", "session": "studio-review", "role": "lead", "label": "Motion review", "parent": null } },
+    { "at_ms": 150, "event": { "type": "express", "session": "studio-review", "gesture": "wave", "text": "One last playback." } },
+    { "at_ms": 1900, "event": { "type": "status", "session": "studio-review", "status": "search", "detail": "Checking the landing" } },
+    { "at_ms": 1950, "event": { "type": "express", "session": "studio-review", "gesture": "search", "text": "Where did the bounce go?" } },
+    { "at_ms": 3700, "event": { "type": "status", "session": "studio-review", "status": "busy", "detail": "Restoring the missing key" } },
+    { "at_ms": 5300, "event": { "type": "express", "session": "studio-review", "gesture": "keyframe", "text": "Frame 12." } },
+    { "at_ms": 7050, "event": { "type": "express", "session": "studio-review", "gesture": "jump", "text": "Try that landing again." } },
+    { "at_ms": 8800, "event": { "type": "status", "session": "studio-review", "status": "done", "detail": "Landing reviewed" } },
+    { "at_ms": 8900, "event": { "type": "express", "session": "studio-review", "gesture": "cheer", "text": "There's the bounce!" } },
+    { "at_ms": 11750, "event": { "type": "session_end", "session": "studio-review" } }
+  ]
+}
