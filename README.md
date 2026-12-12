@@ -183,6 +183,6 @@ The GitHub release assets above work without PyPI. For an index release, the own
 - [Portability guide](docs/PORTABILITY.md) · [portable skills](skills/README.md) · [standalone atlas viewer](examples/portable/atlas-viewer.html)
 - [Build your own companion](docs/EXTENSIBILITY.md) · [choreographed recordings](examples/choreography/README.md)
 - [Design handbook](docs/design/README.md) · [sprite and FX workbench](docs/design/sprites/index.html) · [brand kit](brand/README.md) · [illustrated specification](docs/agent-buddy-spec.html)
-- [Protocol architecture RFC](docs/RFC-0001-agent-buddy-architecture.md) · [distribution RFC](docs/RFC-0002-product-distribution-and-cli.md)
+- [Protocol architecture RFC](docs/RFC-0001-agent-buddy-architecture.md) · [distribution RFC](docs/RFC-0002-product-distribution-and-cli.md) · [virtual stage & skit RFC](docs/RFC-0003-virtual-stage-animations.md)
 
 From a checkout, run `vx just test` for Rust and Python, `npm --prefix js test` for Node, and `node --test docs/tests/*.test.cjs` for the design and portable kit contracts. The [C++ guide](cpp/README.md) contains the CMake/CTest commands. Licensed under [MIT](LICENSE).
