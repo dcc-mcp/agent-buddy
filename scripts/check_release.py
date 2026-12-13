@@ -36,6 +36,30 @@ def check(tag=None):
             errors.append(f'{name}: does not use workspace name/version')
         if name != 'agent-buddy-daemon' and workspace['dependencies'][name]['version'] != version:
             errors.append(f'{name}: workspace dependency version is stale')
+
+    manifest_path = ROOT / '.release-please-manifest.json'
+    config_path = ROOT / 'release-please-config.json'
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        if manifest.get('.') != version:
+            errors.append(f'.release-please-manifest.json: expected {version}, got {manifest.get(".")!r}')
+    if config_path.exists():
+        config = json.loads(config_path.read_text(encoding='utf-8'))
+        extra_paths = {
+            entry.get('path')
+            for entry in config.get('packages', {}).get('.', {}).get('extra-files', [])
+            if isinstance(entry, dict)
+        }
+        required_paths = {
+            'Cargo.toml',
+            'python/pyproject.toml',
+            'js/package.json',
+            'cpp/CMakeLists.txt',
+        }
+        missing_paths = sorted(required_paths - extra_paths)
+        if missing_paths:
+            errors.append(f'release-please-config.json: missing extra-files {missing_paths}')
+
     if errors:
         raise ValueError('; '.join(errors))
     return version
