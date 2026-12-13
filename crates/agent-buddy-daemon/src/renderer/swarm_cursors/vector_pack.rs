@@ -27,6 +27,7 @@ const EMBEDDED_FAMILY_JSON: &str = include_str!("../../../design/voxy-family.v1.
 const EMBEDDED_EFFECTS_JSON: &str = include_str!("../../../design/effects.v1.json");
 
 const HOT_RELOAD_INTERVAL: Duration = Duration::from_millis(500);
+const EMBEDDED_PROBE_INTERVAL: Duration = Duration::from_millis(2_000);
 const FX_DESIGN_GRID: f32 = 128.0;
 
 thread_local! {
@@ -896,14 +897,37 @@ pub struct CompiledFxRecipe {
     pub frames: Vec<Vec<CompiledFxPrimitive>>,
 }
 
+/// Pre-resolved Fold Clay Dango palette for one role (zero per-frame hex parsing or map lookups).
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedFoldColors {
+    pub ink: (u8, u8, u8),
+    pub milk: (u8, u8, u8),
+    pub seed_fill: (u8, u8, u8),
+    pub seed_depth: (u8, u8, u8),
+    pub shell_fill: (u8, u8, u8),
+    pub shell_edge: (u8, u8, u8),
+    pub depth: (u8, u8, u8),
+    pub eye: (u8, u8, u8),
+    pub cheek: (u8, u8, u8),
+    pub tab_face: (u8, u8, u8),
+    pub tab_back: (u8, u8, u8),
+    pub tack: (u8, u8, u8),
+    pub paw: (u8, u8, u8),
+    pub catchlight: (u8, u8, u8),
+    pub complete_role_hex: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledDesignPack {
     pub family: VoxyFamilyDoc,
     pub silhouettes: BTreeMap<String, CompiledSilhouette>,
     pub tab_front: Option<SkiaPath>,
     pub tab_back: Option<SkiaPath>,
+    pub unit_circle: SkiaPath,
     pub effects: BTreeMap<String, CompiledFxRecipe>,
     pub palette_rgb: BTreeMap<String, (u8, u8, u8)>,
+    pub fold_colors_by_role: BTreeMap<String, ResolvedFoldColors>,
+    pub default_fold_colors: ResolvedFoldColors,
     pub family_source: Option<PathBuf>,
     pub effects_source: Option<PathBuf>,
 }
@@ -983,28 +1007,121 @@ impl CompiledDesignPack {
             );
         }
 
-        Ok(Self {
+        let unit_circle =
+            PathBuilder::from_circle(0.0, 0.0, 1.0).expect("unit circle path must be valid");
+        let mut pack = Self {
             family,
             silhouettes,
             tab_front,
             tab_back,
+            unit_circle,
             effects,
             palette_rgb,
+            fold_colors_by_role: BTreeMap::new(),
+            default_fold_colors: ResolvedFoldColors {
+                ink: (57, 39, 53),
+                milk: (255, 246, 229),
+                seed_fill: (255, 246, 229),
+                seed_depth: (57, 39, 53),
+                shell_fill: (188, 232, 241),
+                shell_edge: (22, 185, 230),
+                depth: (14, 132, 238),
+                eye: (57, 39, 53),
+                cheek: (239, 174, 170),
+                tab_face: (98, 198, 210),
+                tab_back: (70, 87, 133),
+                tack: (233, 173, 85),
+                paw: (255, 254, 248),
+                catchlight: (255, 255, 255),
+                complete_role_hex: false,
+            },
             family_source,
             effects_source,
-        })
+        };
+        let role_keys: Vec<String> = pack.family.roles.keys().cloned().collect();
+        for key in role_keys {
+            if let Some(tok) = pack.family.roles.get(&key).cloned() {
+                let colors = pack.compute_fold_colors(Some(&tok), None);
+                pack.fold_colors_by_role.insert(key, colors);
+            }
+        }
+        pack.default_fold_colors = pack
+            .fold_colors_by_role
+            .get("lead")
+            .copied()
+            .unwrap_or_else(|| pack.compute_fold_colors(None, None));
+        Ok(pack)
+    }
+
+    fn compute_fold_colors(
+        &self,
+        role_tok: Option<&RoleToken>,
+        override_primary: Option<(u8, u8, u8)>,
+    ) -> ResolvedFoldColors {
+        let complete_role_hex = role_tok.is_some_and(|r| {
+            parse_hex_color(&r.primary).is_some()
+                && parse_hex_color(&r.bevel).is_some()
+                && parse_hex_color(&r.shell).is_some()
+        });
+        ResolvedFoldColors {
+            ink: self.resolve_color_token("contour", role_tok, override_primary),
+            milk: self.resolve_color_token("face", role_tok, override_primary),
+            seed_fill: self.resolve_color_token("seedFill", role_tok, override_primary),
+            seed_depth: self.resolve_color_token("seedDepth", role_tok, override_primary),
+            shell_fill: self.resolve_color_token("shellFill", role_tok, override_primary),
+            shell_edge: self.resolve_color_token("shellEdge", role_tok, override_primary),
+            depth: self.resolve_color_token("depth", role_tok, override_primary),
+            eye: self.resolve_color_token("eye", role_tok, override_primary),
+            cheek: self.resolve_color_token("cheek", role_tok, override_primary),
+            tab_face: self.resolve_color_token("foldFace", role_tok, override_primary),
+            tab_back: self.resolve_color_token("foldReverse", role_tok, override_primary),
+            tack: self.resolve_color_token("foldFastener", role_tok, override_primary),
+            paw: self.resolve_color_token("paw", role_tok, override_primary),
+            catchlight: self.resolve_color_token("catchlight", role_tok, override_primary),
+            complete_role_hex,
+        }
+    }
+
+    #[inline]
+    fn resolve_fold_colors_fast(
+        &self,
+        role: Option<&str>,
+        role_tok: Option<&RoleToken>,
+        override_primary: Option<(u8, u8, u8)>,
+    ) -> ResolvedFoldColors {
+        let cached = if let Some(raw) = role.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(&c) = self.fold_colors_by_role.get(raw) {
+                Some(c)
+            } else if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+                let lower = raw.to_ascii_lowercase();
+                self.fold_colors_by_role.get(&lower).copied()
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+        .unwrap_or(self.default_fold_colors);
+
+        if cached.complete_role_hex || override_primary.is_none() {
+            cached
+        } else {
+            self.compute_fold_colors(role_tok, override_primary)
+        }
     }
 
     /// Resolve a role key (`"lead"`, `"model"`, ...) dynamically from `voxy-family.v1.json`.
     pub fn resolve_role(&self, role: Option<&str>) -> Option<&RoleToken> {
-        let key = role
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase);
-        if let Some(k) = key.as_deref()
-            && let Some(tok) = self.family.roles.get(k)
-        {
-            return Some(tok);
+        if let Some(raw) = role.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(tok) = self.family.roles.get(raw) {
+                return Some(tok);
+            }
+            if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+                let lower = raw.to_ascii_lowercase();
+                if let Some(tok) = self.family.roles.get(&lower) {
+                    return Some(tok);
+                }
+            }
         }
         self.family.roles.get("lead")
     }
@@ -1245,10 +1362,20 @@ impl DesignPackRegistry {
         (compiled, fam_stamp, fx_stamp)
     }
 
-    /// Return the current compiled design pack, checking file `mtime` at most once per 500 ms.
+    /// Return the current compiled design pack, checking file `mtime` at most once per 500 ms
+    /// when external design overrides are active (or every 2 s when using embedded defaults).
     pub fn get_or_reload(&mut self) -> Arc<CompiledDesignPack> {
         let now = Instant::now();
-        if now.duration_since(self.last_checked) >= HOT_RELOAD_INTERVAL {
+        let interval = if self.family_stamp.is_some()
+            || self.effects_stamp.is_some()
+            || self.explicit_family_path.is_some()
+            || self.explicit_effects_path.is_some()
+        {
+            HOT_RELOAD_INTERVAL
+        } else {
+            EMBEDDED_PROBE_INTERVAL
+        };
+        if now.duration_since(self.last_checked) >= interval {
             self.refresh_if_changed(now);
         }
         Arc::clone(&self.pack)
@@ -1744,40 +1871,82 @@ pub fn composite_premul_rgba_onto_bgra(
         return;
     }
 
+    let span_w = (x_end - x_start) as usize;
+    let sw_u = sw as usize;
+    let dw_u = dst_w as usize;
+    let sx_off = x_start as usize;
+    let dx_off = (dst_x + x_start) as usize;
+
+    #[inline]
+    fn blend_one(spx: [u8; 4], dpx: &mut [u8; 4]) {
+        let sa = spx[3];
+        if sa == 0 {
+            return;
+        }
+        let sr = spx[0];
+        let sg = spx[1];
+        let sb = spx[2];
+        if sa == 255 || dpx[3] == 0 {
+            dpx[0] = sb;
+            dpx[1] = sg;
+            dpx[2] = sr;
+            dpx[3] = sa;
+        } else {
+            let inv = u32::from(255 - sa);
+            let out_a = (u32::from(sa) + (u32::from(dpx[3]) * inv + 127) / 255).min(255) as u8;
+            let out_b =
+                (u32::from(sb) + (u32::from(dpx[0]) * inv + 127) / 255).min(u32::from(out_a)) as u8;
+            let out_g =
+                (u32::from(sg) + (u32::from(dpx[1]) * inv + 127) / 255).min(u32::from(out_a)) as u8;
+            let out_r =
+                (u32::from(sr) + (u32::from(dpx[2]) * inv + 127) / 255).min(u32::from(out_a)) as u8;
+            dpx[0] = out_b;
+            dpx[1] = out_g;
+            dpx[2] = out_r;
+            dpx[3] = out_a;
+        }
+    }
+
     for sy in y_start..y_end {
         let dy = dst_y + sy;
-        let src_row = (sy * sw) as usize;
-        let dst_row = (dy * dst_w) as usize;
-        for sx in x_start..x_end {
-            let si = (src_row + sx as usize) * 4;
-            let sa = src_rgba[si + 3];
-            if sa == 0 {
-                continue;
+        let src_start = ((sy as usize) * sw_u + sx_off) * 4;
+        let dst_start = ((dy as usize) * dw_u + dx_off) * 4;
+        let src_row = &src_rgba[src_start..src_start + span_w * 4];
+        let dst_row = &mut dst_bgra[dst_start..dst_start + span_w * 4];
+        #[cfg(target_endian = "little")]
+        {
+            let (s_pairs, s_tail) = src_row.as_chunks::<8>();
+            let (d_pairs, d_tail) = dst_row.as_chunks_mut::<8>();
+            for (sp, dp) in s_pairs.iter().zip(d_pairs.iter_mut()) {
+                let word = u64::from_le_bytes(*sp);
+                if (word & 0xFF00_0000_FF00_0000) == 0 {
+                    continue;
+                }
+                if (word & 0xFF00_0000) != 0 {
+                    let mut d0 = [dp[0], dp[1], dp[2], dp[3]];
+                    blend_one([sp[0], sp[1], sp[2], sp[3]], &mut d0);
+                    dp[0..4].copy_from_slice(&d0);
+                }
+                if (word & 0xFF00_0000_0000_0000) != 0 {
+                    let mut d1 = [dp[4], dp[5], dp[6], dp[7]];
+                    blend_one([sp[4], sp[5], sp[6], sp[7]], &mut d1);
+                    dp[4..8].copy_from_slice(&d1);
+                }
             }
-            let sr = src_rgba[si];
-            let sg = src_rgba[si + 1];
-            let sb = src_rgba[si + 2];
-            let di = (dst_row + (dst_x + sx) as usize) * 4;
-            if sa == 255 {
-                dst_bgra[di] = sb;
-                dst_bgra[di + 1] = sg;
-                dst_bgra[di + 2] = sr;
-                dst_bgra[di + 3] = 255;
-            } else {
-                let inv = u32::from(255 - sa);
-                let out_a = (u32::from(sa) + (u32::from(dst_bgra[di + 3]) * inv + 127) / 255)
-                    .min(255) as u8;
-                let out_b = (u32::from(sb) + (u32::from(dst_bgra[di]) * inv + 127) / 255)
-                    .min(u32::from(out_a)) as u8;
-                let out_g = (u32::from(sg) + (u32::from(dst_bgra[di + 1]) * inv + 127) / 255)
-                    .min(u32::from(out_a)) as u8;
-                let out_r = (u32::from(sr) + (u32::from(dst_bgra[di + 2]) * inv + 127) / 255)
-                    .min(u32::from(out_a)) as u8;
-                dst_bgra[di] = out_b;
-                dst_bgra[di + 1] = out_g;
-                dst_bgra[di + 2] = out_r;
-                dst_bgra[di + 3] = out_a;
+            if s_tail.len() >= 4 && s_tail[3] != 0 {
+                let mut d = [d_tail[0], d_tail[1], d_tail[2], d_tail[3]];
+                blend_one([s_tail[0], s_tail[1], s_tail[2], s_tail[3]], &mut d);
+                d_tail[0..4].copy_from_slice(&d);
             }
+        }
+        #[cfg(not(target_endian = "little"))]
+        for (spx, dpx) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
+            blend_one(*spx, dpx);
         }
     }
 }
@@ -2049,26 +2218,22 @@ fn draw_fold_pose(
     };
     let contour_w = (fold.outline_width_r * r).clamp(1.15 * params.scale, 3.2 * params.scale);
 
-    // Resolve ALL paint tokens dynamically from `voxy-family.v1.json`!
-    let ink_rgb = pack.resolve_color_token("contour", role_tok, params.override_primary_rgb);
-    let milk_rgb = pack.resolve_color_token("face", role_tok, params.override_primary_rgb);
-    let seed_fill_rgb = pack.resolve_color_token("seedFill", role_tok, params.override_primary_rgb);
-    let seed_depth_rgb =
-        pack.resolve_color_token("seedDepth", role_tok, params.override_primary_rgb);
-    let shell_fill_rgb =
-        pack.resolve_color_token("shellFill", role_tok, params.override_primary_rgb);
-    let shell_edge_rgb =
-        pack.resolve_color_token("shellEdge", role_tok, params.override_primary_rgb);
-    let depth_rgb = pack.resolve_color_token("depth", role_tok, params.override_primary_rgb);
-    let eye_rgb = pack.resolve_color_token("eye", role_tok, params.override_primary_rgb);
-    let cheek_rgb = pack.resolve_color_token("cheek", role_tok, params.override_primary_rgb);
-    let tab_face_rgb = pack.resolve_color_token("foldFace", role_tok, params.override_primary_rgb);
-    let tab_back_rgb =
-        pack.resolve_color_token("foldReverse", role_tok, params.override_primary_rgb);
-    let tack_rgb = pack.resolve_color_token("foldFastener", role_tok, params.override_primary_rgb);
-    let paw_rgb = pack.resolve_color_token("paw", role_tok, params.override_primary_rgb);
-    let catchlight_rgb =
-        pack.resolve_color_token("catchlight", role_tok, params.override_primary_rgb);
+    // Use pre-resolved per-role paint palette (0 hex parses / 0 BTreeMap lookups on steady frames).
+    let colors = pack.resolve_fold_colors_fast(params.role, role_tok, params.override_primary_rgb);
+    let ink_rgb = colors.ink;
+    let milk_rgb = colors.milk;
+    let seed_fill_rgb = colors.seed_fill;
+    let seed_depth_rgb = colors.seed_depth;
+    let shell_fill_rgb = colors.shell_fill;
+    let shell_edge_rgb = colors.shell_edge;
+    let depth_rgb = colors.depth;
+    let eye_rgb = colors.eye;
+    let cheek_rgb = colors.cheek;
+    let tab_face_rgb = colors.tab_face;
+    let tab_back_rgb = colors.tab_back;
+    let tack_rgb = colors.tack;
+    let paw_rgb = colors.paw;
+    let catchlight_rgb = colors.catchlight;
 
     // Gaze shift kept cleanly inside the milk face; NEVER mirrors the face or temple fold!
     let gaze_mul = params.gaze_strength.clamp(0.0, 1.5);
@@ -2085,25 +2250,29 @@ fn draw_fold_pose(
         match layer.as_str() {
             "depth" => {
                 let d_xf = body_xf.pre_translate(fold.depth_offset_r[0], fold.depth_offset_r[1]);
-                if let Some(p) = sil.path.clone().transform(d_xf) {
-                    let fill_col = if is_seed { seed_depth_rgb } else { depth_rgb };
-                    let fill_alpha = if is_seed { op * 0.90 } else { op };
+                if is_seed {
+                    pixmap.fill_path(
+                        &sil.path,
+                        &paint_rgba(seed_depth_rgb, op * 0.90),
+                        FillRule::Winding,
+                        d_xf,
+                        None,
+                    );
+                } else if let Some(p) = sil.path.clone().transform(d_xf) {
                     pixmap.fill_path(
                         &p,
-                        &paint_rgba(fill_col, fill_alpha),
+                        &paint_rgba(depth_rgb, op),
                         FillRule::Winding,
                         Transform::identity(),
                         None,
                     );
-                    if !is_seed {
-                        pixmap.stroke_path(
-                            &p,
-                            &paint_rgba(ink_rgb, op),
-                            &round_stroke(contour_w * 0.92),
-                            Transform::identity(),
-                            None,
-                        );
-                    }
+                    pixmap.stroke_path(
+                        &p,
+                        &paint_rgba(ink_rgb, op),
+                        &round_stroke(contour_w * 0.92),
+                        Transform::identity(),
+                        None,
+                    );
                 }
             }
             "shell" => {
@@ -2175,18 +2344,10 @@ fn draw_fold_pose(
                 for side in [-1.0f32, 1.0] {
                     let cx_u = face_cx + gx * 0.55 + side * fold.cheek_offset_r[0];
                     let cy_u = face_cy + gy * 0.55 + fold.cheek_offset_r[1];
-                    if let Some(oval) =
-                        ellipse_path(cx_u, cy_u, fold.cheek_radii_r[0], fold.cheek_radii_r[1])
-                        && let Some(p) = oval.transform(body_xf)
-                    {
-                        pixmap.fill_path(
-                            &p,
-                            &paint,
-                            FillRule::Winding,
-                            Transform::identity(),
-                            None,
-                        );
-                    }
+                    let xf = body_xf
+                        .pre_translate(cx_u, cy_u)
+                        .pre_scale(fold.cheek_radii_r[0], fold.cheek_radii_r[1]);
+                    pixmap.fill_path(&pack.unit_circle, &paint, FillRule::Winding, xf, None);
                 }
             }
             "eyes" => {
@@ -2267,21 +2428,17 @@ fn draw_fold_pose(
                         } else {
                             1.0
                         };
-                        if let Some(oval) = ellipse_path(
-                            ex_u,
-                            ey_u,
+                        let xf = body_xf.pre_translate(ex_u, ey_u).pre_scale(
                             fold.eye_radii_r[0] * scale_e,
                             fold.eye_radii_r[1] * scale_e,
-                        ) && let Some(p) = oval.transform(body_xf)
-                        {
-                            pixmap.fill_path(
-                                &p,
-                                &eye_paint,
-                                FillRule::Winding,
-                                Transform::identity(),
-                                None,
-                            );
-                        }
+                        );
+                        pixmap.fill_path(
+                            &pack.unit_circle,
+                            &eye_paint,
+                            FillRule::Winding,
+                            xf,
+                            None,
+                        );
                     }
                 }
             }
@@ -2291,23 +2448,14 @@ fn draw_fold_pose(
                     && !params.blink =>
             {
                 let gl_paint = paint_rgba(catchlight_rgb, op);
+                let cr = fold.catchlight_radius_r;
                 for side in [-1.0f32, 1.0] {
                     let ex_u = face_cx + gx + side * fold.eye_offset_r[0];
                     let ey_u = face_cy + gy + fold.eye_offset_r[1];
                     let cx_u = ex_u + fold.catchlight_offset_r[0] + params.look_dx * 0.022;
                     let cy_u = ey_u + fold.catchlight_offset_r[1] + params.look_dy * 0.018;
-                    if let Some(dot) =
-                        PathBuilder::from_circle(cx_u, cy_u, fold.catchlight_radius_r)
-                        && let Some(p) = dot.transform(body_xf)
-                    {
-                        pixmap.fill_path(
-                            &p,
-                            &gl_paint,
-                            FillRule::Winding,
-                            Transform::identity(),
-                            None,
-                        );
-                    }
+                    let xf = body_xf.pre_translate(cx_u, cy_u).pre_scale(cr, cr);
+                    pixmap.fill_path(&pack.unit_circle, &gl_paint, FillRule::Winding, xf, None);
                 }
             }
             "mouth" => {
@@ -2335,17 +2483,10 @@ fn draw_fold_pose(
                     SwarmGoopMood::Work | SwarmGoopMood::Look => {
                         // Focused compact dot / mini o-mouth during Busy/Search
                         let mr = (mh * 0.72).max(0.036);
-                        if let Some(dot) = PathBuilder::from_circle(mx_u, my_u + mh * 0.15, mr)
-                            && let Some(p) = dot.transform(body_xf)
-                        {
-                            pixmap.fill_path(
-                                &p,
-                                &m_paint,
-                                FillRule::Winding,
-                                Transform::identity(),
-                                None,
-                            );
-                        }
+                        let xf = body_xf
+                            .pre_translate(mx_u, my_u + mh * 0.15)
+                            .pre_scale(mr, mr);
+                        pixmap.fill_path(&pack.unit_circle, &m_paint, FillRule::Winding, xf, None);
                     }
                     SwarmGoopMood::Warn | SwarmGoopMood::Shy => {
                         // Surprised / curious `O` mouth on Warn / Connecting
@@ -2674,17 +2815,15 @@ fn render_fold_paws_pixmap(
         }
 
         // Detached white circle paw (`#FFFEF8` + `#392735` ink outline)
-        if let Some(sh) =
-            PathBuilder::from_circle(px + paw_r * 0.08, py + paw_r * 0.60, paw_r * 0.62)
-        {
-            pixmap.fill_path(
-                &sh,
-                &paint_rgba(ink_rgb, op * 0.18),
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
+        let sh_xf = Transform::from_translate(px + paw_r * 0.08, py + paw_r * 0.60)
+            .pre_scale(paw_r * 0.62, paw_r * 0.62);
+        pixmap.fill_path(
+            &pack.unit_circle,
+            &paint_rgba(ink_rgb, op * 0.18),
+            FillRule::Winding,
+            sh_xf,
+            None,
+        );
         if let Some(circle) = PathBuilder::from_circle(px, py, paw_r) {
             pixmap.fill_path(
                 &circle,
@@ -2706,6 +2845,7 @@ fn render_fold_paws_pixmap(
 
 /// Render a **Fold Clay Dango** onto the Windows premultiplied-BGRA32 `Canvas`.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub(crate) fn render_fold_dango(
     canvas: &mut Canvas<'_>,
     params: &FoldDangoRenderParams<'_>,
@@ -2726,7 +2866,21 @@ pub(crate) fn render_fold_dango_with_pack(
     if r < 2.0 || params.opacity <= 0.02 {
         return;
     }
-    let pad = (r * 3.2 + 24.0 * params.scale).ceil();
+    let spd = params.vx.hypot(params.vy);
+    let calm_body = spd <= 42.0
+        && !params.is_typing
+        && !params.is_acting
+        && !params.is_kneading_progress
+        && params.mood != SwarmGoopMood::Happy
+        && params.reach_target.is_none()
+        && params.typing_tail.is_none()
+        && params.desk_keyboard_pos.is_none()
+        && params.desk_mouse_pos.is_none();
+    let pad = if calm_body {
+        (r * 2.15 + 12.0 * params.scale).ceil()
+    } else {
+        (r * 3.05 + 22.0 * params.scale).ceil()
+    };
     let mut x0 = params.cx - pad;
     let mut y0 = params.cy - pad;
     let mut x1 = params.cx + pad;
@@ -2902,16 +3056,16 @@ pub fn render_motion_blur_dash_pixmap(
             .pre_rotate(theta_deg)
             .pre_scale(radius * g_stretch * g_scale, radius * g_squash * g_scale)
             .pre_rotate(-theta_deg);
-        if let Some(p) = sil.path.clone().transform(ghost_xf) {
-            let ghost_rgb = blend_rgb(shell_rgb, primary_rgb, 0.35 + 0.45 * frac);
-            pixmap.fill_path(
-                &p,
-                &paint_rgba(ghost_rgb, ghost_alpha),
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-            if i < 2 {
+        let ghost_rgb = blend_rgb(shell_rgb, primary_rgb, 0.35 + 0.45 * frac);
+        if i < 2 {
+            if let Some(p) = sil.path.clone().transform(ghost_xf) {
+                pixmap.fill_path(
+                    &p,
+                    &paint_rgba(ghost_rgb, ghost_alpha),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
                 pixmap.stroke_path(
                     &p,
                     &paint_rgba(primary_rgb, ghost_alpha * 0.72),
@@ -2919,7 +3073,16 @@ pub fn render_motion_blur_dash_pixmap(
                     Transform::identity(),
                     None,
                 );
+                drew_any = true;
             }
+        } else {
+            pixmap.fill_path(
+                &sil.path,
+                &paint_rgba(ghost_rgb, ghost_alpha),
+                FillRule::Winding,
+                ghost_xf,
+                None,
+            );
             drew_any = true;
         }
     }
@@ -3004,7 +3167,7 @@ pub fn render_motion_blur_dash_pixmap(
 
 /// Render **High-Speed Comic Motion-Blur Dash** onto the Windows premultiplied-BGRA32 `Canvas`.
 #[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn render_motion_blur_dash(
     canvas: &mut Canvas<'_>,
     cx: f32,
@@ -3018,6 +3181,36 @@ pub(crate) fn render_motion_blur_dash(
     opacity: f32,
 ) -> bool {
     let pack = current_design_pack();
+    render_motion_blur_dash_with_pack(
+        canvas,
+        &pack,
+        cx,
+        cy,
+        radius,
+        vx,
+        vy,
+        role,
+        override_primary_rgb,
+        scale,
+        opacity,
+    )
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_motion_blur_dash_with_pack(
+    canvas: &mut Canvas<'_>,
+    pack: &CompiledDesignPack,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    vx: f32,
+    vy: f32,
+    role: Option<&str>,
+    override_primary_rgb: Option<(u8, u8, u8)>,
+    scale: f32,
+    opacity: f32,
+) -> bool {
     let spd = vx.hypot(vy);
     if !pack.family.motion_blur.enabled || radius < 4.0 || opacity <= 0.02 || spd <= 95.0 {
         return false;
@@ -3042,7 +3235,7 @@ pub(crate) fn render_motion_blur_dash(
         y1.ceil() as i32,
         |pixmap, ox, oy| {
             rendered = render_motion_blur_dash_pixmap(
-                &pack,
+                pack,
                 pixmap,
                 ox,
                 oy,
@@ -7194,18 +7387,28 @@ pub fn render_dynamic_island_pixmap(
 
 /// Render the top-center floating **Dynamic Island (`灵动岛`)** onto the Windows overlay `Canvas`.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub(crate) fn render_dynamic_island(
     canvas: &mut Canvas<'_>,
     params: &DynamicIslandRenderParams,
 ) -> Option<DynamicIslandSlotRects> {
     let pack = current_design_pack();
+    render_dynamic_island_with_pack(canvas, &pack, params)
+}
+
+#[cfg(windows)]
+pub(crate) fn render_dynamic_island_with_pack(
+    canvas: &mut Canvas<'_>,
+    pack: &CompiledDesignPack,
+    params: &DynamicIslandRenderParams,
+) -> Option<DynamicIslandSlotRects> {
     let di = &pack.family.dynamic_island;
     if !di.enabled || params.opacity <= 0.02 || params.width_px < 48.0 {
         return None;
     }
     let s = params.scale.clamp(0.55, 3.5);
     let slots = compute_dynamic_island_slots(
-        &pack,
+        pack,
         params.center_x,
         params.top_y,
         params.width_px,
@@ -7223,7 +7426,7 @@ pub(crate) fn render_dynamic_island(
         (cx + cw + pad_x).ceil() as i32,
         (cy + ch + pad_bot).ceil() as i32,
         |pixmap, ox, oy| {
-            render_dynamic_island_pixmap(&pack, pixmap, ox, oy, params);
+            render_dynamic_island_pixmap(pack, pixmap, ox, oy, params);
         },
     );
     Some(slots)
@@ -8274,5 +8477,110 @@ mod tests {
             emerald_px > 80,
             "expected crisp emerald check badge pixels on left slot when done=true, got {emerald_px}"
         );
+    }
+
+    #[test]
+    fn composite_premul_rgba_onto_bgra_handles_transparent_empty_occupied_and_opaque() {
+        let src_rgba = [
+            0, 0, 0, 0, // transparent
+            100, 60, 20, 128, // semi-transparent on empty
+            100, 60, 20, 128, // semi-transparent on occupied
+            210, 140, 70, 255, // opaque
+        ];
+        let mut dst_bgra = [
+            10, 20, 30, 255, // stays untouched
+            0, 0, 0, 0, // empty fast path
+            40, 80, 120, 200, // occupied Porter-Duff
+            99, 99, 99, 255, // overwritten by opaque
+        ];
+        composite_premul_rgba_onto_bgra(&mut dst_bgra, 4, 1, &src_rgba, 4, 1, 0, 0);
+        assert_eq!(&dst_bgra[0..4], &[10, 20, 30, 255]);
+        assert_eq!(&dst_bgra[4..8], &[20, 60, 100, 128]);
+        assert_eq!(&dst_bgra[12..16], &[70, 140, 210, 255]);
+        assert!(dst_bgra[11] > 200);
+        assert!(
+            dst_bgra[8] <= dst_bgra[11]
+                && dst_bgra[9] <= dst_bgra[11]
+                && dst_bgra[10] <= dst_bgra[11]
+        );
+    }
+
+    #[test]
+    fn fold_dango_8_agent_frame_timing() {
+        let pack =
+            CompiledDesignPack::compile(EMBEDDED_FAMILY_JSON, EMBEDDED_EFFECTS_JSON, None, None)
+                .expect("embedded pack");
+        let (w, h) = (1920i32, 1080i32);
+        let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
+        let roles = [
+            Some("lead"),
+            Some("model"),
+            Some("rig"),
+            Some("skin"),
+            Some("anim"),
+            Some("param"),
+            Some("lookdev"),
+            Some("code"),
+        ];
+        // Warm up thread-local pixmap scratch
+        let mut run_frame = |tick: usize| {
+            for (i, &role) in roles.iter().enumerate() {
+                let cx = 220.0 + (i as f32) * 200.0;
+                let cy = 320.0 + ((i % 2) as f32) * 180.0;
+                let params = FoldDangoRenderParams {
+                    cx,
+                    cy,
+                    radius: 26.0,
+                    role,
+                    override_primary_rgb: None,
+                    opacity: 1.0,
+                    scale: 1.25,
+                    mood: SwarmGoopMood::Work,
+                    look_dx: 0.25,
+                    look_dy: 0.1,
+                    gaze_strength: 1.0,
+                    blink: false,
+                    anim_phase: (tick as f32) * 0.12 + (i as f32),
+                    elapsed_secs: (tick as f32) * 0.016,
+                    celebrate_age: 0.0,
+                    wake_pop_age: 2.0,
+                    vx: 0.0,
+                    vy: 0.0,
+                    is_typing: false,
+                    is_acting: false,
+                    is_docked: false,
+                    is_kneading_progress: false,
+                    pulse_impact: 0.0,
+                    reach_target: None,
+                    typing_tail: None,
+                    desk_keyboard_pos: None,
+                    desk_mouse_pos: None,
+                    landing_squash_age: 5.0,
+                    desk_mouse_cue: None,
+                    love: false,
+                    love_age_secs: 0.0,
+                };
+                let pad = (26.0 * 2.15 + 12.0 * 1.25f32).ceil();
+                let _ = with_local_pixmap_onto_bgra(
+                    &mut buf,
+                    w,
+                    h,
+                    (cx - pad) as i32,
+                    (cy - pad) as i32,
+                    (cx + pad) as i32,
+                    (cy + pad) as i32,
+                    |pm, ox, oy| draw_fold_pose(&pack, pm, ox, oy, &params, RestPose::default()),
+                );
+            }
+        };
+        run_frame(0);
+        let t0 = Instant::now();
+        let frames = 20usize;
+        for f in 1..=frames {
+            run_frame(f);
+        }
+        let avg = t0.elapsed() / frames as u32;
+        println!("Fold Clay Dango 8-agent frame avg={avg:?}");
+        assert!(buf.iter().any(|&b| b != 0));
     }
 }

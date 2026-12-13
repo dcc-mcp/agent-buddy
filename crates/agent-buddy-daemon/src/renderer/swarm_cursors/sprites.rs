@@ -69,7 +69,10 @@ impl SpriteCache {
         self.frames = Default::default();
         self.atlas = None;
         self.studio = super::studio::Pack::prepare(skin);
-        if self.studio.is_some() {
+        if let Some(pack) = self.studio {
+            #[cfg(windows)]
+            super::motion::prewarm(pack.key);
+            let _ = pack;
             return;
         }
         if let Some(sprites) = skin.sprites.as_ref() {

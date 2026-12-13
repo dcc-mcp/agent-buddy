@@ -31,31 +31,56 @@ impl Placement {
         let bottom = y.saturating_add(h);
         let work_right = work[0].saturating_add(work[2]);
         let work_bottom = work[1].saturating_add(work[3]);
-        let (mut bounds, mut dock) = if y.saturating_sub(work[1]) >= extent {
+        let top_space = y.saturating_sub(work[1]);
+        let bottom_space = work_bottom.saturating_sub(bottom);
+        let right_space = work_right.saturating_sub(right);
+        let left_space = x.saturating_sub(work[0]);
+        // On wide floating windows, offset the horizontal dock off dead-center
+        // so it stays clear of centered control banners / top-center Dynamic Islands.
+        let horiz_dock_x = if w >= (680.0 * scale).round() as i32 {
+            f64::from(w) * 0.74
+        } else {
+            f64::from(w) * 0.5
+        };
+        // Avoid squeezing onto the bottom edge right above the taskbar when a tall
+        // window sits near the top of the screen and has generous side margin.
+        let tight_bottom_for_tall_window =
+            h >= work[3] * 65 / 100 && bottom_space < (180.0 * scale).round() as i32;
+        let (mut bounds, mut dock) = if top_space >= extent {
             (
                 [x, y - extent, w, h.saturating_add(extent)],
-                [f64::from(w) * 0.5, f64::from(extent) - 14.0 * scale],
+                [horiz_dock_x, f64::from(extent) - 14.0 * scale],
             )
-        } else if work_bottom.saturating_sub(bottom) >= extent {
-            (
-                [x, y, w, h.saturating_add(extent)],
-                [
-                    f64::from(w) * 0.5,
-                    f64::from(h + gap) + f64::from(band) * 0.38,
-                ],
-            )
-        } else if work_right.saturating_sub(right) >= extent {
+        } else if tight_bottom_for_tall_window && right_space >= extent {
             (
                 [x, y, w.saturating_add(extent), h],
                 [
                     f64::from(w + gap) + f64::from(band) * 0.5,
-                    f64::from(h) * 0.35,
+                    f64::from(h) * 0.28,
                 ],
             )
-        } else if x.saturating_sub(work[0]) >= extent {
+        } else if tight_bottom_for_tall_window && left_space >= extent {
             (
                 [x - extent, y, w.saturating_add(extent), h],
-                [f64::from(band) * 0.5, f64::from(h) * 0.35],
+                [f64::from(band) * 0.5, f64::from(h) * 0.28],
+            )
+        } else if bottom_space >= extent {
+            (
+                [x, y, w, h.saturating_add(extent)],
+                [horiz_dock_x, f64::from(h + gap) + f64::from(band) * 0.38],
+            )
+        } else if right_space >= extent {
+            (
+                [x, y, w.saturating_add(extent), h],
+                [
+                    f64::from(w + gap) + f64::from(band) * 0.5,
+                    f64::from(h) * 0.32,
+                ],
+            )
+        } else if left_space >= extent {
+            (
+                [x - extent, y, w.saturating_add(extent), h],
+                [f64::from(band) * 0.5, f64::from(h) * 0.32],
             )
         } else {
             return Self::inside(target);
@@ -289,5 +314,32 @@ mod tests {
         project_event(&mut event, [100, 200, 800, 600]);
         assert!(event.x.is_nan());
         assert_eq!(event.y, 3.0);
+    }
+
+    #[test]
+    fn tall_window_near_top_prefers_open_side_instead_of_bottom_taskbar_strip() {
+        // Tall 1360x900 app near the top of a 1920x1040 work area:
+        // only 120px left above the taskbar at bottom, but 520px open on the right.
+        let target = [40, 20, 1360, 900];
+        let work = [0, 0, 1920, 1040];
+        let placement = Placement::floating(target, work, 96);
+        let dock = placement.dock.expect("exterior dock");
+        assert!(
+            dock[0] > f64::from(target[2]),
+            "tall window near top should dock in open right margin instead of bottom strip, got {dock:?}"
+        );
+        assert!(dock[1] > 100.0 && dock[1] < 450.0);
+    }
+
+    #[test]
+    fn wide_floating_window_offsets_top_dock_clear_of_center_banner() {
+        let target = [100, 200, 1400, 720];
+        let work = [0, 0, 1920, 1040];
+        let placement = Placement::floating(target, work, 96);
+        let dock = placement.dock.expect("exterior top dock");
+        assert!(
+            dock[0] > f64::from(target[2]) * 0.65,
+            "wide floating top dock should sit off dead-center to clear top banners, got {dock:?}"
+        );
     }
 }

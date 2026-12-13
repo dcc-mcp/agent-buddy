@@ -179,9 +179,10 @@ pub(super) fn paint_copy(
             dpi,
         );
     }
+    let lang = system_language_tag();
     draw_text(
         device,
-        activity.localized_label(&system_language_tag()),
+        activity.localized_label(lang),
         RECT {
             left: text_left,
             top: scale(21, dpi),
@@ -193,7 +194,7 @@ pub(super) fn paint_copy(
         MUTED,
         false,
     );
-    let stop_label = if system_language_tag().starts_with("zh") {
+    let stop_label = if lang.starts_with("zh") {
         "Esc 停止"
     } else {
         "Esc Stop"
@@ -249,6 +250,64 @@ fn paint_persistent_badge(
     );
 }
 
+struct BannerFontCache {
+    entries: Vec<(i32, i32, windows::Win32::Graphics::Gdi::HFONT)>,
+}
+
+impl BannerFontCache {
+    fn get_or_create(&mut self, height: i32, weight: i32) -> windows::Win32::Graphics::Gdi::HFONT {
+        if let Some(&(_, _, font)) = self
+            .entries
+            .iter()
+            .find(|&&(h, w, _)| h == height && w == weight)
+        {
+            return font;
+        }
+        let font = unsafe {
+            CreateFontW(
+                -height,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                u32::from(DEFAULT_PITCH.0),
+                w!("Segoe UI"),
+            )
+        };
+        if !font.0.is_null() {
+            if self.entries.len() >= 12
+                && let Some((_, _, evicted)) = self.entries.drain(0..1).next()
+            {
+                let _ = unsafe { DeleteObject(HGDIOBJ(evicted.0)) };
+            }
+            self.entries.push((height, weight, font));
+        }
+        font
+    }
+}
+
+impl Drop for BannerFontCache {
+    fn drop(&mut self) {
+        for (_, _, font) in self.entries.drain(..) {
+            if !font.0.is_null() {
+                let _ = unsafe { DeleteObject(HGDIOBJ(font.0)) };
+            }
+        }
+    }
+}
+
+thread_local! {
+    static BANNER_FONT_CACHE: RefCell<BannerFontCache> =
+        const { RefCell::new(BannerFontCache { entries: Vec::new() }) };
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_text(
     device: windows::Win32::Graphics::Gdi::HDC,
@@ -259,24 +318,7 @@ fn draw_text(
     color: COLORREF,
     centered: bool,
 ) {
-    let font = unsafe {
-        CreateFontW(
-            -height,
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            u32::from(DEFAULT_PITCH.0),
-            w!("Segoe UI"),
-        )
-    };
+    let font = BANNER_FONT_CACHE.with(|cache| cache.borrow_mut().get_or_create(height, weight));
     if font.0.is_null() {
         return;
     }
@@ -290,5 +332,4 @@ fn draw_text(
     );
     let _ = unsafe { DrawTextW(device, &mut text, &raw mut bounds, format) };
     let _ = unsafe { SelectObject(device, previous) };
-    let _ = unsafe { DeleteObject(HGDIOBJ(font.0)) };
 }

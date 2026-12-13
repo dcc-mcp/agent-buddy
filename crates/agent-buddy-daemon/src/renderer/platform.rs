@@ -178,13 +178,17 @@ const fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
     COLORREF((blue as u32) << 16 | (green as u32) << 8 | red as u32)
 }
 
-pub(super) fn system_language_tag() -> String {
-    let mut locale = [0_u16; 85];
-    let length = unsafe { GetUserDefaultLocaleName(&mut locale) };
-    if length <= 1 {
-        return "en".into();
-    }
-    String::from_utf16_lossy(&locale[..length as usize - 1])
+pub(super) fn system_language_tag() -> &'static str {
+    static TAG: OnceLock<String> = OnceLock::new();
+    TAG.get_or_init(|| {
+        let mut locale = [0_u16; 85];
+        let length = unsafe { GetUserDefaultLocaleName(&mut locale) };
+        if length <= 1 {
+            return "en".into();
+        }
+        String::from_utf16_lossy(&locale[..length as usize - 1])
+    })
+    .as_str()
 }
 
 #[derive(Clone)]
@@ -444,7 +448,7 @@ impl PlatformBanner {
             stop_key: "Escape",
             label: String::new(),
             activity,
-            activity_label: activity.localized_label(&system_language_tag()).into(),
+            activity_label: activity.localized_label(system_language_tag()).into(),
             recording: indicators.recording,
             live_observation: indicators.live_observation,
             placement: if self.inside_target.load(Ordering::Acquire) {
