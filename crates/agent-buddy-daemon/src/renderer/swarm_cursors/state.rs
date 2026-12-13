@@ -9,8 +9,8 @@ use agent_buddy_protocol::BuddyGesture;
 use agent_buddy_protocol::skin::{
     DEFAULT_CURSOR_TTL_MS, SwarmCursorEffect, SwarmCursorEvent, SwarmCursorImpression,
     SwarmCursorLod, SwarmCursorSpace, SwarmCursorStyle, SwarmCursorTool, SwarmDockMode,
-    SwarmGoopCrown, SwarmGoopMood, SwarmOverlaySettings, SwarmSignalSlot, SwarmSkinSpec,
-    parse_hex_rgb,
+    SwarmGoopCrown, SwarmGoopMood, SwarmOverlaySettings, SwarmPerformanceTier, SwarmSignalSlot,
+    SwarmSkinSpec, parse_hex_rgb,
 };
 
 use super::BodyForm;
@@ -192,6 +192,8 @@ pub(crate) struct SwarmSceneState {
     pub font_scale: f32,
     pub adaptive_resolution: bool,
     pub reference_height: u32,
+    pub performance_tier: SwarmPerformanceTier,
+    pub max_fps: Option<u8>,
 }
 
 impl Default for SwarmSceneState {
@@ -213,8 +215,16 @@ impl Default for SwarmSceneState {
             font_scale: 1.0,
             adaptive_resolution: true,
             reference_height: agent_buddy_protocol::skin::DEFAULT_REFERENCE_HEIGHT,
+            performance_tier: SwarmPerformanceTier::Auto,
+            max_fps: None,
         }
     }
+}
+
+/// Frame-rate-independent exponential blend factor equivalent to a linear speed `rate`.
+#[inline]
+fn exp_blend(rate: f32, dt: f32) -> f32 {
+    1.0 - (-rate * dt.max(0.0)).exp()
 }
 
 /// Compute the target Subdivision corner-roundness ratio (`0.14` = crisp SubD-0 voxel .. `0.74` = plush SubD-3).
@@ -439,6 +449,43 @@ impl SwarmSceneState {
         if let Some(rh) = normalized.reference_height {
             self.reference_height = rh;
         }
+        if let Some(tier) = normalized.performance_tier {
+            self.performance_tier = tier;
+        }
+        if let Some(max_fps) = normalized.max_fps {
+            self.max_fps = Some(max_fps);
+        }
+    }
+
+    /// Whether any companion cursor currently has active motion, transition, or work animation
+    /// that benefits from higher frame pacing (as opposed to a settled idle state).
+    #[must_use]
+    pub(crate) fn has_active_motion(&self) -> bool {
+        self.cursors.values().any(|c| {
+            let moving = (c.x - c.target_x).abs() > 0.35
+                || (c.y - c.target_y).abs() > 0.35
+                || (c.vx * c.vx + c.vy * c.vy) > 4.0;
+            let working = c.mood != SwarmGoopMood::Idle
+                || c.activity != SwarmCursorEffect::None
+                || c.signal.is_some()
+                || c.gesture.is_some_and(|g| !g.is_sustained());
+            let transient = !c.pulses.is_empty()
+                || !c.trail.is_empty()
+                || c.handoff_from.is_some()
+                || c.snap_droplet.is_some()
+                || c.scan_progress.is_some()
+                || c.merge_age.is_some()
+                || c.landing_squash_age < 0.9
+                || (c.path_points.len() >= 2
+                    && c.path_duration > 0.0
+                    && c.path_elapsed < c.path_duration)
+                || c.target_progress
+                    .is_some_and(|p| (p - c.display_progress).abs() > 0.004)
+                || (c.target_radius - c.goop_radius).abs() > 0.25
+                || (c.detail_opacity > 0.005 && c.detail_opacity < 0.995)
+                || (c.bubble.is_some() && c.bubble_age >= BUBBLE_HOLD_SECS);
+            moving || working || transient
+        })
     }
 
     /// Resolve effective visual LOD given current active cursor count.
@@ -1169,7 +1216,8 @@ impl SwarmSceneState {
         local_mouse: Option<[f32; 2]>,
     ) {
         self.dpi = dpi;
-        let dt = f64::from(dt_secs.clamp(0.001, 0.05));
+        let step_dt = dt_secs.clamp(0.0, 0.25);
+        let dt = f64::from(dt_secs.clamp(0.001, 0.25));
         let dpi_scale = (f32::from(dpi.clamp(96, 384) as u16) / 96.0).clamp(1.0, 4.0);
         let spring_omega = f64::from(self.skin.motion.spring_omega.clamp(8.0, 48.0));
         let blink_interval = self.skin.motion.blink_interval_secs;
@@ -1199,10 +1247,10 @@ impl SwarmSceneState {
                     cursor.activity,
                     cursor.signal.as_ref().map(|signal| signal.impression),
                 ),
-                dt_secs,
+                step_dt,
             );
-            cursor.anim_phase = (cursor.anim_phase + dt_secs * 3.0) % std::f32::consts::TAU;
-            cursor.elapsed_secs += dt_secs;
+            cursor.anim_phase = (cursor.anim_phase + step_dt * 3.0) % std::f32::consts::TAU;
+            cursor.elapsed_secs += step_dt;
             cursor.wake_pop_age = (cursor.wake_pop_age + dt_secs).min(10.0);
 
             // Desktop-pet clocks: gesture, speech bubble, idle / sleep, petting.
@@ -1408,21 +1456,21 @@ impl SwarmSceneState {
                 cursor.landing_squash_age = 0.0;
                 cursor.peak_dash_speed = 0.0;
             } else if cursor.landing_squash_age < 1.0 {
-                cursor.landing_squash_age = (cursor.landing_squash_age + dt_secs).min(10.0);
+                cursor.landing_squash_age = (cursor.landing_squash_age + step_dt).min(10.0);
             }
 
             // Smooth autonomous progress ramp OR responsive exponential progress blend
             if let Some(target_p) = cursor.target_progress {
                 if cursor.progress_ramp_duration > 0.0 {
                     cursor.progress_ramp_elapsed =
-                        (cursor.progress_ramp_elapsed + dt_secs).min(cursor.progress_ramp_duration);
+                        (cursor.progress_ramp_elapsed + step_dt).min(cursor.progress_ramp_duration);
                     let u = (cursor.progress_ramp_elapsed / cursor.progress_ramp_duration)
                         .clamp(0.0, 1.0);
                     let eased = u * u * (3.0 - 2.0 * u);
                     cursor.display_progress =
                         cursor.progress_start + (target_p - cursor.progress_start) * eased;
                 } else {
-                    let blend = (dt_secs * 12.0).min(1.0);
+                    let blend = exp_blend(12.0, step_dt);
                     cursor.display_progress += (target_p - cursor.display_progress) * blend;
                 }
             }
@@ -1447,7 +1495,7 @@ impl SwarmSceneState {
                 }
             }
             for sample in &mut cursor.trail {
-                sample.age_secs += dt_secs;
+                sample.age_secs += step_dt;
             }
             while cursor.trail.front().is_some_and(|s| s.age_secs > 0.42) {
                 cursor.trail.pop_front();
@@ -1460,18 +1508,18 @@ impl SwarmSceneState {
                 self.skin.geometry.subd_idle,
                 self.skin.geometry.subd_work,
             );
-            let subd_blend = (dt_secs * 10.0).min(1.0);
+            let subd_blend = exp_blend(10.0, step_dt);
             cursor.subd_ratio += (goal_subd - cursor.subd_ratio) * subd_blend;
             cursor.goop_radius += (cursor.target_radius - cursor.goop_radius) * subd_blend;
             if cursor.mood == SwarmGoopMood::Happy {
-                cursor.celebrate_age = (cursor.celebrate_age + dt_secs).min(12.0);
+                cursor.celebrate_age = (cursor.celebrate_age + step_dt).min(12.0);
             } else {
                 cursor.celebrate_age = 0.0;
             }
 
             // Advance organic companion eye gaze, natural blink, and edge-peel snap droplet
             if blink_interval > 0.25 {
-                cursor.blink_timer = (cursor.blink_timer + dt_secs) % blink_interval;
+                cursor.blink_timer = (cursor.blink_timer + step_dt) % blink_interval;
             } else {
                 cursor.blink_timer = 0.0;
             }
@@ -1531,7 +1579,7 @@ impl SwarmSceneState {
                     ((cursor.anim_phase * 0.45).sin() * 0.24, 0.12)
                 }
             };
-            let gaze_blend = (dt_secs * 14.0).min(1.0);
+            let gaze_blend = exp_blend(14.0, step_dt);
             cursor.look_dx += (goal_lx - cursor.look_dx) * gaze_blend;
             cursor.look_dy += (goal_ly - cursor.look_dy) * gaze_blend;
 
@@ -1548,10 +1596,11 @@ impl SwarmSceneState {
                 cursor.was_tethered = is_tethered;
             }
             if let Some(ref mut drop) = cursor.snap_droplet {
-                drop[3] += dt_secs;
+                drop[3] += step_dt;
                 // Gentle drift toward the Goop while shrinking away
-                drop[0] += (cursor.x as f32 - drop[0]) * (dt_secs * 4.0).min(1.0);
-                drop[1] += (cursor.y as f32 - drop[1]) * (dt_secs * 4.0).min(1.0);
+                let droplet_blend = exp_blend(4.0, step_dt);
+                drop[0] += (cursor.x as f32 - drop[0]) * droplet_blend;
+                drop[1] += (cursor.y as f32 - drop[1]) * droplet_blend;
                 if drop[3] >= 0.55 {
                     cursor.snap_droplet = None;
                 }
@@ -1559,13 +1608,13 @@ impl SwarmSceneState {
 
             // Advance click pulse ripples
             for pulse in &mut cursor.pulses {
-                pulse.age_secs += dt_secs;
+                pulse.age_secs += step_dt;
             }
             cursor.pulses.retain(|p| p.age_secs < PULSE_DURATION_SECS);
 
             // Advance handoff arc fade
             if cursor.handoff_from.is_some() {
-                cursor.handoff_age_secs += dt_secs;
+                cursor.handoff_age_secs += step_dt;
                 if cursor.handoff_age_secs >= HANDOFF_DURATION_SECS {
                     cursor.handoff_from = None;
                 }
@@ -1618,7 +1667,7 @@ impl SwarmSceneState {
                 8.0
             };
             cursor.hover_fade +=
-                (goal_hover_fade - cursor.hover_fade) * (dt_secs * fade_speed).min(1.0);
+                (goal_hover_fade - cursor.hover_fade) * exp_blend(fade_speed, step_dt);
 
             // Cursor TTL fade-out combined with live pointer hover-fade
             let idle = now.saturating_duration_since(cursor.last_event_at);
@@ -2335,6 +2384,85 @@ mod tests {
             scene.cursors["pet"].gesture,
             Some(BuddyGesture::Sleep),
             "sleep is a resting state and must not expire on its own"
+        );
+    }
+
+    #[test]
+    fn spring_and_blend_converge_consistently_across_frame_rates() {
+        let now = Instant::now();
+        let bounds = [0, 0, 1280, 720];
+
+        let mut fast = SwarmSceneState::default();
+        let mut slow = SwarmSceneState::default();
+        let mut ev = base_event("runner", 0.2, 0.2);
+        ev.progress = Some(0.0);
+        fast.apply_event(ev.clone(), bounds, now);
+        slow.apply_event(ev, bounds, now);
+
+        let mut next = base_event("runner", 0.8, 0.7);
+        next.progress = Some(1.0);
+        fast.apply_event(next.clone(), bounds, now + Duration::from_millis(1));
+        slow.apply_event(next, bounds, now + Duration::from_millis(1));
+
+        // 60 FPS (6 x 16.67ms) vs 10 FPS (1 x 100ms) after 100ms simulated elapsed time.
+        for i in 1..=6 {
+            let t = now + Duration::from_secs_f32(1.0 / 60.0 * i as f32);
+            fast.step_interactive(1.0 / 60.0, t, Some(bounds), 96, false, None);
+        }
+        slow.step_interactive(
+            0.1,
+            now + Duration::from_millis(101),
+            Some(bounds),
+            96,
+            false,
+            None,
+        );
+
+        let f = &fast.cursors["runner"];
+        let s = &slow.cursors["runner"];
+        assert!(
+            (f.x - s.x).abs() < 4.0 && (f.y - s.y).abs() < 4.0,
+            "10fps step ({:.2}, {:.2}) should track 60fps ({:.2}, {:.2}) without stalling",
+            s.x,
+            s.y,
+            f.x,
+            f.y
+        );
+        assert!(
+            (f.display_progress - s.display_progress).abs() < 0.02,
+            "exponential blend must stay frame-rate independent (fast={}, slow={})",
+            f.display_progress,
+            s.display_progress
+        );
+    }
+
+    #[test]
+    fn has_active_motion_clears_after_idle_cursor_settles() {
+        let mut scene = SwarmSceneState::default();
+        let now = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+        let mut ev = base_event("idle-agent", 0.5, 0.5);
+        ev.mood = Some(SwarmGoopMood::Work);
+        scene.apply_event(ev, bounds, now);
+        assert!(scene.has_active_motion());
+
+        let mut settle = base_event("idle-agent", 0.5, 0.5);
+        settle.mood = Some(SwarmGoopMood::Idle);
+        settle.tool = SwarmCursorTool::Pointer;
+        settle.verb = None;
+        settle.detail = None;
+        settle.progress = None;
+        settle.effect = SwarmCursorEffect::None;
+        settle.gesture = None;
+        scene.apply_event(settle, bounds, now + Duration::from_millis(20));
+
+        for i in 1..=40 {
+            let t = now + Duration::from_millis(20 + i * 50);
+            scene.step_interactive(0.05, t, Some(bounds), 96, false, None);
+        }
+        assert!(
+            !scene.has_active_motion(),
+            "settled idle cursor with no active transients should enter low-power pacing"
         );
     }
 }

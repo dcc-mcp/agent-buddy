@@ -68,6 +68,7 @@ pub enum ResolvedIndicatorMotion {
 pub enum IndicatorMotionSource {
     SystemPreference,
     SessionOverride,
+    RemoteSession,
     SafeFallback,
     PlatformUnavailable,
 }
@@ -110,6 +111,20 @@ impl IndicatorMotionStatus {
             },
             IndicatorMotionPolicy::Reduce => Self::resolve(requested, false),
             IndicatorMotionPolicy::Animate => Self::resolve(requested, true),
+        }
+    }
+
+    #[must_use]
+    pub const fn resolve_from_environment(
+        requested: IndicatorMotionPolicy,
+        system_animations: Option<bool>,
+        remote_session: bool,
+    ) -> Self {
+        match requested {
+            IndicatorMotionPolicy::Auto if remote_session => {
+                Self::from_enabled(requested, false, IndicatorMotionSource::RemoteSession)
+            }
+            _ => Self::resolve_from_system(requested, system_animations),
         }
     }
 
@@ -3353,6 +3368,39 @@ mod tests {
     }
 
     #[test]
+    fn indicator_motion_reduces_automatically_for_remote_session() {
+        let remote_auto = IndicatorMotionStatus::resolve_from_environment(
+            IndicatorMotionPolicy::Auto,
+            Some(true),
+            true,
+        );
+        assert!(!remote_auto.motion_enabled);
+        assert_eq!(remote_auto.resolved, ResolvedIndicatorMotion::Reduce);
+        assert_eq!(remote_auto.source, IndicatorMotionSource::RemoteSession);
+
+        let remote_animate = IndicatorMotionStatus::resolve_from_environment(
+            IndicatorMotionPolicy::Animate,
+            Some(true),
+            true,
+        );
+        assert!(remote_animate.motion_enabled);
+        assert_eq!(remote_animate.resolved, ResolvedIndicatorMotion::Animate);
+        assert_eq!(
+            remote_animate.source,
+            IndicatorMotionSource::SessionOverride
+        );
+
+        let local_auto = IndicatorMotionStatus::resolve_from_environment(
+            IndicatorMotionPolicy::Auto,
+            Some(true),
+            false,
+        );
+        assert!(local_auto.motion_enabled);
+        assert_eq!(local_auto.resolved, ResolvedIndicatorMotion::Animate);
+        assert_eq!(local_auto.source, IndicatorMotionSource::SystemPreference);
+    }
+
+    #[test]
     fn actual_input_overrides_idle_and_terminal_presentation() {
         for status in [BuddyStatus::Idle, BuddyStatus::Done, BuddyStatus::Failed] {
             let target = TargetRef {
@@ -4560,9 +4608,9 @@ mod tests {
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetWindow,
-            GetWindowLongW, HWND_TOP, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST, WS_POPUP,
+            GetWindowLongW, HWND_TOP, IsWindowVisible, RegisterClassW, SW_SHOWNOACTIVATE,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, WNDCLASSW,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         };
         use windows::core::PCWSTR;
 
@@ -4702,7 +4750,15 @@ mod tests {
             ttl_ms: None,
             remove: false,
         });
-        std::thread::sleep(Duration::from_millis(60));
+        let paint_deadline = Instant::now() + Duration::from_secs(2);
+        while !unsafe { IsWindowVisible(overlay_hwnd).as_bool() } && Instant::now() < paint_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            unsafe { IsWindowVisible(overlay_hwnd).as_bool() },
+            "overlay_hwnd must become visible after receiving an active event"
+        );
 
         // Walk upward (GW_HWNDPREV) from target_a: we must encounter overlay_hwnd BEFORE blocker_b!
         let mut cur = target_a;

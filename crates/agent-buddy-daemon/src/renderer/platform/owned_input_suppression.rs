@@ -1,11 +1,16 @@
 //! A private request channel to one renderer. No HWNDs or peer enumeration
 //! cross this boundary: only its window-owning thread changes presentation.
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
 
 use crate::renderer::IndicatorError;
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(1);
+pub(super) const WM_SUPPRESSION_WAKE: u32 = WM_APP + 1;
 
 #[derive(Default)]
 struct Requests {
@@ -18,10 +23,24 @@ struct Requests {
 pub(super) struct RendererSuppression {
     requests: Mutex<Requests>,
     changed: Condvar,
+    wake_thread_id: AtomicU32,
     pub(super) execution_frame: Mutex<Option<super::execution_frame::Exposure>>,
 }
 
 impl RendererSuppression {
+    pub(super) fn set_wake_thread(&self, thread_id: u32) {
+        self.wake_thread_id.store(thread_id, Ordering::Release);
+    }
+
+    pub(super) fn wake(&self) {
+        let tid = self.wake_thread_id.load(Ordering::Acquire);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_SUPPRESSION_WAKE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
     pub(super) fn acquire(
         self: &Arc<Self>,
         valid: impl Fn() -> bool,
@@ -39,6 +58,7 @@ impl RendererSuppression {
             return Err(unavailable());
         }
         requests.holders = requests.holders.checked_add(1).ok_or_else(unavailable)?;
+        self.wake();
         let guard = Guard(Arc::clone(self));
         loop {
             if requests.stopped || !valid() {
@@ -89,6 +109,7 @@ impl RendererSuppression {
     }
 
     pub(super) fn stop(&self) {
+        self.wake_thread_id.store(0, Ordering::Release);
         if let Ok(mut frame) = self.execution_frame.lock() {
             *frame = None;
         }
@@ -110,12 +131,17 @@ pub(crate) struct Guard(Arc<RendererSuppression>);
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        let mut released_last = false;
         if let Ok(mut requests) = self.0.requests.lock() {
             requests.holders -= 1;
             if requests.holders == 0 {
                 requests.hidden = false;
+                released_last = true;
             }
         }
         self.0.changed.notify_all();
+        if released_last {
+            self.0.wake();
+        }
     }
 }

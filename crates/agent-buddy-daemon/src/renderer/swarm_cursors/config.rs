@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use agent_buddy_protocol::skin::{
     DEFAULT_REFERENCE_HEIGHT, MAX_CURSOR_SCALE, MAX_FONT_SCALE, MAX_REFERENCE_HEIGHT,
     MIN_CURSOR_SCALE, MIN_FONT_SCALE, MIN_REFERENCE_HEIGHT, SwarmCuaConfig, SwarmCursorLod,
-    SwarmCursorStyle, SwarmDockMode, SwarmOverlaySettings, SwarmSkinSpec,
+    SwarmCursorStyle, SwarmDockMode, SwarmOverlaySettings, SwarmPerformanceTier, SwarmSkinSpec,
 };
 use serde::Serialize;
 
@@ -39,6 +39,8 @@ pub struct CliConfigOverrides {
     pub adaptive_resolution: Option<bool>,
     pub reference_height: Option<u32>,
     pub hud_title: Option<String>,
+    pub performance_tier: Option<SwarmPerformanceTier>,
+    pub max_fps: Option<u8>,
 }
 
 /// Effective resolved configuration together with provenance and expanded search paths.
@@ -146,6 +148,8 @@ impl ResolvedCuaConfig {
             font_scale: cfg.font_scale,
             adaptive_resolution: cfg.adaptive_resolution,
             reference_height: cfg.reference_height,
+            performance_tier: cfg.performance_tier,
+            max_fps: cfg.max_fps,
             ..Default::default()
         };
         (settings, appearance)
@@ -374,6 +378,16 @@ fn parse_lod_str(raw: &str) -> Option<SwarmCursorLod> {
     }
 }
 
+fn parse_performance_tier_str(raw: &str) -> Option<SwarmPerformanceTier> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(SwarmPerformanceTier::Auto),
+        "high" => Some(SwarmPerformanceTier::High),
+        "reduced" => Some(SwarmPerformanceTier::Reduced),
+        "static" => Some(SwarmPerformanceTier::Static),
+        _ => None,
+    }
+}
+
 fn load_config_file(path: &Path) -> Result<SwarmCuaConfig, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|err| format!("failed to read config '{}': {err}", path.display()))?;
@@ -413,6 +427,12 @@ fn record_config_sources(
     if cfg.hud_title.is_some() {
         sources.insert("hud_title".to_owned(), label.to_owned());
     }
+    if cfg.performance_tier.is_some() {
+        sources.insert("performance_tier".to_owned(), label.to_owned());
+    }
+    if cfg.max_fps.is_some() {
+        sources.insert("max_fps".to_owned(), label.to_owned());
+    }
 }
 
 /// Resolve the full layered DCC-CUA configuration across built-in defaults,
@@ -442,6 +462,8 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         "font_scale",
         "adaptive_resolution",
         "reference_height",
+        "performance_tier",
+        "max_fps",
     ] {
         sources.insert(key.to_owned(), "default".to_owned());
     }
@@ -459,6 +481,8 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         adaptive_resolution: Some(true),
         reference_height: Some(DEFAULT_REFERENCE_HEIGHT),
         hud_title: None,
+        performance_tier: Some(SwarmPerformanceTier::Auto),
+        max_fps: None,
         ..SwarmCuaConfig::default()
     };
 
@@ -554,6 +578,18 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         env_layer.hud_title = Some(v);
         sources.insert("hud_title".to_owned(), source);
     }
+    if let Some((source, v)) = overlay_env("PERFORMANCE_TIER")
+        && let Some(tier) = parse_performance_tier_str(&v)
+    {
+        env_layer.performance_tier = Some(tier);
+        sources.insert("performance_tier".to_owned(), source);
+    }
+    if let Some((source, v)) = overlay_env("MAX_FPS")
+        && let Ok(fps) = v.trim().parse::<u8>()
+    {
+        env_layer.max_fps = Some(fps);
+        sources.insert("max_fps".to_owned(), source);
+    }
     merged = merged.merge_overlay(env_layer);
 
     // Layer 4: CLI flags (highest priority)
@@ -603,6 +639,17 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
     {
         cli_layer.hud_title = Some(title.clone());
         sources.insert("hud_title".to_owned(), "cli:--hud-title".to_owned());
+    }
+    if let Some(tier) = overrides.performance_tier {
+        cli_layer.performance_tier = Some(tier);
+        sources.insert(
+            "performance_tier".to_owned(),
+            "cli:--performance-tier".to_owned(),
+        );
+    }
+    if let Some(fps) = overrides.max_fps {
+        cli_layer.max_fps = Some(fps);
+        sources.insert("max_fps".to_owned(), "cli:--max-fps".to_owned());
     }
     merged = merged.merge_overlay(cli_layer);
 
@@ -1191,5 +1238,27 @@ mod tests {
         assert_eq!(by_id.name, "Studio Neo");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_performance_tier_and_max_fps_propagate_into_native_settings() {
+        let resolved = resolve_cua_config(&CliConfigOverrides {
+            performance_tier: Some(SwarmPerformanceTier::Reduced),
+            max_fps: Some(15),
+            ..Default::default()
+        })
+        .expect("resolved config");
+        assert_eq!(
+            resolved.effective.performance_tier,
+            Some(SwarmPerformanceTier::Reduced)
+        );
+        assert_eq!(resolved.effective.max_fps, Some(15));
+        let (settings, _) =
+            resolved.native_settings(studio::default_skin(None), false, PortraitPreference::Auto);
+        assert_eq!(
+            settings.performance_tier,
+            Some(SwarmPerformanceTier::Reduced)
+        );
+        assert_eq!(settings.max_fps, Some(15));
     }
 }

@@ -68,6 +68,12 @@ impl Panes {
         self.active = 0;
     }
 
+    pub(super) fn sync_z_order(&self, maximized: bool) {
+        if self.active > 0 {
+            sync_overlay_z_order(self.handles[0], self.target, maximized, false);
+        }
+    }
+
     pub(super) fn present(
         &mut self,
         surface: &DibSurface,

@@ -30,19 +30,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyWindow, DispatchMessageW,
     DrawIconEx, GCLP_HICON, GCLP_HICONSM, GW_HWNDPREV, GetClassLongPtrW, GetClientRect,
-    GetMessageW, GetPropW, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, HC_ACTION, HHOOK, HICON, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST, ICON_SMALL2, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, KillTimer,
-    LLKHF_INJECTED, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    RegisterClassW, RemovePropW, SEND_MESSAGE_TIMEOUT_FLAGS, SET_WINDOW_POS_FLAGS,
-    SMTO_ABORTIFHUNG, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW, SetLayeredWindowAttributes, SetPropW,
-    SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_GETICON, WM_KEYDOWN,
-    WM_KEYUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WNDCLASSW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetMessageW, GetPropW, GetSystemMetrics, GetWindow, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, HC_ACTION, HHOOK, HICON, HTTRANSPARENT,
+    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_SMALL2, IsWindow, IsWindowVisible,
+    KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_NOREMOVE,
+    PeekMessageW, PostThreadMessageW, RegisterClassW, RemovePropW, SEND_MESSAGE_TIMEOUT_FLAGS,
+    SET_WINDOW_POS_FLAGS, SM_REMOTESESSION, SMTO_ABORTIFHUNG, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageTimeoutW,
+    SetLayeredWindowAttributes, SetPropW, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_GETICON, WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT,
+    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WNDPROC, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, HRESULT, PCWSTR, w};
 
@@ -95,7 +95,14 @@ const OVERLAY_INSTANCE_PROP: PCWSTR = w!("DccCuaOwnedPresenterInstance");
 static NEXT_OVERLAY_INSTANCE: AtomicUsize = AtomicUsize::new(1);
 const BANNER_ALPHA: u8 = 248;
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+const FRAME_INTERVAL_STATIONARY: Duration = Duration::from_millis(66);
+const FRAME_INTERVAL_REMOTE_STATIONARY: Duration = Duration::from_millis(100);
 const ESCAPE_HOOK_WATCHDOG_INTERVAL_MS: u32 = 1_000;
+
+/// Returns `true` when running inside a Remote Desktop / Terminal Services session.
+pub(crate) fn is_remote_session() -> bool {
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
 // Starting the Win32 overlay can be delayed by a saturated interactive
 // desktop (for example while a DCC is cooking and UIA providers are hung).
 // Keep the wait bounded, but give the dedicated banner thread enough time to
@@ -299,9 +306,10 @@ impl PlatformBanner {
         generation: u64,
     ) -> Result<Self, IndicatorError> {
         let escape_hub = EscapeHubLease::acquire()?;
-        let motion = IndicatorMotionStatus::resolve_from_system(
+        let motion = IndicatorMotionStatus::resolve_from_environment(
             requested_motion,
             system_animation_preference(),
+            is_remote_session(),
         );
         let stop = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicBool::new(false));
@@ -1107,6 +1115,7 @@ fn run_banner(
 
     let mut acknowledged_capture_request = 0_u64;
     let mut cursor_exclusion = capture_exclusion::CursorSuppression::default();
+    input_suppression.set_wake_thread(unsafe { GetCurrentThreadId() });
     while !stop.load(Ordering::Acquire) {
         if !runtime.hub_active.load(Ordering::Acquire) {
             return Err(IndicatorError::Backend("Escape hub stopped".into()));
@@ -1166,9 +1175,10 @@ fn run_banner(
             &mut cursor_exclusion,
         );
         if owned_input_hidden || capture_hidden {
-            frame_wait::wait_for_frame(stop, interrupted, runtime)?;
+            frame_wait::wait_for_frame(stop, interrupted, runtime, FRAME_INTERVAL)?;
             continue;
         }
+        let mut frame_changed = false;
         let indicators = BannerIndicators {
             recording: runtime.recording.load(Ordering::Acquire),
             live_observation: runtime.live_observation.load(Ordering::Acquire),
@@ -1191,6 +1201,7 @@ fn run_banner(
                 displayed_activity = next_activity;
                 displayed_recording = indicators.recording;
                 displayed_live_observation = indicators.live_observation;
+                frame_changed = true;
             }
         }
         let next_pose =
@@ -1209,6 +1220,7 @@ fn run_banner(
             };
             if updated.is_ok() {
                 avatar_pose = next_pose;
+                frame_changed = true;
                 let _ = unsafe { InvalidateRect(Some(overlay.0), None, false) };
             }
         }
@@ -1222,6 +1234,7 @@ fn run_banner(
             );
             if rendered {
                 frame_alpha = next_frame_alpha;
+                frame_changed = true;
             }
         }
         let reassert_z_order = overlay_sync.observe(presentation);
@@ -1229,6 +1242,7 @@ fn run_banner(
             let next_compact_hidden = compact_target(next_target);
             if next_compact_hidden != compact_hidden {
                 compact_hidden = next_compact_hidden;
+                frame_changed = true;
                 let command = if compact_hidden {
                     SW_HIDE
                 } else {
@@ -1259,6 +1273,7 @@ fn run_banner(
             {
                 geometry = next_geometry;
                 inside_target.store(geometry.inside_target, Ordering::Release);
+                frame_changed = true;
             }
             let next_frame_geometry = target_frame_geometry(next_target);
             if next_frame_geometry != frame_geometry {
@@ -1278,9 +1293,11 @@ fn run_banner(
                 );
                 if rendered {
                     frame_geometry = next_frame_geometry;
+                    frame_changed = true;
                 }
             }
             if reassert_z_order {
+                frame_changed = true;
                 record_rendering_result(
                     rendering_failure,
                     position_banner(overlay.0, target_window, geometry, false),
@@ -1292,6 +1309,7 @@ fn run_banner(
                     );
                 }
             } else if !compact_hidden && !visible.load(Ordering::Acquire) {
+                frame_changed = true;
                 let _ = unsafe { ShowWindow(overlay.0, SW_SHOWNOACTIVATE) };
                 for (band, frame) in frames.iter().enumerate() {
                     let command =
@@ -1309,13 +1327,21 @@ fn run_banner(
                 Ordering::Release,
             );
         } else if visible.swap(false, Ordering::AcqRel) {
+            frame_changed = true;
             let _ = unsafe { ShowWindow(overlay.0, SW_HIDE) };
             for frame in &frames {
                 let _ = unsafe { ShowWindow(frame.0, SW_HIDE) };
             }
             frame_visible.store(false, Ordering::Release);
         }
-        frame_wait::wait_for_frame(stop, interrupted, runtime)?;
+        let wait_interval = if frame_changed {
+            FRAME_INTERVAL
+        } else if is_remote_session() {
+            FRAME_INTERVAL_REMOTE_STATIONARY
+        } else {
+            FRAME_INTERVAL_STATIONARY
+        };
+        frame_wait::wait_for_frame(stop, interrupted, runtime, wait_interval)?;
     }
     Ok(())
 }

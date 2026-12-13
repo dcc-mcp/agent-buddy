@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::renderer::interrupt::{interrupt_generation, interrupt_generation_changed};
 use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -8,17 +8,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PeekMessageW, QS_ALLINPUT, TranslateMessage, WM_QUIT,
 };
 
-use super::{BannerRuntime, FRAME_INTERVAL, IndicatorError};
+use super::owned_input_suppression::WM_SUPPRESSION_WAKE;
+use super::{BannerRuntime, IndicatorError};
 
 /// Keep the render interval without suspending the window-owning thread's
-/// message service. Queue traffic never resets this deadline. Native message
-/// handlers must themselves return; this is not a hard real-time guarantee.
+/// message service. Queue traffic never resets this deadline, except an
+/// explicit `WM_SUPPRESSION_WAKE` from input-suppression handoff.
 pub(super) fn wait_for_frame(
     stop: &AtomicBool,
     interrupted: &AtomicBool,
     runtime: &BannerRuntime,
+    interval: Duration,
 ) -> Result<(), IndicatorError> {
-    let deadline = Instant::now() + FRAME_INTERVAL;
+    let deadline = Instant::now() + interval;
     loop {
         if stop_requested(stop, interrupted, runtime)? || Instant::now() >= deadline {
             return Ok(());
@@ -32,6 +34,9 @@ pub(super) fn wait_for_frame(
                 return Err(IndicatorError::Backend(
                     "indicator message queue quit".into(),
                 ));
+            }
+            if message.message == WM_SUPPRESSION_WAKE {
+                return Ok(());
             }
             unsafe {
                 let _ = TranslateMessage(&message);

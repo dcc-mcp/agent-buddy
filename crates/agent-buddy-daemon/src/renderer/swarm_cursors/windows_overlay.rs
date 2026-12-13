@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use agent_buddy_protocol::skin::{
     SwarmBodyShape, SwarmCursorEvent, SwarmCursorLod, SwarmDockMode, SwarmOverlaySettings,
+    SwarmPerformanceTier,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -60,7 +61,7 @@ mod footprint_tests;
 mod pacing;
 mod panes;
 use super::BodyForm;
-use pacing::Rate;
+use pacing::FramePace;
 
 const OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
 const WM_SWARM_WAKE: u32 = WM_APP + 11;
@@ -770,23 +771,52 @@ fn sync_overlay_z_order(
         }
     }
 
-    let mut cur = target_hwnd;
     let mut insert_after: Option<HWND> = None;
-    for _ in 0..512 {
-        let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
-            break;
-        };
-        if prev.0.is_null() {
+    let mut walk_completed = false;
+    for _attempt in 0..3 {
+        let mut cur = target_hwnd;
+        insert_after = None;
+        walk_completed = false;
+        let mut transient_err = false;
+        for _ in 0..512 {
+            let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+                transient_err = true;
+                break;
+            };
+            if prev.0.is_null() {
+                walk_completed = true;
+                break;
+            }
+            cur = prev;
+            if prev == overlay_hwnd || panes::group(prev) == overlay_hwnd {
+                continue;
+            }
+            if is_window_topmost(prev) == want_topmost {
+                insert_after = Some(prev);
+                walk_completed = true;
+                break;
+            }
+        }
+        if !transient_err {
             break;
         }
-        cur = prev;
-        if prev == overlay_hwnd {
-            continue;
+    }
+
+    if insert_after.is_none() && !walk_completed && !want_topmost {
+        if ensure_shown && unsafe { !IsWindowVisible(overlay_hwnd).as_bool() } {
+            unsafe {
+                let _ = SetWindowPos(
+                    overlay_hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            }
         }
-        if is_window_topmost(prev) == want_topmost {
-            insert_after = Some(prev);
-            break;
-        }
+        return;
     }
 
     let z_anchor = insert_after.unwrap_or(if want_topmost { HWND_TOPMOST } else { HWND_TOP });
@@ -1110,6 +1140,12 @@ fn run_overlay_thread(
     let mut was_non_empty = false;
     let mut prev_dirty: Vec<[i32; 4]> = Vec::new();
     let mut need_full_clear = true;
+    let mut presented_once = false;
+    let mut prev_bounds = bounds;
+    let mut prev_maximized = init_geom.is_maximized;
+    let mut prev_local_mouse: Option<[f32; 2]> = None;
+    let mut prev_cursor_count = 0usize;
+    let mut prev_has_active_motion = true;
 
     let _ = ready_tx.send(Ok(hwnd.0 as usize));
 
@@ -1135,6 +1171,8 @@ fn run_overlay_thread(
             .lock()
             .map(|mut guard| std::mem::take(&mut *guard))
             .unwrap_or_default();
+        let had_pending = !pending.is_empty();
+        let geom_changed = bounds != prev_bounds || is_maximized != prev_maximized;
         let now = Instant::now();
         for op in pending {
             match op {
@@ -1164,7 +1202,9 @@ fn run_overlay_thread(
         }
 
         if yielded || bounds[2] <= 0 || bounds[3] <= 0 {
-            clock.schedule(Rate::Hidden, now);
+            clock.schedule_pace(FramePace::hidden(), now);
+            presented_once = false;
+            prev_cursor_count = 0;
             panes.hide();
             continue;
         }
@@ -1178,7 +1218,9 @@ fn run_overlay_thread(
 
         let active_count = scene.cursors.len();
         if active_count == 0 {
-            clock.schedule(Rate::Hidden, now);
+            clock.schedule_pace(FramePace::hidden(), now);
+            presented_once = false;
+            prev_cursor_count = 0;
             if was_non_empty {
                 surface.pixels_mut().fill(0);
                 need_full_clear = true;
@@ -1191,9 +1233,40 @@ fn run_overlay_thread(
         was_non_empty = true;
         let personal = scene.cursors.values().any(|c| c.form != BodyForm::Skin);
         let foreground = is_desktop_stage || unsafe { GetForegroundWindow() } == target_hwnd;
-        let rate = Rate::visible(personal, foreground, scene.reduced_motion);
-        scene.sprite_cache.motion_enabled = rate == Rate::Personal;
-        clock.schedule(rate, now);
+        let remote_session = crate::renderer::platform::is_remote_session();
+        let has_active_motion = scene.has_active_motion();
+        let pace = FramePace::resolve(
+            personal,
+            foreground,
+            scene.reduced_motion,
+            remote_session,
+            scene.performance_tier,
+            scene.max_fps,
+            has_active_motion,
+        );
+        scene.sprite_cache.motion_enabled =
+            pace.effective_tier == SwarmPerformanceTier::High && personal && foreground;
+        clock.schedule_pace(pace, now);
+
+        let bounds_resized = surface.width != bounds[2] || surface.height != bounds[3];
+        let can_skip_static_redraw = presented_once
+            && !had_pending
+            && !geom_changed
+            && !bounds_resized
+            && !need_full_clear
+            && active_count == prev_cursor_count
+            && local_mouse == prev_local_mouse
+            && presentation.failures == 0
+            && presentation.ready(now)
+            && config.export_frame_path.is_none()
+            && (pace.effective_tier == SwarmPerformanceTier::Static
+                || (pace.effective_tier == SwarmPerformanceTier::Reduced
+                    && !has_active_motion
+                    && !prev_has_active_motion));
+        if can_skip_static_redraw {
+            panes.sync_z_order(is_maximized);
+            continue;
+        }
 
         if surface.width != bounds[2] || surface.height != bounds[3] {
             if let Ok(resized) = DibSurface::new(bounds[2], bounds[3]) {
@@ -1732,6 +1805,12 @@ fn run_overlay_thread(
             continue;
         }
         presentation = PresentationRetry::default();
+        presented_once = true;
+        prev_bounds = bounds;
+        prev_maximized = is_maximized;
+        prev_local_mouse = local_mouse;
+        prev_cursor_count = active_count;
+        prev_has_active_motion = has_active_motion;
         if let Some(ref export_path) = config.export_frame_path
             && last_export.elapsed() >= Duration::from_millis(30)
         {

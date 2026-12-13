@@ -21,6 +21,8 @@ pub const MIN_CURSOR_SCALE: f32 = 0.5;
 pub const MAX_CURSOR_SCALE: f32 = 2.5;
 pub const MIN_FONT_SCALE: f32 = 0.6;
 pub const MAX_FONT_SCALE: f32 = 2.2;
+pub const MIN_MAX_FPS: u8 = 10;
+pub const MAX_MAX_FPS: u8 = 120;
 pub const MAX_SEARCH_PATHS: usize = 32;
 pub const MAX_AGENT_ID_CHARS: usize = 64;
 pub const MAX_NAME_CHARS: usize = 32;
@@ -59,6 +61,21 @@ pub enum SwarmCursorLod {
     Compact,
     /// High-density 10..32+ agent hive mode: trails + mini-badges + focal promotion + dock.
     Hive,
+}
+
+/// Overlay animation fidelity / frame-rate tier across local and remote sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmPerformanceTier {
+    /// Adapts automatically (`High` on local desktops, `Reduced` in RDP / reduced-motion).
+    #[default]
+    Auto,
+    /// Full high-FPS spring motion and decorative visual effects.
+    High,
+    /// Capped low-bandwidth frame cadence (10-15 FPS) with decorative idle motion toned down.
+    Reduced,
+    /// Minimal event-driven visual updates with decorative animation paused.
+    Static,
 }
 
 /// Window-chrome & telemetry overlay presentation mode.
@@ -2015,6 +2032,12 @@ pub struct SwarmOverlaySettings {
     /// Baseline logical viewport height for `1.0x` adaptive scaling (default `1080`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_height: Option<u32>,
+    /// Optional animation fidelity / frame-rate tier (`auto` | `high` | `reduced` | `static`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance_tier: Option<SwarmPerformanceTier>,
+    /// Optional explicit frame rate cap (`10..=120` FPS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<u8>,
 }
 
 impl SwarmOverlaySettings {
@@ -2043,6 +2066,7 @@ impl SwarmOverlaySettings {
         self.reference_height = self
             .reference_height
             .map(|h| h.clamp(MIN_REFERENCE_HEIGHT, MAX_REFERENCE_HEIGHT));
+        self.max_fps = self.max_fps.map(|fps| fps.clamp(MIN_MAX_FPS, MAX_MAX_FPS));
         self
     }
 }
@@ -2090,6 +2114,12 @@ pub struct SwarmCuaConfig {
     /// Optional custom HUD banner title when `--dock hud|feed` is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hud_title: Option<String>,
+    /// Default overlay performance tier (`auto` | `high` | `reduced` | `static`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance_tier: Option<SwarmPerformanceTier>,
+    /// Optional explicit frame rate cap (`10..=120` FPS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<u8>,
 }
 
 impl Default for SwarmCuaConfig {
@@ -2107,6 +2137,8 @@ impl Default for SwarmCuaConfig {
             adaptive_resolution: None,
             reference_height: None,
             hud_title: None,
+            performance_tier: None,
+            max_fps: None,
         }
     }
 }
@@ -2167,6 +2199,7 @@ impl SwarmCuaConfig {
             .reference_height
             .map(|h| h.clamp(MIN_REFERENCE_HEIGHT, MAX_REFERENCE_HEIGHT));
         self.hud_title = normalized_hud_title(self.hud_title.as_deref());
+        self.max_fps = self.max_fps.map(|fps| fps.clamp(MIN_MAX_FPS, MAX_MAX_FPS));
         self
     }
 
@@ -2220,6 +2253,12 @@ impl SwarmCuaConfig {
         }
         if other.hud_title.is_some() {
             self.hud_title = other.hud_title;
+        }
+        if other.performance_tier.is_some() {
+            self.performance_tier = other.performance_tier;
+        }
+        if other.max_fps.is_some() {
+            self.max_fps = other.max_fps;
         }
         self.normalized()
     }
@@ -3071,5 +3110,26 @@ mod tests {
             explicit.effective_look_at_space(),
             SwarmCursorSpace::WindowNormalized
         );
+    }
+
+    #[test]
+    fn performance_tier_and_max_fps_roundtrip_and_clamp() {
+        let cfg = SwarmCuaConfig {
+            performance_tier: Some(SwarmPerformanceTier::Reduced),
+            max_fps: Some(3),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(cfg.performance_tier, Some(SwarmPerformanceTier::Reduced));
+        assert_eq!(cfg.max_fps, Some(MIN_MAX_FPS));
+
+        let high = SwarmOverlaySettings {
+            performance_tier: Some(SwarmPerformanceTier::Static),
+            max_fps: Some(240),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(high.performance_tier, Some(SwarmPerformanceTier::Static));
+        assert_eq!(high.max_fps, Some(MAX_MAX_FPS));
     }
 }
