@@ -16,8 +16,9 @@ permissions:
   contents: write
   pull-requests: write
 
+# Main pushes, tag events and repair dispatches must not publish in parallel.
 concurrency:
-  group: release-${{ inputs.tag || github.ref }}
+  group: agent-buddy-release
   cancel-in-progress: false
 
 jobs:
