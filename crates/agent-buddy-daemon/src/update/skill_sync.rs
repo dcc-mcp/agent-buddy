@@ -36,7 +36,20 @@ pub const UNIFIED_SKILL_ROOT_RELS: &[&str] = &[
 /// Return the canonical official `homepage` URL required in `SKILL.md` frontmatter.
 #[must_use]
 pub fn official_skill_homepage(skill_name: &str) -> String {
+    format!("https://github.com/dcc-mcp/agent-buddy/blob/main/skills/{skill_name}/SKILL.md")
+}
+
+/// Return the legacy `dcc-buddy` `homepage` URL accepted for already-installed user skills.
+#[must_use]
+pub fn legacy_official_skill_homepage(skill_name: &str) -> String {
     format!("https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/{skill_name}/SKILL.md")
+}
+
+fn is_installed_official_homepage(skill_name: &str, homepage: Option<&str>) -> bool {
+    let Some(hp) = homepage else {
+        return false;
+    };
+    hp == official_skill_homepage(skill_name) || hp == legacy_official_skill_homepage(skill_name)
 }
 
 /// Extracted metadata from a `SKILL.md` YAML frontmatter block.
@@ -314,7 +327,7 @@ pub(crate) fn sync_skills_from_dir_with_hook(
                 ));
                 continue;
             }
-            if installed_fm.homepage.as_deref() != Some(expected_homepage.as_str()) {
+            if !is_installed_official_homepage(skill_name, installed_fm.homepage.as_deref()) {
                 skipped.push((
                     canon_candidate,
                     format!(
@@ -510,24 +523,24 @@ mod tests {
 
     #[test]
     fn frontmatter_parser_extracts_nested_and_top_level_fields() {
-        let nested = "---\nname: agent-buddy-driver\nmetadata:\n  dcc-mcp:\n    version: \"0.3.0\"\n  openclaw:\n    homepage: 'https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/agent-buddy-driver/SKILL.md'\n---\n# Body\n";
+        let nested = "---\nname: agent-buddy-driver\nmetadata:\n  dcc-mcp:\n    version: \"0.3.0\"\n  openclaw:\n    homepage: 'https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md'\n---\n# Body\n";
         let fm = parse_skill_frontmatter(nested).unwrap();
         assert_eq!(fm.name.as_deref(), Some("agent-buddy-driver"));
         assert_eq!(fm.version.as_deref(), Some("0.3.0"));
         assert_eq!(
             fm.homepage.as_deref(),
             Some(
-                "https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/agent-buddy-driver/SKILL.md"
+                "https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md"
             )
         );
 
-        let flat = "---\nname: voxy-asset-kit\nversion: 0.2.1\nhomepage: https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/voxy-asset-kit/SKILL.md\n---\n";
+        let flat = "---\nname: voxy-asset-kit\nversion: 0.2.1\nhomepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/voxy-asset-kit/SKILL.md\n---\n";
         let fm_flat = parse_skill_frontmatter(flat).unwrap();
         assert_eq!(fm_flat.name.as_deref(), Some("voxy-asset-kit"));
         assert_eq!(fm_flat.version.as_deref(), Some("0.2.1"));
         assert_eq!(
             fm_flat.homepage.as_deref(),
-            Some("https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/voxy-asset-kit/SKILL.md")
+            Some("https://github.com/dcc-mcp/agent-buddy/blob/main/skills/voxy-asset-kit/SKILL.md")
         );
     }
 
@@ -563,6 +576,7 @@ mod tests {
         fs::create_dir_all(&root_uninstalled).unwrap();
 
         let official_driver_hp = official_skill_homepage("agent-buddy-driver");
+        let legacy_driver_hp = legacy_official_skill_homepage("agent-buddy-driver");
         let official_kit_hp = official_skill_homepage("voxy-asset-kit");
 
         write_skill(
@@ -587,6 +601,15 @@ mod tests {
             Some("0.3.0"),
             Some(&official_driver_hp),
             "old driver",
+        );
+        // Eligible lower semver skill carrying legacy dcc-buddy homepage URL -> also refreshes!
+        let root_legacy = tmp.path().join("root_legacy");
+        write_skill(
+            &root_legacy,
+            "agent-buddy-driver",
+            Some("0.2.5"),
+            Some(&legacy_driver_hp),
+            "legacy hp driver",
         );
         // Foreign fork homepage -> must NOT refresh
         write_skill(
@@ -627,6 +650,7 @@ mod tests {
             &bundled,
             &[
                 root_ok.clone(),
+                root_legacy.clone(),
                 root_foreign_homepage.clone(),
                 root_equal_ver.clone(),
                 root_no_ver.clone(),
@@ -635,12 +659,20 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(report.skills_refreshed, 1);
-        assert_eq!(report.updated[0].name, "agent-buddy-driver");
-        assert_eq!(report.updated[0].previous_version, "0.3.0");
-        assert_eq!(report.updated[0].new_version, "0.4.0");
+        assert_eq!(report.skills_refreshed, 2);
+        assert!(
+            report
+                .updated
+                .iter()
+                .all(|item| item.name == "agent-buddy-driver" && item.new_version == "0.4.0")
+        );
         assert!(
             fs::read_to_string(root_ok.join("agent-buddy-driver/SKILL.md"))
+                .unwrap()
+                .contains("new driver")
+        );
+        assert!(
+            fs::read_to_string(root_legacy.join("agent-buddy-driver/SKILL.md"))
                 .unwrap()
                 .contains("new driver")
         );

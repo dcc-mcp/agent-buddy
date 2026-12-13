@@ -5,7 +5,7 @@ metadata:
   dcc-mcp:
     version: 0.3.0
   openclaw:
-    homepage: https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/voxy-behavior-port/SKILL.md
+    homepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/voxy-behavior-port/SKILL.md
 ---
 
 # DCC Buddy appearance and Voxy behavior

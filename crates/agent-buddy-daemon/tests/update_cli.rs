@@ -112,7 +112,7 @@ fn status_surfaces_cached_update_and_hot_paths_stay_silent() {
             "ok": true,
             "latest_version": "0.9.0",
             "tag": "v0.9.0",
-            "release_url": "https://github.com/dcc-mcp/dcc-buddy/releases/tag/v0.9.0"
+            "release_url": "https://github.com/dcc-mcp/agent-buddy/releases/tag/v0.9.0"
         })
         .to_string(),
     )
@@ -138,7 +138,7 @@ fn status_surfaces_cached_update_and_hot_paths_stay_silent() {
     assert_eq!(parsed["update"]["refreshes_skills"], true);
     assert_eq!(
         parsed["update"]["update_command"],
-        "agent-buddy update --apply"
+        "agent-buddy update apply"
     );
     assert_eq!(
         parsed["update"]["policy_command"],
@@ -203,6 +203,32 @@ fn status_surfaces_cached_update_and_hot_paths_stay_silent() {
             out.stderr.is_empty(),
             "args={args:?} emitted unexpected stderr: {:?}",
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Canonical subcommand forms (`update check --help`, `update apply --help`) and aliases work,
+    // while conflicting subcommand+flag combinations are rejected with exit 2.
+    for ok_args in [
+        &["update", "check", "--help"][..],
+        &["update", "apply", "--help"],
+        &["update", "--check", "--help"],
+        &["update", "--apply", "--help"],
+    ] {
+        let out = Command::new(buddy_bin()).args(ok_args).output().unwrap();
+        assert!(out.status.success(), "{ok_args:?} failed: {:?}", out);
+    }
+    for bad_args in [
+        &["update", "--check", "--apply"][..],
+        &["update", "check", "--apply"],
+        &["update", "apply", "--check"],
+        &["update", "policy", "--check"],
+    ] {
+        let out = Command::new(buddy_bin()).args(bad_args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{bad_args:?} should exit 2: {:?}",
+            out
         );
     }
 }

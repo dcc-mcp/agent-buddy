@@ -21,11 +21,12 @@ use self::policy::{
 };
 
 pub const OFFICIAL_RELEASES_LATEST_URL: &str =
-    "https://github.com/dcc-mcp/dcc-buddy/releases/latest";
+    "https://github.com/dcc-mcp/agent-buddy/releases/latest";
 pub const OFFICIAL_DOWNLOAD_BASE_URL: &str =
-    "https://github.com/dcc-mcp/dcc-buddy/releases/download";
-const OFFICIAL_TAG_URL_PREFIX: &str = "https://github.com/dcc-mcp/dcc-buddy/releases/tag/";
-const OFFICIAL_TAG_PATH_PREFIX: &str = "/dcc-mcp/dcc-buddy/releases/tag/";
+    "https://github.com/dcc-mcp/agent-buddy/releases/download";
+pub(crate) const OFFICIAL_TAG_URL_PREFIX: &str =
+    "https://github.com/dcc-mcp/agent-buddy/releases/tag/";
+const OFFICIAL_TAG_PATH_PREFIX: &str = "/dcc-mcp/agent-buddy/releases/tag/";
 
 pub const CACHE_SUCCESS_TTL_SECS: u64 = 24 * 60 * 60;
 pub const CACHE_FAILURE_BACKOFF_SECS: u64 = 60 * 60;
@@ -111,58 +112,94 @@ pub fn parse_update_opts(args: &[String]) -> Result<crate::CliCommand, String> {
     }
 
     if let Some(first) = positional.first().map(String::as_str) {
-        if first == "policy" {
-            if check_flag || apply_flag {
-                return Err("update policy does not accept --check or --apply".to_owned());
-            }
-            let sub = positional.get(1).map(String::as_str).unwrap_or("show");
-            let action = match sub {
-                "show" => {
-                    if yes_flag {
-                        return Err("update policy show does not accept --yes".to_owned());
-                    }
-                    if positional.len() > 2 {
-                        return Err(format!(
-                            "unexpected argument for update policy show: {}",
-                            positional[2]
-                        ));
-                    }
-                    PolicyAction::Show
+        if check_flag || apply_flag {
+            return Err(format!("update {first} does not accept --check or --apply"));
+        }
+        match first {
+            "check" => {
+                if yes_flag {
+                    return Err(
+                        "--yes is only valid with `update policy set auto --yes`".to_owned()
+                    );
                 }
-                "set" => {
-                    let val = positional
-                        .get(2)
-                        .ok_or_else(|| "update policy set requires <ask|auto|off>".to_owned())?;
-                    if positional.len() > 3 {
-                        return Err(format!(
-                            "unexpected argument for update policy set: {}",
-                            positional[3]
-                        ));
-                    }
-                    let policy = val.parse::<UpdatePolicy>()?;
-                    if policy == UpdatePolicy::Auto && !yes_flag {
-                        return Err(
-                            "setting update policy to 'auto' requires --yes confirmation (e.g. `agent-buddy update policy set auto --yes`)"
-                                .to_owned(),
-                        );
-                    }
-                    PolicyAction::Set {
-                        policy,
-                        yes: yes_flag,
-                    }
-                }
-                other => {
+                if positional.len() > 1 {
                     return Err(format!(
-                        "unknown update policy subcommand: {other}; valid values: show, set"
+                        "unexpected argument for update check: {}",
+                        positional[1]
                     ));
                 }
-            };
-            return Ok(crate::CliCommand::Update(UpdateOptions {
-                action: UpdateAction::Policy(action),
-                json,
-            }));
+                return Ok(crate::CliCommand::Update(UpdateOptions {
+                    action: UpdateAction::Check,
+                    json,
+                }));
+            }
+            "apply" => {
+                if yes_flag {
+                    return Err(
+                        "--yes is only valid with `update policy set auto --yes`".to_owned()
+                    );
+                }
+                if positional.len() > 1 {
+                    return Err(format!(
+                        "unexpected argument for update apply: {}",
+                        positional[1]
+                    ));
+                }
+                return Ok(crate::CliCommand::Update(UpdateOptions {
+                    action: UpdateAction::Apply,
+                    json,
+                }));
+            }
+            "policy" => {
+                let sub = positional.get(1).map(String::as_str).unwrap_or("show");
+                let action = match sub {
+                    "show" => {
+                        if yes_flag {
+                            return Err("update policy show does not accept --yes".to_owned());
+                        }
+                        if positional.len() > 2 {
+                            return Err(format!(
+                                "unexpected argument for update policy show: {}",
+                                positional[2]
+                            ));
+                        }
+                        PolicyAction::Show
+                    }
+                    "set" => {
+                        let val = positional.get(2).ok_or_else(|| {
+                            "update policy set requires <ask|auto|off>".to_owned()
+                        })?;
+                        if positional.len() > 3 {
+                            return Err(format!(
+                                "unexpected argument for update policy set: {}",
+                                positional[3]
+                            ));
+                        }
+                        let policy = val.parse::<UpdatePolicy>()?;
+                        if policy == UpdatePolicy::Auto && !yes_flag {
+                            return Err(
+                                "setting update policy to 'auto' requires --yes confirmation (e.g. `agent-buddy update policy set auto --yes`)"
+                                    .to_owned(),
+                            );
+                        }
+                        PolicyAction::Set {
+                            policy,
+                            yes: yes_flag,
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "unknown update policy subcommand: {other}; valid values: show, set"
+                        ));
+                    }
+                };
+                return Ok(crate::CliCommand::Update(UpdateOptions {
+                    action: UpdateAction::Policy(action),
+                    json,
+                }));
+            }
+            other => return Err(format!("unknown update subcommand: {other}")),
         }
-        return Err(format!("unknown update subcommand: {first}"));
     }
 
     if yes_flag {
@@ -682,6 +719,29 @@ mod tests {
                 json: false,
             })
         );
+        // Canonical subcommands
+        assert_eq!(
+            parse_update_opts(&["check".into(), "--json".into()]).unwrap(),
+            crate::CliCommand::Update(UpdateOptions {
+                action: UpdateAction::Check,
+                json: true,
+            })
+        );
+        assert_eq!(
+            parse_update_opts(&["apply".into(), "--json".into()]).unwrap(),
+            crate::CliCommand::Update(UpdateOptions {
+                action: UpdateAction::Apply,
+                json: true,
+            })
+        );
+        // Backward-compatible flag aliases
+        assert_eq!(
+            parse_update_opts(&["--check".into(), "--json".into()]).unwrap(),
+            crate::CliCommand::Update(UpdateOptions {
+                action: UpdateAction::Check,
+                json: true,
+            })
+        );
         assert_eq!(
             parse_update_opts(&["--apply".into(), "--json".into()]).unwrap(),
             crate::CliCommand::Update(UpdateOptions {
@@ -689,7 +749,16 @@ mod tests {
                 json: true,
             })
         );
+        // Reject conflicting combinations and extra positionals
         assert!(parse_update_opts(&["--check".into(), "--apply".into()]).is_err());
+        assert!(parse_update_opts(&["check".into(), "--check".into()]).is_err());
+        assert!(parse_update_opts(&["check".into(), "--apply".into()]).is_err());
+        assert!(parse_update_opts(&["apply".into(), "--check".into()]).is_err());
+        assert!(parse_update_opts(&["apply".into(), "--apply".into()]).is_err());
+        assert!(parse_update_opts(&["policy".into(), "--check".into()]).is_err());
+        assert!(parse_update_opts(&["policy".into(), "--apply".into()]).is_err());
+        assert!(parse_update_opts(&["check".into(), "extra".into()]).is_err());
+        assert!(parse_update_opts(&["apply".into(), "extra".into()]).is_err());
 
         // `policy` defaults to `show`
         assert_eq!(
@@ -770,30 +839,30 @@ mod tests {
     fn official_redirect_validator_accepts_stable_official_and_rejects_prerelease_or_foreign() {
         assert_eq!(
             parse_official_release_redirect(
-                "https://github.com/dcc-mcp/dcc-buddy/releases/tag/v0.4.2"
+                "https://github.com/dcc-mcp/agent-buddy/releases/tag/v0.4.2"
             )
             .unwrap(),
             ("0.4.2".to_owned(), "v0.4.2".to_owned())
         );
         assert_eq!(
-            parse_official_release_redirect("/dcc-mcp/dcc-buddy/releases/tag/v0.4.2").unwrap(),
+            parse_official_release_redirect("/dcc-mcp/agent-buddy/releases/tag/v0.4.2").unwrap(),
             ("0.4.2".to_owned(), "v0.4.2".to_owned())
         );
         assert!(
             parse_official_release_redirect(
-                "https://github.com/dcc-mcp/dcc-buddy/releases/tag/v0.4.2-rc.1"
+                "https://github.com/dcc-mcp/agent-buddy/releases/tag/v0.4.2-rc.1"
             )
             .is_err()
         );
         assert!(
             parse_official_release_redirect(
-                "https://github.com/evil-org/dcc-buddy/releases/tag/v0.4.2"
+                "https://github.com/evil-org/agent-buddy/releases/tag/v0.4.2"
             )
             .is_err()
         );
         assert!(
             parse_official_release_redirect(
-                "https://evil.example.com/dcc-mcp/dcc-buddy/releases/tag/v0.4.2"
+                "https://evil.example.com/dcc-mcp/agent-buddy/releases/tag/v0.4.2"
             )
             .is_err()
         );
@@ -829,7 +898,7 @@ mod tests {
             let mut buf = [0u8; 1024];
             let _ = stream.read(&mut buf);
             let resp = "HTTP/1.1 302 Found\r\n\
-                        Location: https://github.com/dcc-mcp/dcc-buddy/releases/tag/v0.5.0\r\n\
+                        Location: https://github.com/dcc-mcp/agent-buddy/releases/tag/v0.5.0\r\n\
                         Content-Length: 0\r\n\
                         Connection: close\r\n\r\n";
             stream.write_all(resp.as_bytes()).unwrap();

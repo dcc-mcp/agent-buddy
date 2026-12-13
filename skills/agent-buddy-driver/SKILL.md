@@ -5,7 +5,7 @@ metadata:
   dcc-mcp:
     version: 0.3.0
   openclaw:
-    homepage: https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/agent-buddy-driver/SKILL.md
+    homepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md
 ---
 
 # DCC Buddy Driver
@@ -138,10 +138,10 @@ and play it with `python -m agent_buddy.choreo play <file>`; use `speed` to time
 
 ## Self-Update Policy (`dcc-mcp-update-policy/v1`)
 
-- Check `agent-buddy status --json` (`update` field) or `agent-buddy update --check --json` (`policy`, `effective_policy`, `same_major`, `auto_eligible`, `update_command`, `policy_command`, `refreshes_skills`).
-- Policy defaults to `ask`: ask the user before running `agent-buddy update --apply`, or offer `agent-buddy update policy set auto --yes` for future same-major upgrades.
+- Check `agent-buddy status --json` (`update` field) or `agent-buddy update check --json` (`policy`, `effective_policy`, `same_major`, `auto_eligible`, `update_command`, `policy_command`, `refreshes_skills`).
+- Policy defaults to `ask`: ask the user before running `agent-buddy update apply`, or offer `agent-buddy update policy set auto --yes` for future same-major upgrades.
 - Major version bumps (`same_major: false`) always drop back to `ask` even when policy is `auto`. Disable background checks with `agent-buddy update policy set off` or `DCC_MCP_DISABLE_UPDATE_CHECK=1`.
-- `agent-buddy update --apply` verifies SHA-256 checksums, atomically swaps binaries, and refreshes installed official skills across agent skill roots. If `reload_required` is `true` (`skills_refreshed > 0`), tell the user to start a new session / reload skills.
+- `agent-buddy update apply` (legacy alias `--apply`) verifies SHA-256 checksums, atomically swaps binaries, and refreshes installed official skills across agent skill roots. If `reload_required` is `true` (`skills_refreshed > 0`), tell the user to start a new session / reload skills.
 
 ## Troubleshooting
 

@@ -34,7 +34,7 @@ const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "github-releases.githubusercontent.com",
 ];
 
-/// Outcome emitted by `agent-buddy update --apply [--json]`.
+/// Outcome emitted by `agent-buddy update apply [--json]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApplyReport {
     pub schema: String,
@@ -57,7 +57,7 @@ pub fn current_release_target() -> Result<(&'static str, &'static str), String> 
         ("macos", "aarch64") => Ok(("aarch64-apple-darwin", "tar.gz")),
         ("macos", "x86_64") => Ok(("x86_64-apple-darwin", "tar.gz")),
         (os, arch) => Err(format!(
-            "self-update is not supported on platform {os}/{arch}; download binaries manually from https://github.com/dcc-mcp/dcc-buddy/releases"
+            "self-update is not supported on platform {os}/{arch}; download binaries manually from https://github.com/dcc-mcp/agent-buddy/releases"
         )),
     }
 }
@@ -585,7 +585,7 @@ fn replace_binaries_transactional(
     ])
 }
 
-/// Execute `agent-buddy update --apply [--json]`.
+/// Execute `agent-buddy update apply [--json]`.
 pub fn run_update_apply(json: bool) -> i32 {
     match apply_latest_update() {
         Ok(report) => {
@@ -652,9 +652,7 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
             ok: true,
             latest_version: Some(latest_ver_str.clone()),
             tag: Some(tag.clone()),
-            release_url: Some(format!(
-                "https://github.com/dcc-mcp/dcc-buddy/releases/tag/{tag}"
-            )),
+            release_url: Some(format!("{}{tag}", super::OFFICIAL_TAG_URL_PREFIX)),
             error: None,
         },
     );
@@ -749,13 +747,13 @@ mod tests {
     #[test]
     fn url_allowlist_restricts_to_official_github_https_hosts() {
         assert!(is_allowed_download_url(
-            "https://github.com/dcc-mcp/dcc-buddy/releases/download/v0.4.0/SHA256SUMS.txt"
+            "https://github.com/dcc-mcp/agent-buddy/releases/download/v0.4.0/SHA256SUMS.txt"
         ));
         assert!(is_allowed_download_url(
             "https://objects.githubusercontent.com/github-production-release-asset/123"
         ));
         assert!(!is_allowed_download_url(
-            "http://github.com/dcc-mcp/dcc-buddy"
+            "http://github.com/dcc-mcp/agent-buddy"
         ));
         assert!(!is_allowed_download_url(
             "https://evil.example.com/archive.zip"

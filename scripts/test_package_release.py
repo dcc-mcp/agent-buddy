@@ -55,7 +55,7 @@ class ReleaseContract(unittest.TestCase):
                     (root / 'skills' / skill).mkdir(parents=True)
                     (root / 'skills' / skill / 'SKILL.md').write_text(
                         f'---\nname: {skill}\nmetadata:\n  dcc-mcp:\n    version: {version}\n'
-                        f'  openclaw:\n    homepage: https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/{skill}/SKILL.md\n---\n',
+                        f'  openclaw:\n    homepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/{skill}/SKILL.md\n---\n',
                         encoding='utf-8',
                     )
                 for name in ('README.md', 'LICENSE'):

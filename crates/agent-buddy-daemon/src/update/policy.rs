@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub const UPDATE_POLICY_SCHEMA_VERSION: u32 = 1;
 pub const UPDATE_STATUS_SCHEMA: &str = "dcc-mcp-update-policy/v1";
-pub const UPDATE_COMMAND: &str = "agent-buddy update --apply";
+pub const UPDATE_COMMAND: &str = "agent-buddy update apply";
 pub const POLICY_COMMAND: &str = "agent-buddy update policy set auto --yes";
 pub const ENV_POLICY_PATH: &str = "AGENT_BUDDY_UPDATE_POLICY_PATH";
 
@@ -83,12 +83,12 @@ impl Default for PolicyFile {
     }
 }
 
-/// Machine-readable update status surfaced in `status --json` and `update --check --json`.
+/// Machine-readable update status surfaced in `status --json` and `update check --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateStatus {
     pub schema: String,
     pub current_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub latest_version: Option<String>,
     pub update_available: bool,
     pub same_major: bool,
@@ -332,7 +332,7 @@ mod tests {
         assert_eq!(same_major.effective_policy, UpdatePolicy::Auto);
         assert!(same_major.auto_eligible);
         assert!(same_major.refreshes_skills);
-        assert_eq!(same_major.update_command, "agent-buddy update --apply");
+        assert_eq!(same_major.update_command, "agent-buddy update apply");
         assert_eq!(
             same_major.policy_command,
             "agent-buddy update policy set auto --yes"

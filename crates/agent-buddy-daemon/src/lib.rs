@@ -1000,6 +1000,7 @@ fn print_help(bin_name: &str) {
         {bin_name} skin validate <SPEC> [--json]\n    \
         {bin_name} skin show <SPEC> [--json]\n    \
         {bin_name} skin init --output <PATH> [--id <ID>] [--name <NAME>]\n    \
+        {bin_name} update [check | apply] [--json]\n    \
         {bin_name} update [--check | --apply] [--json]\n    \
         {bin_name} update policy [show | set <ask|auto|off> [--yes]] [--json]\n    \
         {bin_name} manifest\n    \
