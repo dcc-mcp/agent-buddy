@@ -355,7 +355,7 @@ fn display_name(value: &str, fallback: &str) -> String {
 #[cfg(windows)]
 #[allow(dead_code)]
 fn system_language_tag() -> String {
-    platform::system_language_tag()
+    platform::system_language_tag().to_owned()
 }
 
 #[cfg(not(windows))]
@@ -4702,7 +4702,19 @@ mod tests {
             ttl_ms: None,
             remove: false,
         });
-        std::thread::sleep(Duration::from_millis(60));
+        let paint_deadline = Instant::now() + Duration::from_secs(2);
+        while !unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(overlay_hwnd).as_bool()
+        } && Instant::now() < paint_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(overlay_hwnd).as_bool()
+            },
+            "overlay_hwnd must become visible after push_event"
+        );
 
         // Walk upward (GW_HWNDPREV) from target_a: we must encounter overlay_hwnd BEFORE blocker_b!
         let mut cur = target_a;

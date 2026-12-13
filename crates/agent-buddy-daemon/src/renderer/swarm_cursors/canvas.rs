@@ -53,6 +53,17 @@ pub(crate) struct Canvas<'a> {
     dirty: Vec<[i32; 4]>,
 }
 
+#[inline]
+fn premul_bgra(color: Rgba) -> [u8; 4] {
+    let a = u32::from(color.a);
+    [
+        ((u32::from(color.b) * a + 127) / 255) as u8,
+        ((u32::from(color.g) * a + 127) / 255) as u8,
+        ((u32::from(color.r) * a + 127) / 255) as u8,
+        color.a,
+    ]
+}
+
 impl<'a> Canvas<'a> {
     pub fn new(width: i32, height: i32, pixels: &'a mut [u8]) -> Self {
         Self {
@@ -99,18 +110,25 @@ impl<'a> Canvas<'a> {
         if cx1 <= cx0 || cy1 <= cy0 {
             return;
         }
-        // Coalesce with last rect if overlapping/adjacent to keep dirty list tiny
+        // Coalesce with last rect only when overlapping/adjacent AND the union does
+        // not balloon over empty interior space (e.g. hollow 4-edge window borders).
         if let Some(last) = self.dirty.last_mut()
             && cx0 <= last[2] + 8
             && cx1 + 8 >= last[0]
             && cy0 <= last[3] + 8
             && cy1 + 8 >= last[1]
         {
-            last[0] = last[0].min(cx0);
-            last[1] = last[1].min(cy0);
-            last[2] = last[2].max(cx1);
-            last[3] = last[3].max(cy1);
-            return;
+            let ux0 = last[0].min(cx0);
+            let uy0 = last[1].min(cy0);
+            let ux1 = last[2].max(cx1);
+            let uy1 = last[3].max(cy1);
+            let area_a = i64::from(last[2] - last[0]) * i64::from(last[3] - last[1]);
+            let area_b = i64::from(cx1 - cx0) * i64::from(cy1 - cy0);
+            let union_area = i64::from(ux1 - ux0) * i64::from(uy1 - uy0);
+            if union_area <= (area_a + area_b) * 2 {
+                *last = [ux0, uy0, ux1, uy1];
+                return;
+            }
         }
         self.dirty.push([cx0, cy0, cx1, cy1]);
     }
@@ -121,30 +139,70 @@ impl<'a> Canvas<'a> {
 
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, color: Rgba, coverage: f32) {
-        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height || color.a == 0 {
             return;
         }
-        let alpha = (f32::from(color.a) / 255.0) * coverage.clamp(0.0, 1.0);
-        if alpha <= 0.002 {
+        let cov = coverage.clamp(0.0, 1.0);
+        let a_u32 = (f32::from(color.a) * cov + 0.5) as u32;
+        if a_u32 == 0 {
             return;
         }
         let idx = ((y * self.width + x) * 4) as usize;
-        let inv = 1.0 - alpha;
+        let sb = (u32::from(color.b) * a_u32 + 127) / 255;
+        let sg = (u32::from(color.g) * a_u32 + 127) / 255;
+        let sr = (u32::from(color.r) * a_u32 + 127) / 255;
 
-        let sb = f32::from(color.b) * alpha;
-        let sg = f32::from(color.g) * alpha;
-        let sr = f32::from(color.r) * alpha;
-        let sa = 255.0 * alpha;
+        if self.pixels[idx + 3] == 0 {
+            self.pixels[idx] = sb as u8;
+            self.pixels[idx + 1] = sg as u8;
+            self.pixels[idx + 2] = sr as u8;
+            self.pixels[idx + 3] = a_u32 as u8;
+            return;
+        }
 
-        let db = f32::from(self.pixels[idx]);
-        let dg = f32::from(self.pixels[idx + 1]);
-        let dr = f32::from(self.pixels[idx + 2]);
-        let da = f32::from(self.pixels[idx + 3]);
+        let inv = 255 - a_u32;
+        self.pixels[idx] = (sb + (u32::from(self.pixels[idx]) * inv + 127) / 255).min(255) as u8;
+        self.pixels[idx + 1] =
+            (sg + (u32::from(self.pixels[idx + 1]) * inv + 127) / 255).min(255) as u8;
+        self.pixels[idx + 2] =
+            (sr + (u32::from(self.pixels[idx + 2]) * inv + 127) / 255).min(255) as u8;
+        self.pixels[idx + 3] =
+            (a_u32 + (u32::from(self.pixels[idx + 3]) * inv + 127) / 255).min(255) as u8;
+    }
 
-        self.pixels[idx] = (sb + db * inv).min(255.0) as u8;
-        self.pixels[idx + 1] = (sg + dg * inv).min(255.0) as u8;
-        self.pixels[idx + 2] = (sr + dr * inv).min(255.0) as u8;
-        self.pixels[idx + 3] = (sa + da * inv).min(255.0) as u8;
+    #[inline]
+    fn fill_span_premul(&mut self, y: i32, x0: i32, x1_incl: i32, pm: [u8; 4]) {
+        if y < 0 || y >= self.height || pm[3] == 0 {
+            return;
+        }
+        let sx0 = x0.max(0);
+        let sx1 = x1_incl.min(self.width - 1);
+        if sx1 < sx0 {
+            return;
+        }
+        let row_off = (y as usize) * (self.width as usize);
+        let span = &mut self.pixels[(row_off + sx0 as usize) * 4..(row_off + sx1 as usize + 1) * 4];
+        if pm[3] == 255 {
+            for px in span.as_chunks_mut::<4>().0 {
+                *px = pm;
+            }
+            return;
+        }
+        let sb = u32::from(pm[0]);
+        let sg = u32::from(pm[1]);
+        let sr = u32::from(pm[2]);
+        let sa = u32::from(pm[3]);
+        let inv = 255 - sa;
+        for px in span.as_chunks_mut::<4>().0 {
+            if px[3] == 0 {
+                *px = pm;
+            } else {
+                px[0] = (sb + (u32::from(px[0]) * inv + 127) / 255).min(255) as u8;
+                px[1] = (sg + (u32::from(px[1]) * inv + 127) / 255).min(255) as u8;
+                px[2] = (sr + (u32::from(px[2]) * inv + 127) / 255).min(255) as u8;
+                px[3] = (sa + (u32::from(px[3]) * inv + 127) / 255).min(255) as u8;
+            }
+        }
     }
 
     pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
@@ -160,10 +218,47 @@ impl<'a> Canvas<'a> {
         let min_y = (cy - radius - 1.5).floor() as i32;
         let max_y = (cy + radius + 1.5).ceil() as i32;
         self.mark_dirty(min_x, min_y, max_x + 1, max_y + 1);
-        for y in min_y.max(0)..=max_y.min(self.height - 1) {
+        let cx0 = min_x.max(0);
+        let cx1 = max_x.min(self.width - 1);
+        let cy0 = min_y.max(0);
+        let cy1 = max_y.min(self.height - 1);
+        if cx1 < cx0 || cy1 < cy0 {
+            return;
+        }
+        let pm = premul_bgra(color);
+        for y in cy0..=cy1 {
             let dy = (y as f32 + 0.5) - cy;
             let dy2 = dy * dy;
-            for x in min_x.max(0)..=max_x.min(self.width - 1) {
+            if dy2 < inner_r2 {
+                let span_hw = (inner_r2 - dy2).sqrt();
+                let ix0 = ((cx - 0.5 - span_hw).ceil() as i32).max(cx0);
+                let ix1 = ((cx - 0.5 + span_hw).floor() as i32).min(cx1);
+                if ix0 <= ix1 {
+                    self.fill_span_premul(y, ix0, ix1, pm);
+                    for x in cx0..ix0 {
+                        let dx = (x as f32 + 0.5) - cx;
+                        let d2 = dx * dx + dy2;
+                        if d2 <= max_r2 {
+                            let cov = (0.5 - (d2.sqrt() - radius)).clamp(0.0, 1.0);
+                            if cov > 0.0 {
+                                self.blend_pixel(x, y, color, cov);
+                            }
+                        }
+                    }
+                    for x in (ix1 + 1)..=cx1 {
+                        let dx = (x as f32 + 0.5) - cx;
+                        let d2 = dx * dx + dy2;
+                        if d2 <= max_r2 {
+                            let cov = (0.5 - (d2.sqrt() - radius)).clamp(0.0, 1.0);
+                            if cov > 0.0 {
+                                self.blend_pixel(x, y, color, cov);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            for x in cx0..=cx1 {
                 let dx = (x as f32 + 0.5) - cx;
                 let d2 = dx * dx + dy2;
                 if d2 > max_r2 {
@@ -195,19 +290,61 @@ impl<'a> Canvas<'a> {
         let min_y = (cy - outer - 1.0).floor() as i32;
         let max_y = (cy + outer + 1.0).ceil() as i32;
         self.mark_dirty(min_x, min_y, max_x + 1, max_y + 1);
-        for y in min_y.max(0)..=max_y.min(self.height - 1) {
+        let cx0 = min_x.max(0);
+        let cx1 = max_x.min(self.width - 1);
+        let cy0 = min_y.max(0);
+        let cy1 = max_y.min(self.height - 1);
+        if cx1 < cx0 || cy1 < cy0 {
+            return;
+        }
+        for y in cy0..=cy1 {
             let dy = (y as f32 + 0.5) - cy;
             let dy2 = dy * dy;
-            for x in min_x.max(0)..=max_x.min(self.width - 1) {
-                let dx = (x as f32 + 0.5) - cx;
-                let d2 = dx * dx + dy2;
-                if d2 > outer2 || d2 < inner2 {
-                    continue;
+            if dy2 > outer2 {
+                continue;
+            }
+            let x_out = (outer2 - dy2).sqrt();
+            let row_l = ((cx - 0.5 - x_out).floor() as i32).max(cx0);
+            let row_r = ((cx - 0.5 + x_out).ceil() as i32).min(cx1);
+            if dy2 < inner2 && inner > 1.0 {
+                // Skip the hollow interior span completely (O(perimeter) instead of O(area))
+                let x_in = (inner2 - dy2).sqrt();
+                let hole_l = ((cx - 0.5 - x_in).ceil() as i32).min(row_r + 1);
+                let hole_r = ((cx - 0.5 + x_in).floor() as i32).max(row_l - 1);
+                for x in row_l..hole_l {
+                    let dx = (x as f32 + 0.5) - cx;
+                    let d2 = dx * dx + dy2;
+                    if d2 <= outer2 && d2 >= inner2 {
+                        let dist = (d2.sqrt() - radius).abs() - half;
+                        let cov = (0.5 - dist).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            self.blend_pixel(x, y, color, cov);
+                        }
+                    }
                 }
-                let dist = (d2.sqrt() - radius).abs() - half;
-                let cov = (0.5 - dist).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    self.blend_pixel(x, y, color, cov);
+                for x in (hole_r + 1).max(hole_l)..=row_r {
+                    let dx = (x as f32 + 0.5) - cx;
+                    let d2 = dx * dx + dy2;
+                    if d2 <= outer2 && d2 >= inner2 {
+                        let dist = (d2.sqrt() - radius).abs() - half;
+                        let cov = (0.5 - dist).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            self.blend_pixel(x, y, color, cov);
+                        }
+                    }
+                }
+            } else {
+                for x in row_l..=row_r {
+                    let dx = (x as f32 + 0.5) - cx;
+                    let d2 = dx * dx + dy2;
+                    if d2 > outer2 || d2 < inner2 {
+                        continue;
+                    }
+                    let dist = (d2.sqrt() - radius).abs() - half;
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend_pixel(x, y, color, cov);
+                    }
                 }
             }
         }
@@ -277,12 +414,69 @@ impl<'a> Canvas<'a> {
         let min_y = (y0 - 1.5).floor() as i32;
         let max_y = (y0 + h + 1.5).ceil() as i32;
         self.mark_dirty(min_x, min_y, max_x + 1, max_y + 1);
+        let cx0 = min_x.max(0);
+        let cx1 = max_x.min(self.width - 1);
+        let cy0 = min_y.max(0);
+        let cy1 = max_y.min(self.height - 1);
+        if cx1 < cx0 || cy1 < cy0 {
+            return;
+        }
         let r_inner = r - 0.6;
-        for y in min_y.max(0)..=max_y.min(self.height - 1) {
+        let r_outer2 = (r + 0.6) * (r + 0.6);
+        let r_inner2 = if r_inner > 0.0 {
+            r_inner * r_inner
+        } else {
+            0.0
+        };
+        let span_lim = 0.0f32.min(r_inner);
+        let pm = premul_bgra(color);
+
+        for y in cy0..=cy1 {
             let py = (y as f32 + 0.5 - cy).abs() - by;
-            for x in min_x.max(0)..=max_x.min(self.width - 1) {
+            if py <= 0.0 {
+                // Interior flat band: span-fill central pixels with zero per-pixel SDF math
+                let flat_half = bx + span_lim;
+                let ix0 = ((cx - 0.5 - flat_half).ceil() as i32).max(cx0);
+                let ix1 = ((cx - 0.5 + flat_half).floor() as i32).min(cx1);
+                if ix0 <= ix1 {
+                    let row_pm = if py <= span_lim {
+                        pm
+                    } else {
+                        let cov = (0.5 - (py - r)).clamp(0.0, 1.0);
+                        premul_bgra(color.with_alpha_scale(cov))
+                    };
+                    self.fill_span_premul(y, ix0, ix1, row_pm);
+                    for x in cx0..ix0 {
+                        let px = (x as f32 + 0.5 - cx).abs() - bx;
+                        let cov = if px <= 0.0 {
+                            (0.5 - (px.max(py) - r)).clamp(0.0, 1.0)
+                        } else if px <= r + 0.6 {
+                            (0.5 - (px - r)).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        if cov > 0.0 {
+                            self.blend_pixel(x, y, color, cov);
+                        }
+                    }
+                    for x in (ix1 + 1)..=cx1 {
+                        let px = (x as f32 + 0.5 - cx).abs() - bx;
+                        let cov = if px <= 0.0 {
+                            (0.5 - (px.max(py) - r)).clamp(0.0, 1.0)
+                        } else if px <= r + 0.6 {
+                            (0.5 - (px - r)).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        if cov > 0.0 {
+                            self.blend_pixel(x, y, color, cov);
+                        }
+                    }
+                    continue;
+                }
+            }
+            for x in cx0..=cx1 {
                 let px = (x as f32 + 0.5 - cx).abs() - bx;
-                // Fast interior path: skip `hypot` for 80%+ of pixels inside pills/panels
                 if px <= 0.0 && py <= 0.0 {
                     let interior = px.max(py) - r;
                     if interior <= -0.6 {
@@ -298,10 +492,10 @@ impl<'a> Canvas<'a> {
                 let qx = px.max(0.0);
                 let qy = py.max(0.0);
                 let d2 = qx * qx + qy * qy;
-                if d2 > (r + 0.6) * (r + 0.6) {
+                if d2 > r_outer2 {
                     continue;
                 }
-                let dist = if r_inner > 0.0 && d2 < r_inner * r_inner {
+                let dist = if r_inner > 0.0 && d2 < r_inner2 {
                     -1.0
                 } else {
                     d2.sqrt() - r
@@ -339,12 +533,83 @@ impl<'a> Canvas<'a> {
         let min_y = (y0 - half - 1.5).floor() as i32;
         let max_y = (y0 + h + half + 1.5).ceil() as i32;
         self.mark_dirty(min_x, min_y, max_x + 1, max_y + 1);
+        let cx0 = min_x.max(0);
+        let cx1 = max_x.min(self.width - 1);
+        let cy0 = min_y.max(0);
+        let cy1 = max_y.min(self.height - 1);
+        if cx1 < cx0 || cy1 < cy0 {
+            return;
+        }
         let skip_inner = half + 1.0;
-        for y in min_y.max(0)..=max_y.min(self.height - 1) {
+        let inner_x_half = bx + (r - skip_inner);
+        let has_hole = inner_x_half > 0.0;
+        let hole_x0 = ((cx - 0.5 - inner_x_half.max(0.0)).ceil() as i32).max(cx0);
+        let hole_x1 = ((cx - 0.5 + inner_x_half.max(0.0)).floor() as i32).min(cx1);
+        let flat_x0 = ((cx - 0.5 - bx).ceil() as i32).max(cx0);
+        let flat_x1 = ((cx - 0.5 + bx).floor() as i32).min(cx1);
+
+        for y in cy0..=cy1 {
             let py = (y as f32 + 0.5 - cy).abs() - by;
-            for x in min_x.max(0)..=max_x.min(self.width - 1) {
+            if has_hole && py <= 0.0 && py < r - skip_inner && hole_x0 <= hole_x1 {
+                // Middle rows: completely skip the hollow interior span (O(perimeter)!)
+                for x in cx0..hole_x0 {
+                    let px = (x as f32 + 0.5 - cx).abs() - bx;
+                    let qx = px.max(0.0);
+                    let qy = py.max(0.0);
+                    let sdf = (qx * qx + qy * qy).sqrt() + px.max(py).min(0.0) - r;
+                    let dist = sdf.abs() - half;
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend_pixel(x, y, color, cov);
+                    }
+                }
+                for x in (hole_x1 + 1)..=cx1 {
+                    let px = (x as f32 + 0.5 - cx).abs() - bx;
+                    let qx = px.max(0.0);
+                    let qy = py.max(0.0);
+                    let sdf = (qx * qx + qy * qy).sqrt() + px.max(py).min(0.0) - r;
+                    let dist = sdf.abs() - half;
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend_pixel(x, y, color, cov);
+                    }
+                }
+                continue;
+            }
+            if py >= 0.0 && flat_x0 <= flat_x1 {
+                // Top/bottom straight border spans have constant coverage across `[flat_x0..=flat_x1]`
+                let flat_dist = (py - r).abs() - half;
+                let flat_cov = (0.5 - flat_dist).clamp(0.0, 1.0);
+                if flat_cov > 0.0 {
+                    let pm = premul_bgra(color.with_alpha_scale(flat_cov));
+                    self.fill_span_premul(y, flat_x0, flat_x1, pm);
+                }
+                for x in cx0..flat_x0 {
+                    let px = (x as f32 + 0.5 - cx).abs() - bx;
+                    let qx = px.max(0.0);
+                    let qy = py.max(0.0);
+                    let sdf = (qx * qx + qy * qy).sqrt() + px.max(py).min(0.0) - r;
+                    let dist = sdf.abs() - half;
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend_pixel(x, y, color, cov);
+                    }
+                }
+                for x in (flat_x1 + 1)..=cx1 {
+                    let px = (x as f32 + 0.5 - cx).abs() - bx;
+                    let qx = px.max(0.0);
+                    let qy = py.max(0.0);
+                    let sdf = (qx * qx + qy * qy).sqrt() + px.max(py).min(0.0) - r;
+                    let dist = sdf.abs() - half;
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend_pixel(x, y, color, cov);
+                    }
+                }
+                continue;
+            }
+            for x in cx0..=cx1 {
                 let px = (x as f32 + 0.5 - cx).abs() - bx;
-                // Skip pixels deep inside the rectangle interior
                 if px < -skip_inner && py < -skip_inner {
                     continue;
                 }
@@ -365,21 +630,51 @@ impl<'a> Canvas<'a> {
             return;
         }
         let half = thickness * 0.5;
+        let reach = half + 0.6;
         let pad = half + 1.5;
         let min_x = (x0.min(x1) - pad).floor() as i32;
         let max_x = (x0.max(x1) + pad).ceil() as i32;
         let min_y = (y0.min(y1) - pad).floor() as i32;
         let max_y = (y0.max(y1) + pad).ceil() as i32;
         self.mark_dirty(min_x, min_y, max_x + 1, max_y + 1);
+        let cx0 = min_x.max(0);
+        let cx1 = max_x.min(self.width - 1);
+        let cy0 = min_y.max(0);
+        let cy1 = max_y.min(self.height - 1);
+        if cx1 < cx0 || cy1 < cy0 {
+            return;
+        }
         let dx = x1 - x0;
         let dy = y1 - y0;
         let len_sq = (dx * dx + dy * dy).max(1e-5);
-        let max_d2 = (half + 0.6) * (half + 0.6);
-        for y in min_y.max(0)..=max_y.min(self.height - 1) {
+        let inv_len_sq = 1.0 / len_sq;
+        let max_d2 = reach * reach;
+        // For non-horizontal lines, tighten the horizontal scan window per scanline
+        // to the exact capsule cross-section, turning O(dx * dy) into O(len * thickness)!
+        let abs_dy = dy.abs();
+        let narrow_scan = abs_dy > 1.5 && dx.abs() > 8.0;
+        let (inv_dy, x_pad) = if narrow_scan {
+            let len = len_sq.sqrt();
+            (1.0 / dy, (reach * len / abs_dy).max(reach) + 1.5)
+        } else {
+            (0.0, 0.0)
+        };
+        for y in cy0..=cy1 {
             let py = y as f32 + 0.5;
-            for x in min_x.max(0)..=max_x.min(self.width - 1) {
+            let (rx0, rx1) = if narrow_scan {
+                let t_line = ((py - y0) * inv_dy).clamp(0.0, 1.0);
+                let xc = x0 + t_line * dx;
+                (
+                    ((xc - x_pad).floor() as i32).max(cx0),
+                    ((xc + x_pad).ceil() as i32).min(cx1),
+                )
+            } else {
+                (cx0, cx1)
+            };
+            let py_y0_dy = (py - y0) * dy;
+            for x in rx0..=rx1 {
                 let px = x as f32 + 0.5;
-                let t = (((px - x0) * dx + (py - y0) * dy) / len_sq).clamp(0.0, 1.0);
+                let t = (((px - x0) * dx + py_y0_dy) * inv_len_sq).clamp(0.0, 1.0);
                 let ex = px - (x0 + t * dx);
                 let ey = py - (y0 + t * dy);
                 let d2 = ex * ex + ey * ey;
@@ -477,33 +772,75 @@ impl<'a> Canvas<'a> {
         let pr = f32::from(primary.0);
         let pg = f32::from(primary.1);
         let pb = f32::from(primary.2);
-        let sr = f32::from(secondary.0);
-        let sg = f32::from(secondary.1);
-        let sb = f32::from(secondary.2);
+        let dr = f32::from(secondary.0) - pr;
+        let dg = f32::from(secondary.1) - pg;
+        let db = f32::from(secondary.2) - pb;
         let wave_bias = (wave.clamp(0.0, 1.0) - 0.5) * 0.28;
+        let inv_2w = 0.5 / w_f;
+        let inv_2h = 0.5 / h_f;
 
-        let paint_px = |canvas: &mut Self, x: i32, y: i32, dist_edge: i32| {
-            let frac = (1.0 - (dist_edge as f32) / thick_f).clamp(0.0, 1.0);
-            // Quadratic inward fade matching `target_frame_band_alpha` + crisp 2px outer luminous rim
+        let mut alpha_lut = [0u8; 64];
+        let lut_len = (thick as usize).min(alpha_lut.len());
+        for (d, slot) in alpha_lut.iter_mut().enumerate().take(lut_len) {
+            let frac = (1.0 - (d as f32) / thick_f).clamp(0.0, 1.0);
             let mut a = max_a * frac * frac;
-            if dist_edge < 2 {
+            if d < 2 {
                 a = a.max((max_a * 1.65).min(235.0));
             }
+            if a > 1.0 {
+                *slot = a.clamp(0.0, 255.0) as u8;
+            }
+        }
+        let edge_alpha = |dist_edge: i32| -> u8 {
+            if let Some(&cached) = alpha_lut.get(dist_edge as usize) {
+                return cached;
+            }
+            let frac = (1.0 - (dist_edge as f32) / thick_f).clamp(0.0, 1.0);
+            let a = max_a * frac * frac;
             if a <= 1.0 {
+                0
+            } else {
+                a.clamp(0.0, 255.0) as u8
+            }
+        };
+
+        let paint_px = |canvas: &mut Self, x: i32, y: i32, dist_edge: i32| {
+            let gx = left + x;
+            let gy = top + y;
+            if gx < 0 || gy < 0 || gx >= canvas.width || gy >= canvas.height {
+                return;
+            }
+            let a = edge_alpha(dist_edge);
+            if a == 0 {
                 return;
             }
             // Smooth diagonal skin gradient (`primary` top-left ↔ `secondary` bottom-right) gently breathing
-            let diag = (((x as f32) / w_f) + ((y as f32) / h_f)) * 0.5;
+            let diag = (x as f32) * inv_2w + (y as f32) * inv_2h;
             let mix_t = (diag + wave_bias).clamp(0.0, 1.0);
-            let r = (pr + (sr - pr) * mix_t).clamp(0.0, 255.0) as u8;
-            let g = (pg + (sg - pg) * mix_t).clamp(0.0, 255.0) as u8;
-            let b = (pb + (sb - pb) * mix_t).clamp(0.0, 255.0) as u8;
-            canvas.blend_pixel(
-                left + x,
-                top + y,
-                Rgba::new(r, g, b, a.clamp(0.0, 255.0) as u8),
-                1.0,
-            );
+            let r = (pr + dr * mix_t).clamp(0.0, 255.0) as u32;
+            let g = (pg + dg * mix_t).clamp(0.0, 255.0) as u32;
+            let b = (pb + db * mix_t).clamp(0.0, 255.0) as u32;
+            let a_u32 = u32::from(a);
+            let sb = (b * a_u32 + 127) / 255;
+            let sg = (g * a_u32 + 127) / 255;
+            let sr = (r * a_u32 + 127) / 255;
+            let idx = ((gy * canvas.width + gx) * 4) as usize;
+            if canvas.pixels[idx + 3] == 0 {
+                canvas.pixels[idx] = sb as u8;
+                canvas.pixels[idx + 1] = sg as u8;
+                canvas.pixels[idx + 2] = sr as u8;
+                canvas.pixels[idx + 3] = a;
+            } else {
+                let inv = 255 - a_u32;
+                canvas.pixels[idx] =
+                    (sb + (u32::from(canvas.pixels[idx]) * inv + 127) / 255).min(255) as u8;
+                canvas.pixels[idx + 1] =
+                    (sg + (u32::from(canvas.pixels[idx + 1]) * inv + 127) / 255).min(255) as u8;
+                canvas.pixels[idx + 2] =
+                    (sr + (u32::from(canvas.pixels[idx + 2]) * inv + 127) / 255).min(255) as u8;
+                canvas.pixels[idx + 3] =
+                    (a_u32 + (u32::from(canvas.pixels[idx + 3]) * inv + 127) / 255).min(255) as u8;
+            }
         };
 
         // Top & bottom horizontal bands (full width)
@@ -622,7 +959,95 @@ impl<'a> Canvas<'a> {
         let y0 = (cy - half_h).floor() as i32;
         let x1 = (cx + half_w).ceil() as i32;
         let y1 = (cy + half_h).ceil() as i32;
-        self.mark_dirty(x0, y0, x1 + 1, y1 + 1);
+        let dx0 = x0.max(0);
+        let dy0 = y0.max(0);
+        let dx1 = x1.min(self.width - 1);
+        let dy1 = y1.min(self.height - 1);
+        if dx1 < dx0 || dy1 < dy0 {
+            return;
+        }
+        self.mark_dirty(dx0, dy0, dx1 + 1, dy1 + 1);
+
+        let left_edge = cx - half_w;
+        let top_edge = cy - half_h;
+        let atlas_w_usize = atlas_w as usize;
+        let canvas_w_usize = self.width as usize;
+        let op_u32 = (opacity.clamp(0.0, 1.0) * 256.0 + 0.5) as u32;
+        if op_u32 == 0 {
+            return;
+        }
+
+        // Exact 1:1 unflipped opaque-opacity fast path (common at 1.0x DPI for 128px sprites)
+        if !flip_x
+            && op_u32 == 256
+            && ((half_w * 2.0) - src_w as f32).abs() < 0.05
+            && ((half_h * 2.0) - src_h as f32).abs() < 0.05
+            && (left_edge - left_edge.round()).abs() < 0.05
+            && (top_edge - top_edge.round()).abs() < 0.05
+        {
+            let base_x = left_edge.round() as i32;
+            let base_y = top_edge.round() as i32;
+            let copy_x0 = dx0.max(base_x);
+            let copy_x1 = dx1.min(base_x + src_w as i32 - 1);
+            let copy_y0 = dy0.max(base_y);
+            let copy_y1 = dy1.min(base_y + src_h as i32 - 1);
+            if copy_x1 >= copy_x0 && copy_y1 >= copy_y0 {
+                let sx_off = src_x as usize + (copy_x0 - base_x) as usize;
+                let span_px = (copy_x1 - copy_x0 + 1) as usize;
+                for y in copy_y0..=copy_y1 {
+                    let sy = src_y as usize + (y - base_y) as usize;
+                    let src_start = (sy * atlas_w_usize + sx_off) * 4;
+                    let dst_start = ((y as usize) * canvas_w_usize + copy_x0 as usize) * 4;
+                    let src_row = &rgba[src_start..src_start + span_px * 4];
+                    let dst_row = &mut self.pixels[dst_start..dst_start + span_px * 4];
+                    for (spx, dpx) in src_row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        let sa = spx[3];
+                        if sa == 0 {
+                            continue;
+                        }
+                        if sa == 255 {
+                            dpx[0] = spx[2];
+                            dpx[1] = spx[1];
+                            dpx[2] = spx[0];
+                            dpx[3] = 255;
+                            continue;
+                        }
+                        let sa_u = u32::from(sa);
+                        let sb = (u32::from(spx[2]) * sa_u + 127) / 255;
+                        let sg = (u32::from(spx[1]) * sa_u + 127) / 255;
+                        let sr = (u32::from(spx[0]) * sa_u + 127) / 255;
+                        if dpx[3] == 0 {
+                            dpx[0] = sb as u8;
+                            dpx[1] = sg as u8;
+                            dpx[2] = sr as u8;
+                            dpx[3] = sa;
+                        } else {
+                            let inv = 255 - sa_u;
+                            dpx[0] = (sb + (u32::from(dpx[0]) * inv + 127) / 255).min(255) as u8;
+                            dpx[1] = (sg + (u32::from(dpx[1]) * inv + 127) / 255).min(255) as u8;
+                            dpx[2] = (sr + (u32::from(dpx[2]) * inv + 127) / 255).min(255) as u8;
+                            dpx[3] = (sa_u + (u32::from(dpx[3]) * inv + 127) / 255).min(255) as u8;
+                        }
+                    }
+                }
+                return;
+            }
+        }
+
+        // General scaled path: precompute X sampling table + 8.8 fixed-point premultiplied bilinear
+        #[derive(Clone, Copy, Default)]
+        struct XSample {
+            valid: bool,
+            sx0_off: usize,
+            sx1_off: usize,
+            wx0: u32,
+            wx1: u32,
+        }
 
         let inv_w = 1.0 / (half_w * 2.0);
         let inv_h = 1.0 / (half_h * 2.0);
@@ -630,78 +1055,146 @@ impl<'a> Canvas<'a> {
         let max_ly = (src_h - 1) as f32;
         let max_sx = (src_x + src_w - 1) as usize;
         let max_sy = (src_y + src_h - 1) as usize;
-        let atlas_w_usize = atlas_w as usize;
+        let dst_w = (dx1 - dx0 + 1) as usize;
 
-        for y in y0.max(0)..=y1.min(self.height - 1) {
-            let v = ((y as f32 + 0.5) - (cy - half_h)) * inv_h;
+        let mut stack_xs = [XSample::default(); 512];
+        let mut heap_xs = Vec::new();
+        let x_samples: &mut [XSample] = if dst_w <= stack_xs.len() {
+            &mut stack_xs[..dst_w]
+        } else {
+            heap_xs.resize(dst_w, XSample::default());
+            &mut heap_xs
+        };
+        for (idx, x) in (dx0..=dx1).enumerate() {
+            let mut u = ((x as f32 + 0.5) - left_edge) * inv_w;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            if flip_x {
+                u = 1.0 - u;
+            }
+            let lx = u * max_lx;
+            let lx_floor = lx.floor();
+            let sx0 = src_x as usize + lx_floor as usize;
+            let sx1 = (sx0 + 1).min(max_sx);
+            let fx_q = ((lx - lx_floor) * 256.0 + 0.5).clamp(0.0, 256.0) as u32;
+            x_samples[idx] = XSample {
+                valid: true,
+                sx0_off: sx0 * 4,
+                sx1_off: sx1 * 4,
+                wx0: 256 - fx_q,
+                wx1: fx_q,
+            };
+        }
+
+        for y in dy0..=dy1 {
+            let v = ((y as f32 + 0.5) - top_edge) * inv_h;
             if !(0.0..=1.0).contains(&v) {
                 continue;
             }
             let ly = v * max_ly;
-            let sy0 = src_y as usize + ly.floor() as usize;
+            let ly_floor = ly.floor();
+            let sy0 = src_y as usize + ly_floor as usize;
             let sy1 = (sy0 + 1).min(max_sy);
-            let fy = ly - ly.floor();
+            let wy1 = ((ly - ly_floor) * 256.0 + 0.5).clamp(0.0, 256.0) as u32;
+            let wy0 = 256 - wy1;
+            let sy0_row = sy0 * atlas_w_usize * 4;
+            let sy1_row = sy1 * atlas_w_usize * 4;
+            let dst_row_start = ((y as usize) * canvas_w_usize + dx0 as usize) * 4;
+            let dst_row = &mut self.pixels[dst_row_start..dst_row_start + dst_w * 4];
 
-            for x in x0.max(0)..=x1.min(self.width - 1) {
-                let mut u = ((x as f32 + 0.5) - (cx - half_w)) * inv_w;
-                if !(0.0..=1.0).contains(&u) {
+            for (xs, dpx) in x_samples
+                .iter()
+                .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+            {
+                if !xs.valid {
                     continue;
                 }
-                if flip_x {
-                    u = 1.0 - u;
-                }
-                let lx = u * max_lx;
-                let sx0 = src_x as usize + lx.floor() as usize;
-                let sx1 = (sx0 + 1).min(max_sx);
-                let fx = lx - lx.floor();
+                let i00 = sy0_row + xs.sx0_off;
+                let i10 = sy0_row + xs.sx1_off;
+                let i01 = sy1_row + xs.sx0_off;
+                let i11 = sy1_row + xs.sx1_off;
 
-                let i00 = (sy0 * atlas_w_usize + sx0) * 4;
-                let i10 = (sy0 * atlas_w_usize + sx1) * 4;
-                let i01 = (sy1 * atlas_w_usize + sx0) * 4;
-                let i11 = (sy1 * atlas_w_usize + sx1) * 4;
-
-                let w00 = (1.0 - fx) * (1.0 - fy);
-                let w10 = fx * (1.0 - fy);
-                let w01 = (1.0 - fx) * fy;
-                let w11 = fx * fy;
-
-                // Premultiplied bilinear interpolation prevents dark halos on transparent sprite edges!
-                let a00 = f32::from(rgba[i00 + 3]);
-                let a10 = f32::from(rgba[i10 + 3]);
-                let a01 = f32::from(rgba[i01 + 3]);
-                let a11 = f32::from(rgba[i11 + 3]);
-                let a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
-                if a <= 1.0 {
+                let a00 = rgba[i00 + 3];
+                let a10 = rgba[i10 + 3];
+                let a01 = rgba[i01 + 3];
+                let a11 = rgba[i11 + 3];
+                if (a00 | a10 | a01 | a11) == 0 {
                     continue;
                 }
-                let inv_a = 1.0 / a;
-                let r = (f32::from(rgba[i00]) * a00 * w00
-                    + f32::from(rgba[i10]) * a10 * w10
-                    + f32::from(rgba[i01]) * a01 * w01
-                    + f32::from(rgba[i11]) * a11 * w11)
-                    * inv_a;
-                let g = (f32::from(rgba[i00 + 1]) * a00 * w00
-                    + f32::from(rgba[i10 + 1]) * a10 * w10
-                    + f32::from(rgba[i01 + 1]) * a01 * w01
-                    + f32::from(rgba[i11 + 1]) * a11 * w11)
-                    * inv_a;
-                let b = (f32::from(rgba[i00 + 2]) * a00 * w00
-                    + f32::from(rgba[i10 + 2]) * a10 * w10
-                    + f32::from(rgba[i01 + 2]) * a01 * w01
-                    + f32::from(rgba[i11 + 2]) * a11 * w11)
-                    * inv_a;
 
-                self.blend_pixel(
-                    x,
-                    y,
-                    Rgba::new(
-                        r.clamp(0.0, 255.0) as u8,
-                        g.clamp(0.0, 255.0) as u8,
-                        b.clamp(0.0, 255.0) as u8,
-                        a.clamp(0.0, 255.0) as u8,
-                    ),
-                    opacity,
-                );
+                let w00 = (xs.wx0 * wy0) >> 8;
+                let w10 = (xs.wx1 * wy0) >> 8;
+                let w01 = (xs.wx0 * wy1) >> 8;
+                let w11 = 256 - w00 - w10 - w01;
+
+                // Opaque-quad fast path: zero alpha multiplies and zero destination reads
+                if (a00 & a10 & a01 & a11) == 255 && op_u32 == 256 {
+                    let r = (u32::from(rgba[i00]) * w00
+                        + u32::from(rgba[i10]) * w10
+                        + u32::from(rgba[i01]) * w01
+                        + u32::from(rgba[i11]) * w11
+                        + 128)
+                        >> 8;
+                    let g = (u32::from(rgba[i00 + 1]) * w00
+                        + u32::from(rgba[i10 + 1]) * w10
+                        + u32::from(rgba[i01 + 1]) * w01
+                        + u32::from(rgba[i11 + 1]) * w11
+                        + 128)
+                        >> 8;
+                    let b = (u32::from(rgba[i00 + 2]) * w00
+                        + u32::from(rgba[i10 + 2]) * w10
+                        + u32::from(rgba[i01 + 2]) * w01
+                        + u32::from(rgba[i11 + 2]) * w11
+                        + 128)
+                        >> 8;
+                    dpx[0] = b.min(255) as u8;
+                    dpx[1] = g.min(255) as u8;
+                    dpx[2] = r.min(255) as u8;
+                    dpx[3] = 255;
+                    continue;
+                }
+
+                let a00_w = u32::from(a00) * w00;
+                let a10_w = u32::from(a10) * w10;
+                let a01_w = u32::from(a01) * w01;
+                let a11_w = u32::from(a11) * w11;
+                let a_sum = a00_w + a10_w + a01_w + a11_w;
+                if a_sum <= 256 {
+                    continue;
+                }
+                let sa = ((a_sum * op_u32 + 32768) >> 16).min(255);
+                if sa == 0 {
+                    continue;
+                }
+                let r_sum = u32::from(rgba[i00]) * a00_w
+                    + u32::from(rgba[i10]) * a10_w
+                    + u32::from(rgba[i01]) * a01_w
+                    + u32::from(rgba[i11]) * a11_w;
+                let g_sum = u32::from(rgba[i00 + 1]) * a00_w
+                    + u32::from(rgba[i10 + 1]) * a10_w
+                    + u32::from(rgba[i01 + 1]) * a01_w
+                    + u32::from(rgba[i11 + 1]) * a11_w;
+                let b_sum = u32::from(rgba[i00 + 2]) * a00_w
+                    + u32::from(rgba[i10 + 2]) * a10_w
+                    + u32::from(rgba[i01 + 2]) * a01_w
+                    + u32::from(rgba[i11 + 2]) * a11_w;
+                let sr = (((r_sum / 255) * op_u32 + 32768) >> 16).min(sa);
+                let sg = (((g_sum / 255) * op_u32 + 32768) >> 16).min(sa);
+                let sb = (((b_sum / 255) * op_u32 + 32768) >> 16).min(sa);
+
+                if dpx[3] == 0 {
+                    dpx[0] = sb as u8;
+                    dpx[1] = sg as u8;
+                    dpx[2] = sr as u8;
+                    dpx[3] = sa as u8;
+                } else {
+                    let inv = 255 - sa;
+                    dpx[0] = (sb + (u32::from(dpx[0]) * inv + 127) / 255).min(255) as u8;
+                    dpx[1] = (sg + (u32::from(dpx[1]) * inv + 127) / 255).min(255) as u8;
+                    dpx[2] = (sr + (u32::from(dpx[2]) * inv + 127) / 255).min(255) as u8;
+                    dpx[3] = (sa + (u32::from(dpx[3]) * inv + 127) / 255).min(255) as u8;
+                }
             }
         }
     }
@@ -1427,6 +1920,201 @@ fn draw_agent_bot_avatar(
                 1.0,
                 white,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blend_pixel_handles_empty_and_non_empty_premultiplied_bgra() {
+        let mut pixels = vec![0u8; 4 * 4 * 4];
+        let mut canvas = Canvas::new(4, 4, &mut pixels);
+        canvas.blend_pixel(1, 1, Rgba::new(200, 100, 50, 128), 1.0);
+        let idx = (4 + 1) * 4;
+        assert_eq!(pixels[idx + 3], 128);
+        assert!((i32::from(pixels[idx + 2]) - 100).abs() <= 1);
+        assert!((i32::from(pixels[idx + 1]) - 50).abs() <= 1);
+        assert!((i32::from(pixels[idx]) - 25).abs() <= 1);
+
+        // Composite semi-transparent white over existing semi-transparent pixel
+        let mut canvas2 = Canvas::new(4, 4, &mut pixels);
+        canvas2.blend_pixel(1, 1, Rgba::new(255, 255, 255, 128), 0.5);
+        assert!(pixels[idx + 3] > 128 && pixels[idx + 3] < 255);
+    }
+
+    #[test]
+    fn sprite_blitter_avoids_dark_halos_on_transparent_edges() {
+        // 2x2 RGBA sprite: left column transparent black, right column opaque white
+        let rgba = [
+            0, 0, 0, 0, 255, 255, 255, 255, //
+            0, 0, 0, 0, 255, 255, 255, 255, //
+        ];
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        let mut canvas = Canvas::new(16, 16, &mut pixels);
+        canvas.draw_sprite_region_rgba(2, 2, &rgba, 0, 0, 2, 2, 8.0, 8.0, 4.0, 4.0, false, 1.0);
+        for px in pixels.as_chunks::<4>().0 {
+            if px[3] > 0 {
+                // Premultiplied white means B==G==R==A (within +/-1 rounding), never dark!
+                assert!((i32::from(px[0]) - i32::from(px[3])).abs() <= 2);
+                assert!((i32::from(px[1]) - i32::from(px[3])).abs() <= 2);
+                assert!((i32::from(px[2]) - i32::from(px[3])).abs() <= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn breathing_frame_keeps_hollow_interior_out_of_dirty_rects() {
+        let mut pixels = vec![0u8; 400 * 300 * 4];
+        let mut canvas = Canvas::new(400, 300, &mut pixels);
+        canvas.draw_breathing_frame_rect(
+            [0, 0, 400, 300],
+            12,
+            120,
+            (56, 212, 248),
+            (19, 118, 153),
+            0.5,
+        );
+        let dirty = canvas.take_dirty();
+        assert_eq!(dirty.len(), 4);
+        let center_covered = dirty
+            .iter()
+            .any(|&[x0, y0, x1, y1]| x0 <= 200 && x1 > 200 && y0 <= 150 && y1 > 150);
+        assert!(
+            !center_covered,
+            "hollow frame must not dirty interior: {dirty:?}"
+        );
+        assert_eq!(pixels[(150 * 400 + 200) * 4 + 3], 0);
+    }
+
+    #[test]
+    fn span_fill_circle_and_round_rect_preserve_aa_and_valid_premul_bgra() {
+        let mut pixels = vec![0u8; 160 * 120 * 4];
+        let mut canvas = Canvas::new(160, 120, &mut pixels);
+        canvas.fill_round_rect(20.0, 16.0, 100.0, 44.0, 14.0, Rgba::new(20, 30, 50, 220));
+        canvas.fill_circle(70.0, 86.0, 18.0, Rgba::new(56, 212, 248, 255));
+        // Semi-transparent pill layered on top
+        canvas.fill_round_rect(35.0, 22.0, 60.0, 32.0, 8.0, Rgba::new(240, 120, 40, 140));
+
+        // Center of opaque circle must be solid cyan BGRA(248, 212, 56, 255)
+        let c_idx = (86 * 160 + 70) * 4;
+        assert_eq!(&pixels[c_idx..c_idx + 4], &[248, 212, 56, 255]);
+        // Outside corners of rounded rect must remain transparent
+        assert_eq!(pixels[(16 * 160 + 20) * 4 + 3], 0);
+        // Every pixel must satisfy premultiplied invariant c <= a
+        for px in pixels.as_chunks::<4>().0 {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+        }
+    }
+
+    #[test]
+    fn sprite_blitter_handles_one_to_one_and_scaled_flipped_translucent() {
+        // 1:1 exact fast path
+        let mut src = vec![0u8; 8 * 8 * 4];
+        for y in 1..7 {
+            for x in 1..7 {
+                let i = (y * 8 + x) * 4;
+                src[i] = 200;
+                src[i + 1] = 100;
+                src[i + 2] = 50;
+                src[i + 3] = if x == 1 { 128 } else { 255 };
+            }
+        }
+        let mut dst_1to1 = vec![0u8; 32 * 32 * 4];
+        let mut c1 = Canvas::new(32, 32, &mut dst_1to1);
+        c1.draw_sprite_region_rgba(8, 8, &src, 0, 0, 8, 8, 12.0, 12.0, 4.0, 4.0, false, 1.0);
+        let p_opaque = (12 * 32 + 12) * 4;
+        assert_eq!(&dst_1to1[p_opaque..p_opaque + 4], &[50, 100, 200, 255]);
+        let p_semi = (12 * 32 + 9) * 4;
+        assert_eq!(dst_1to1[p_semi + 3], 128);
+
+        // Scaled + flipped + translucent path
+        let mut dst_scaled = vec![0u8; 64 * 64 * 4];
+        let mut c2 = Canvas::new(64, 64, &mut dst_scaled);
+        c2.draw_sprite_region_rgba(8, 8, &src, 0, 0, 8, 8, 32.0, 32.0, 12.0, 12.0, true, 0.75);
+        for px in dst_scaled.as_chunks::<4>().0 {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+        }
+        assert!(dst_scaled[(32 * 64 + 32) * 4 + 3] > 150);
+    }
+
+    #[test]
+    fn full_frame_1080p_canvas_composite_timing() {
+        let (w, h) = (1920, 1080);
+        let mut pixels = vec![0u8; w as usize * h as usize * 4];
+        let mut sprite = vec![0u8; 128 * 128 * 4];
+        for y in 8..120 {
+            for x in 8..120 {
+                let i = (y * 128 + x) * 4;
+                sprite[i] = 240;
+                sprite[i + 1] = 190;
+                sprite[i + 2] = 90;
+                sprite[i + 3] = if x < 16 { 160 } else { 255 };
+            }
+        }
+        let mut dirty = Vec::new();
+        let t0 = std::time::Instant::now();
+        let iters = 20u32;
+        for _ in 0..iters {
+            let mut canvas = Canvas::new(w, h, &mut pixels);
+            canvas.clear_rects(&dirty);
+            canvas.draw_breathing_frame_rect(
+                [0, 0, w, h],
+                12,
+                110,
+                (56, 212, 248),
+                (19, 118, 153),
+                0.5,
+            );
+            canvas.fill_round_rect(1420.0, 44.0, 360.0, 34.0, 17.0, Rgba::new(13, 18, 30, 228));
+            canvas.fill_round_rect(860.0, 580.0, 220.0, 46.0, 14.0, Rgba::new(16, 24, 39, 235));
+            canvas.fill_circle(885.0, 603.0, 14.0, Rgba::new(56, 212, 248, 255));
+            canvas.draw_sprite_region_rgba(
+                128, 128, &sprite, 0, 0, 128, 128, 960.0, 520.0, 96.0, 96.0, false, 1.0,
+            );
+            canvas.draw_sprite_region_rgba(
+                128, 128, &sprite, 0, 0, 128, 128, 320.0, 180.0, 64.0, 64.0, false, 1.0,
+            );
+            dirty = canvas.take_dirty();
+        }
+        let per_frame = t0.elapsed() / iters;
+        assert!(!dirty.is_empty());
+        eprintln!("1080p full-frame Canvas composite avg={per_frame:?}/frame");
+    }
+
+    #[test]
+    fn accelerated_stroke_circle_round_rect_and_line_match_exact_geometry() {
+        let (w, h) = (220, 180);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas = Canvas::new(w, h, &mut pixels);
+        canvas.stroke_circle(60.0, 60.0, 28.0, 3.0, Rgba::new(56, 212, 248, 220));
+        canvas.stroke_round_rect(
+            100.0,
+            20.0,
+            100.0,
+            120.0,
+            18.0,
+            2.5,
+            Rgba::new(240, 180, 60, 210),
+        );
+        canvas.draw_line(15.0, 150.0, 195.0, 25.0, 2.2, Rgba::new(244, 63, 94, 240));
+
+        // Center of hollow circle must stay strictly transparent
+        assert_eq!(pixels[(60 * w + 60) as usize * 4 + 3], 0);
+        // Circle ring rim at (60 + 28, 60) must be painted
+        assert!(pixels[(60 * w + 88) as usize * 4 + 3] > 180);
+        // Center of hollow rounded rect (150, 80) must stay transparent (except if diagonal crosses it — check (180, 110))
+        assert_eq!(pixels[(110 * w + 180) as usize * 4 + 3], 0);
+        // Top straight border of rounded rect at (150, 20) and left straight border at (100, 80) must be painted
+        assert!(pixels[(20 * w + 150) as usize * 4 + 3] > 150);
+        assert!(pixels[(80 * w + 100) as usize * 4 + 3] > 150);
+        // Midpoint of diagonal line (105, 87) must be painted
+        assert!(pixels[(87 * w + 105) as usize * 4 + 3] > 180);
+        // Every pixel obeys premultiplied BGRA invariant
+        for px in pixels.as_chunks::<4>().0 {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
         }
     }
 }

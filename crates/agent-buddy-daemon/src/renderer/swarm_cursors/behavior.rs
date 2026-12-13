@@ -91,7 +91,7 @@ impl RestMotion {
             self.context = context;
             self.age = 0.0;
         } else {
-            self.age += dt.clamp(0.0, 0.05);
+            self.age += dt.clamp(0.0, 0.25);
         }
     }
 

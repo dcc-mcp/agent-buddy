@@ -26,17 +26,19 @@ use super::BodyForm;
 use super::behavior::{RestContext, RestPose};
 use super::canvas::{Canvas, CursorTextLayout, Rgba};
 use super::sprites::SpriteCache;
-use super::state::{ActiveSwarmCursor, BUBBLE_FADE_SECS, BUBBLE_HOLD_SECS, resolve_pill_repulsion};
+use super::state::{
+    ActiveSwarmCursor, BUBBLE_FADE_SECS, BUBBLE_HOLD_SECS, resolve_pill_repulsion_with_obstacles,
+};
 use super::studio::Pack;
 use super::vector_pack::{
     DynamicIslandRenderParams, FoldDangoRenderParams, MouseActionCue, MouseActiveButton,
     RelayAssetKind, compute_operator_desk_keyboard_pos, compute_operator_desk_mouse_pos,
     compute_relay_portal_pos, current_design_pack, is_fold_profile_active,
-    render_dango_progress_ring, render_dual_paw_node_wire, render_dynamic_island,
-    render_fold_dango, render_fx_recipe, render_motion_blur_dash, render_operator_desk_keyboard,
-    render_operator_desk_mouse, render_relay_meteor_arc, render_relay_portal_handoff,
-    render_studio_viewfinder, render_typing_output_arc, render_typing_tail_caret,
-    render_workstation_card,
+    render_dango_progress_ring, render_dual_paw_node_wire, render_dynamic_island_with_pack,
+    render_fold_dango_with_pack, render_fx_recipe, render_fx_recipe_with_pack,
+    render_motion_blur_dash_with_pack, render_operator_desk_keyboard, render_operator_desk_mouse,
+    render_relay_meteor_arc, render_relay_portal_handoff, render_studio_viewfinder,
+    render_typing_output_arc, render_typing_tail_caret, render_workstation_card,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -70,17 +72,20 @@ fn step_dynamic_island_spring_width(target_w: f32) -> f32 {
             .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
             .unwrap_or(1.0);
         st.last_instant = Some(now);
-        if st.width <= 1.0 || dt > 0.25 {
+        if st.width <= 1.0 || dt > 0.50 {
             st.width = target_w;
             st.vel = 0.0;
             return target_w;
         }
-        let step_dt = dt.clamp(0.001, 0.033);
-        let stiffness = 190.0f32;
-        let damping = 24.0f32;
-        let acc = (target_w - st.width) * stiffness - st.vel * damping;
-        st.vel += acc * step_dt;
-        st.width = (st.width + st.vel * step_dt).max(64.0);
+        // Analytical critically-damped spring: unconditionally stable and
+        // frame-rate independent even under 5-20 FPS remote/laggy cadence.
+        let step_dt = dt.clamp(0.001, 0.25);
+        let omega = 14.0f32;
+        let exp_f = (-omega * step_dt).exp();
+        let dx = st.width - target_w;
+        let new_dx = (dx + (st.vel + omega * dx) * step_dt) * exp_f;
+        st.vel = (st.vel - omega * (st.vel + omega * dx) * step_dt) * exp_f;
+        st.width = (target_w + new_dx).max(64.0);
         if (st.width - target_w).abs() < 0.35 && st.vel.abs() < 1.5 {
             st.width = target_w;
             st.vel = 0.0;
@@ -89,13 +94,45 @@ fn step_dynamic_island_spring_width(target_w: f32) -> f32 {
     })
 }
 
+/// Quality budgets driven by the adaptive frame-pacing governor (full 60fps
+/// local desktop vs. remote session / high-density swarm / under-budget fallback).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RenderQuality {
+    pub particles_scale: f32,
+    pub motion_blur_enabled: bool,
+    pub breathing_border_hz: u8,
+    pub ambient_glow: bool,
+}
+
+impl Default for RenderQuality {
+    fn default() -> Self {
+        Self::full()
+    }
+}
+
+impl RenderQuality {
+    #[must_use]
+    pub(crate) const fn full() -> Self {
+        Self {
+            particles_scale: 1.0,
+            motion_blur_enabled: true,
+            breathing_border_hz: 60,
+            ambient_glow: true,
+        }
+    }
+}
+
 /// Surface context passed from the OS overlay host so visual elements like the
 /// Dynamic Island (`灵动岛`) only appear at restrained, high-signal moments instead
-/// of duplicating across every tiled quadrant window.
+/// of duplicating across every tiled quadrant window, and smoothly yield to nearby
+/// companions, active viewfinders, HUD chrome, and the human pointer.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct GoopSceneContext {
     pub is_desktop_stage: bool,
     pub is_maximized: bool,
+    pub quality: RenderQuality,
+    pub local_mouse: Option<[f32; 2]>,
+    pub hud_rect: Option<[i32; 4]>,
 }
 
 impl GoopSceneContext {
@@ -104,6 +141,173 @@ impl GoopSceneContext {
         Self {
             is_desktop_stage: false,
             is_maximized: true,
+            quality: RenderQuality::full(),
+            local_mouse: None,
+            hud_rect: None,
+        }
+    }
+}
+
+struct PlannedDynamicIsland<'a> {
+    hero: DynamicIslandCandidate<'a>,
+    phrase: String,
+    center_x: f32,
+    top_y: f32,
+    width_px: f32,
+    height_px: f32,
+    opacity: f32,
+}
+
+impl PlannedDynamicIsland<'_> {
+    fn obstacle_rect(&self, pad: f32) -> [i32; 4] {
+        let x0 = (self.center_x - self.width_px * 0.5 - pad).floor() as i32;
+        let y0 = (self.top_y - pad).floor() as i32;
+        let w = (self.width_px + pad * 2.0).ceil() as i32;
+        let h = (self.height_px + pad * 2.0).ceil() as i32;
+        [x0, y0, w.max(0), h.max(0)]
+    }
+}
+
+fn rect_overlap_area(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let ox = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let oy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    if ox > 0.0 && oy > 0.0 { ox * oy } else { 0.0 }
+}
+
+/// Choose an unobstructed upper-band position for the Dynamic Island so it never
+/// overlaps active highlight frames, top-right HUD chrome, or pinned working companions.
+#[allow(clippy::too_many_arguments)]
+fn resolve_dynamic_island_center_x(
+    canvas_w: f32,
+    top_y: f32,
+    width_px: f32,
+    height_px: f32,
+    fscale: f32,
+    cursors: &[&ActiveSwarmCursor],
+    nodes: &[CompanionNode],
+    hud_rect: Option<[i32; 4]>,
+) -> f32 {
+    let half_w = width_px * 0.5;
+    let margin_x = (14.0 * fscale).max(10.0);
+    let min_cx = (margin_x + half_w).min(canvas_w * 0.5);
+    let max_cx = (canvas_w - margin_x - half_w).max(min_cx);
+    let center = (canvas_w * 0.5).clamp(min_cx, max_cx);
+
+    // Collect fixed obstacles in the upper band (pinned tool targets, HUD pill, pinned nodes).
+    let mut fixed_obstacles: Vec<[f32; 4]> = Vec::new();
+    let pad = 12.0 * fscale;
+    if let Some([hx, hy, hw, hh]) = hud_rect
+        && hw > 0
+        && hh > 0
+    {
+        fixed_obstacles.push([
+            hx as f32 - pad,
+            hy as f32 - pad,
+            hw as f32 + pad * 2.0,
+            hh as f32 + pad * 2.0,
+        ]);
+    }
+    for (c, node) in cursors.iter().zip(nodes.iter()) {
+        if c.tool != agent_buddy_protocol::skin::SwarmCursorTool::Relay
+            && !is_long_running_progress_task(c)
+            && let Some([rx, ry, rw, rh]) = c.highlight_rect
+            && rw > 4.0
+            && rh > 4.0
+        {
+            fixed_obstacles.push([rx - pad, ry - pad, rw + pad * 2.0, rh + pad * 2.0]);
+            // Pinned companion next to a visible highlight rect cannot be casually relocated.
+            let nr = node.r * 1.45 + pad;
+            fixed_obstacles.push([node.cx - nr, node.cy - nr, nr * 2.0, nr * 2.0]);
+        }
+    }
+    if fixed_obstacles.is_empty() {
+        return center;
+    }
+
+    let shift = (width_px * 0.62 + 48.0 * fscale).max(120.0 * fscale);
+    let candidates = [
+        center,
+        (center - shift).clamp(min_cx, max_cx),
+        (center + shift).clamp(min_cx, max_cx),
+        min_cx,
+        max_cx,
+    ];
+
+    let mut best_cx = center;
+    let mut best_cost = f32::INFINITY;
+    for cx in candidates {
+        let box_i = [cx - half_w, top_y, width_px, height_px];
+        let mut overlap = 0.0f32;
+        for &obs in &fixed_obstacles {
+            overlap += rect_overlap_area(box_i, obs);
+        }
+        // Small bias keeps top-center preferred when overlap is identical (e.g. 0).
+        let center_bias = (cx - center).abs() * 0.05;
+        let cost = overlap + center_bias;
+        if cost < best_cost {
+            best_cost = cost;
+            best_cx = cx;
+            if overlap <= 0.01 && (cx - center).abs() < 1.0 {
+                break;
+            }
+        }
+    }
+    best_cx
+}
+
+/// Keep unpinned companions (e.g. Desktop Conductor or narrow-window header perch)
+/// cleanly flanked beside the Dynamic Island instead of stacking behind/on top of it.
+fn separate_nodes_from_dynamic_island(
+    cursors: &[&ActiveSwarmCursor],
+    nodes: &mut [CompanionNode],
+    island_rect: [f32; 4],
+    canvas_w: f32,
+    canvas_h: f32,
+    scale: f32,
+    hud_rect: Option<[i32; 4]>,
+) {
+    let [ix, iy, iw, ih] = island_rect;
+    let pad_x = 14.0 * scale;
+    let pad_y = 10.0 * scale;
+    let ex_left = ix - pad_x;
+    let ex_right = ix + iw + pad_x;
+    let ex_top = iy - pad_y;
+    let ex_bottom = iy + ih + pad_y;
+    let island_cx = ix + iw * 0.5;
+    let island_cy = iy + ih * 0.5;
+
+    let hud_right_limit = hud_rect
+        .filter(|h| h[2] > 0 && h[3] > 0 && (h[1] as f32) < ex_bottom + 24.0 * scale)
+        .map_or(canvas_w - 22.0 * scale, |h| h[0] as f32 - 14.0 * scale);
+
+    for (c, node) in cursors.iter().zip(nodes.iter_mut()) {
+        if c.highlight_rect.is_some() || node.opacity <= 0.02 {
+            continue;
+        }
+        let body_r = (node.r * 1.42).max(16.0 * scale);
+        let hits_x = node.cx + body_r > ex_left && node.cx - body_r < ex_right;
+        let hits_y = node.cy + body_r > ex_top && node.cy - body_r < ex_bottom;
+        if !(hits_x && hits_y) {
+            continue;
+        }
+        let left_flank = ex_left - body_r;
+        let right_flank = ex_right + body_r;
+        let min_x = body_r + 12.0 * scale;
+        let max_x = (hud_right_limit - body_r).max(min_x);
+        let can_right = right_flank <= max_x;
+        let can_left = left_flank >= min_x;
+        if can_right && (!can_left || node.cx >= island_cx) {
+            node.cx = right_flank;
+            node.cy = island_cy.clamp(body_r + 6.0 * scale, (canvas_h - body_r - 8.0).max(body_r));
+        } else if can_left {
+            node.cx = left_flank;
+            node.cy = island_cy.clamp(body_r + 6.0 * scale, (canvas_h - body_r - 8.0).max(body_r));
+        } else {
+            // Very narrow viewport: tuck neatly below the Dynamic Island instead of overlapping it.
+            let below_y = ex_bottom + body_r + 4.0 * scale;
+            if below_y + body_r < canvas_h - 12.0 {
+                node.cy = below_y;
+            }
         }
     }
 }
@@ -1180,7 +1384,7 @@ pub(crate) fn draw_goop_scene_with_context(
         && skin.sprite_atlas.is_some()
         && sprites.atlas().is_some();
     let use_fold = is_fold_profile_active(skin);
-    let nodes: Vec<CompanionNode> = cursors
+    let mut nodes: Vec<CompanionNode> = cursors
         .iter()
         .map(|c| {
             let has_sprite = skin.body_shape == SwarmBodyShape::CustomSprite
@@ -1206,7 +1410,84 @@ pub(crate) fn draw_goop_scene_with_context(
     let show_tether_line = design_pack.family.motion_blur.show_tether_line;
 
     let island_hero = select_dynamic_island_hero(cursors, &design_pack.family.dynamic_island, ctx);
-    let island_hero_id = island_hero.as_ref().map(|h| h.cursor.agent_id.as_str());
+    let planned_island: Option<PlannedDynamicIsland<'_>> =
+        if design_pack.family.dynamic_island.enabled
+            && let Some(hero) = island_hero
+        {
+            let di = &design_pack.family.dynamic_island;
+            let compact_w = (di.compact_width_px * fscale).max(112.0 * fscale);
+            let expanded_w = (di.expanded_width_px * fscale).max(compact_w + 32.0 * fscale);
+            let max_w = ((canvas.width as f32) - 20.0).max(96.0);
+            let left_slot_w = 46.0 * fscale;
+            let right_slot_w = if hero.progress.is_some() {
+                82.0 * fscale
+            } else {
+                18.0 * fscale
+            };
+            let mut phrase = hero.phrase.clone();
+            let mut tw = measure_text(&phrase) as f32;
+            let max_text_w = (max_w - left_slot_w - right_slot_w - 8.0 * fscale).max(40.0);
+            if tw > max_text_w && phrase.chars().count() > 14 {
+                let trimmed: String = phrase.chars().take(16).collect();
+                phrase = format!("{trimmed}…");
+                tw = measure_text(&phrase) as f32;
+            }
+            let content_w = left_slot_w + tw + right_slot_w + 10.0 * fscale;
+            let target_w = if hero.progress.is_some() {
+                content_w.max(expanded_w).min(max_w)
+            } else if hero.done || content_w > compact_w {
+                content_w.clamp(compact_w, expanded_w.max(content_w).min(max_w))
+            } else {
+                compact_w.min(max_w)
+            };
+            let animated_w = step_dynamic_island_spring_width(target_w).clamp(96.0, max_w);
+            let island_h = (di.pill_height_px * fscale).max(28.0);
+            let top_y =
+                (di.top_margin_px * fscale).clamp(4.0, (canvas.height as f32 * 0.22).max(8.0));
+            let center_x = resolve_dynamic_island_center_x(
+                canvas.width as f32,
+                top_y,
+                animated_w,
+                island_h,
+                fscale,
+                cursors,
+                &nodes,
+                ctx.hud_rect,
+            );
+            let island_rect = [center_x - animated_w * 0.5, top_y, animated_w, island_h];
+            separate_nodes_from_dynamic_island(
+                cursors,
+                &mut nodes,
+                island_rect,
+                canvas.width as f32,
+                canvas.height as f32,
+                scale,
+                ctx.hud_rect,
+            );
+            let hover_yield = ctx.local_mouse.map_or(1.0f32, |[mx, my]| {
+                let pad = 16.0 * fscale;
+                let inside = mx >= island_rect[0] - pad
+                    && mx <= island_rect[0] + island_rect[2] + pad
+                    && my >= island_rect[1] - pad
+                    && my <= island_rect[1] + island_rect[3] + pad;
+                if inside { 0.24 } else { 1.0 }
+            });
+            let opacity = (hero.cursor.opacity * hover_yield).clamp(0.0, 1.0);
+            Some(PlannedDynamicIsland {
+                hero,
+                phrase,
+                center_x,
+                top_y,
+                width_px: animated_w,
+                height_px: island_h,
+                opacity,
+            })
+        } else {
+            None
+        };
+    let island_hero_id = planned_island
+        .as_ref()
+        .map(|p| p.hero.cursor.agent_id.as_str());
 
     // 1. Subtle low-alpha dotted landmark tethers, parent-child dispatch arcs,
     //    role-colored selection/edit highlights, declarative click bursts, and background auras
@@ -1468,7 +1749,7 @@ pub(crate) fn draw_goop_scene_with_context(
             );
         }
         // Background DCC/Browser signal-slot auras (respects `effects.aura_style`)
-        draw_signal_background_effects(canvas, c, node, skin, scale);
+        draw_signal_background_effects(canvas, c, node, skin, scale, ctx.quality.ambient_glow);
     }
 
     // 2. Render latched window-edge housings seamlessly matched to toolbar chrome (zero dark halo!)
@@ -1624,6 +1905,50 @@ pub(crate) fn draw_goop_scene_with_context(
         }
         canvas.mark_dirty(x0, y0, x1 + 1, y1 + 1);
 
+        // Crisp Spec comic ink outline (`#13243B`) around VoxySubd + pure AA matte fill
+        let cel_ink = skin.body_shape == SwarmBodyShape::VoxySubd;
+        let ink_w = if cel_ink {
+            (nodes[cluster[0]].r * 0.055).clamp(1.05, 2.2)
+        } else {
+            0.0
+        };
+        let single_unlatched = cluster.len() == 1
+            && (nodes[cluster[0]].is_latched || nodes[cluster[0]].latch.is_none());
+
+        if single_unlatched {
+            let node = &nodes[cluster[0]];
+            let op_u8 = (255.0 * node.opacity) as u8;
+            for y in y0..=y1 {
+                let py = y as f32 + 0.5;
+                for x in x0..=x1 {
+                    let px = x as f32 + 0.5;
+                    let (d_total, col_total) = node.eval_body(px, py);
+                    if d_total < 0.75 {
+                        let cov = (0.5 - d_total).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            let final_col = if cel_ink && d_total > -ink_w {
+                                let ink_t = ((d_total + ink_w) / 0.85).clamp(0.0, 1.0);
+                                mix_rgb(col_total, [19.0, 36.0, 59.0], ink_t)
+                            } else {
+                                col_total
+                            };
+                            let col = Rgba::new(
+                                final_col[0].clamp(0.0, 255.0) as u8,
+                                final_col[1].clamp(0.0, 255.0) as u8,
+                                final_col[2].clamp(0.0, 255.0) as u8,
+                                op_u8,
+                            );
+                            canvas.blend_pixel(x, y, col, cov);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        let node_bounds: Vec<[i32; 4]> = cluster.iter().map(|&idx| nodes[idx].bounds()).collect();
+        let filter_bounds = cluster.len() >= 3;
+
         for y in y0..=y1 {
             let py = y as f32 + 0.5;
             for x in x0..=x1 {
@@ -1632,7 +1957,13 @@ pub(crate) fn draw_goop_scene_with_context(
                 let mut col_total = [0.0f32; 3];
                 let mut op_total = 0.0f32;
 
-                for &idx in cluster {
+                for (pos, &idx) in cluster.iter().enumerate() {
+                    if filter_bounds {
+                        let nb = node_bounds[pos];
+                        if x < nb[0] || x > nb[2] || y < nb[1] || y > nb[3] {
+                            continue;
+                        }
+                    }
                     let node = &nodes[idx];
                     let (mut d_node, mut c_node) = node.eval_body(px, py);
 
@@ -1657,13 +1988,6 @@ pub(crate) fn draw_goop_scene_with_context(
                     }
                 }
 
-                // Crisp Spec comic ink outline (`#13243B`) around VoxySubd + pure AA matte fill
-                let cel_ink = skin.body_shape == SwarmBodyShape::VoxySubd;
-                let ink_w = if cel_ink {
-                    (nodes[cluster[0]].r * 0.055).clamp(1.05, 2.2)
-                } else {
-                    0.0
-                };
                 if d_total < 0.75 {
                     let cov = (0.5 - d_total).clamp(0.0, 1.0);
                     if cov > 0.0 {
@@ -1789,18 +2113,21 @@ pub(crate) fn draw_goop_scene_with_context(
 
             // High-Speed Comic Motion-Blur Dash (stretched clay afterimages + anime wind wisps)
             // drawn right behind the streaking Dango body whenever speed exceeds dash threshold!
-            let _ = render_motion_blur_dash(
-                canvas,
-                node.cx,
-                node.cy,
-                node.r,
-                c.vx as f32,
-                c.vy as f32,
-                c.role.as_deref(),
-                Some(c.rgb),
-                scale,
-                node.opacity,
-            );
+            if ctx.quality.motion_blur_enabled {
+                let _ = render_motion_blur_dash_with_pack(
+                    canvas,
+                    &design_pack,
+                    node.cx,
+                    node.cy,
+                    node.r,
+                    c.vx as f32,
+                    c.vy as f32,
+                    c.role.as_deref(),
+                    Some(c.rgb),
+                    scale,
+                    node.opacity,
+                );
+            }
 
             // Operator Desk Keyboard Mode (drawn underneath the Dango so paws tap on top of active keys)
             let desk_keyboard_pos = if is_typing && c.dock_slot.is_none() {
@@ -1920,8 +2247,9 @@ pub(crate) fn draw_goop_scene_with_context(
                 );
             }
 
-            render_fold_dango(
+            render_fold_dango_with_pack(
                 canvas,
+                &design_pack,
                 &FoldDangoRenderParams {
                     cx: node.cx,
                     cy: node.cy,
@@ -2054,16 +2382,25 @@ pub(crate) fn draw_goop_scene_with_context(
             .studio
             .map_or(skin, |p| &p.body_for(c.role.as_deref(), c.form).skin);
         let decorative_motion = !c.reduced_motion && !matches!(c.form, BodyForm::Portrait(_));
-        if decorative_motion {
-            draw_companion_particles(canvas, c, node, skin, scale, skip_legacy_dash_lines);
+        if decorative_motion && ctx.quality.particles_scale > 0.01 {
+            draw_companion_particles(
+                canvas,
+                c,
+                node,
+                skin,
+                scale,
+                skip_legacy_dash_lines,
+                ctx.quality.particles_scale,
+            );
         }
         if use_fold && !node.use_custom_sprite {
             // Fold Clay Dango already rendered its face, cyan temple fold, amber tack & paws;
             // layer declarative `effects.v1.json` completion / attention badges cleanly on top.
             if c.mood == SwarmGoopMood::Happy {
                 let fx_frame = if c.celebrate_age > 0.35 { 2 } else { 1 };
-                let _ = render_fx_recipe(
+                let _ = render_fx_recipe_with_pack(
                     canvas,
+                    &design_pack,
                     "verified-check",
                     node.cx + node.r * 0.72,
                     node.cy - node.r * 0.62,
@@ -2077,8 +2414,9 @@ pub(crate) fn draw_goop_scene_with_context(
                 );
             } else if c.mood == SwarmGoopMood::Warn {
                 let fx_frame = ((c.elapsed_secs * 5.0) as usize) % 3;
-                let _ = render_fx_recipe(
+                let _ = render_fx_recipe_with_pack(
                     canvas,
+                    &design_pack,
                     "attention",
                     node.cx + node.r * 0.72,
                     node.cy - node.r * 0.56,
@@ -2243,8 +2581,16 @@ pub(crate) fn draw_goop_scene_with_context(
         chip_rects.push([chip_x, chip_y, chip_w, chip_h]);
     }
 
-    resolve_pill_repulsion(
+    let mut chip_obstacles: Vec<[i32; 4]> = Vec::with_capacity(2);
+    if let Some(ref island) = planned_island {
+        chip_obstacles.push(island.obstacle_rect(8.0 * fscale));
+    }
+    if let Some(hud) = ctx.hud_rect {
+        chip_obstacles.push(hud);
+    }
+    resolve_pill_repulsion_with_obstacles(
         &mut chip_rects,
+        &chip_obstacles,
         canvas.width,
         canvas.height,
         (6.0 * fscale) as i32,
@@ -2312,68 +2658,42 @@ pub(crate) fn draw_goop_scene_with_context(
         }
     }
 
-    // 6. Top-Center Floating Dynamic Island (`灵动岛`) with spring width + circular micro-ring gauge
-    if design_pack.family.dynamic_island.enabled
-        && let Some(hero) = island_hero
-    {
-        let di = &design_pack.family.dynamic_island;
-        let compact_w = (di.compact_width_px * fscale).max(112.0 * fscale);
-        let expanded_w = (di.expanded_width_px * fscale).max(compact_w + 32.0 * fscale);
-        let max_w = ((canvas.width as f32) - 20.0).max(96.0);
-        let left_slot_w = 46.0 * fscale;
-        let right_slot_w = if hero.progress.is_some() {
-            82.0 * fscale
-        } else {
-            18.0 * fscale
-        };
-        let mut phrase = hero.phrase;
-        let mut tw = measure_text(&phrase) as f32;
-        let max_text_w = (max_w - left_slot_w - right_slot_w - 8.0 * fscale).max(40.0);
-        if tw > max_text_w && phrase.chars().count() > 14 {
-            let trimmed: String = phrase.chars().take(16).collect();
-            phrase = format!("{trimmed}…");
-            tw = measure_text(&phrase) as f32;
-        }
-        let content_w = left_slot_w + tw + right_slot_w + 10.0 * fscale;
-        let target_w = if hero.progress.is_some() {
-            content_w.max(expanded_w).min(max_w)
-        } else if hero.done || content_w > compact_w {
-            content_w.clamp(compact_w, expanded_w.max(content_w).min(max_w))
-        } else {
-            compact_w.min(max_w)
-        };
-        let animated_w = step_dynamic_island_spring_width(target_w).clamp(96.0, max_w);
-        let top_y = (di.top_margin_px * fscale).clamp(4.0, (canvas.height as f32 * 0.25).max(8.0));
-
-        if let Some(slots) = render_dynamic_island(
+    // 6. Top Floating Dynamic Island (`灵动岛`) with spring width, collision-free anchor & hover yield
+    if let Some(island) = planned_island
+        && let Some(slots) = render_dynamic_island_with_pack(
             canvas,
+            &design_pack,
             &DynamicIslandRenderParams {
-                center_x: (canvas.width as f32) * 0.5,
-                top_y,
-                width_px: animated_w,
-                progress: hero.progress,
-                done: hero.done,
-                role_rgb: hero.cursor.rgb,
-                anim_phase: hero.cursor.anim_phase,
+                center_x: island.center_x,
+                top_y: island.top_y,
+                width_px: island.width_px,
+                progress: island.hero.progress,
+                done: island.hero.done,
+                role_rgb: island.hero.cursor.rgb,
+                anim_phase: island.hero.cursor.anim_phase,
                 scale: fscale,
-                opacity: hero.cursor.opacity,
+                opacity: island.opacity,
             },
-        ) {
-            let pct_text = hero.progress.map(|frac| {
-                let pct = (frac * 100.0).round().clamp(1.0, 100.0) as i32;
-                format!("{pct}%")
-            });
-            layouts.push(CursorTextLayout {
-                title_text: phrase,
-                title_rect: slots.title_rect,
-                title_color: Some((248, 250, 252)),
-                detail_text: pct_text,
-                detail_rect: slots.pct_rect,
-                opacity: hero.cursor.opacity,
-                detail_opacity: if hero.progress.is_some() { 1.0 } else { 0.0 },
-                compact_font: true,
-            });
-        }
+        )
+    {
+        let pct_text = island.hero.progress.map(|frac| {
+            let pct = (frac * 100.0).round().clamp(1.0, 100.0) as i32;
+            format!("{pct}%")
+        });
+        layouts.push(CursorTextLayout {
+            title_text: island.phrase,
+            title_rect: slots.title_rect,
+            title_color: Some((248, 250, 252)),
+            detail_text: pct_text,
+            detail_rect: slots.pct_rect,
+            opacity: island.opacity,
+            detail_opacity: if island.hero.progress.is_some() {
+                1.0
+            } else {
+                0.0
+            },
+            compact_font: true,
+        });
     }
 
     layouts
@@ -2727,7 +3047,12 @@ fn draw_companion_particles(
     skin: &SwarmSkinSpec,
     scale: f32,
     skip_legacy_dash_wake: bool,
+    particles_scale: f32,
 ) {
+    let particles_scale = particles_scale.clamp(0.0, 1.0);
+    if particles_scale <= 0.01 {
+        return;
+    }
     let r = node.r;
     let op = node.opacity;
     let phase = c.anim_phase * (skin.particles.orbit_speed / 3.0).max(0.2);
@@ -2747,7 +3072,8 @@ fn draw_companion_particles(
         let px = -ny;
         let py = nx;
         let wake_strength = ((spd - 38.0) / 180.0).clamp(0.25, 1.0);
-        for i in 0..4usize {
+        let wake_count = (4.0 * particles_scale).round().clamp(1.0, 4.0) as usize;
+        for i in 0..wake_count {
             let fi = (i + 1) as f32;
             let dist = r * (0.95 + fi * 0.42) * (0.75 + 0.35 * wake_strength);
             let flutter = ((phase * 3.2 + fi * 1.4).sin()) * r * 0.14;
@@ -2847,7 +3173,8 @@ fn draw_companion_particles(
     // 1. Declarative celebration visual (`motion.celebrate_animation` + `effects.celebrate_colors/count`)
     if c.mood == SwarmGoopMood::Happy {
         let palette = skin.celebrate_palette_rgb(c.rgb);
-        let count = usize::from(skin.effects.celebrate_count).max(8);
+        let raw_count = usize::from(skin.effects.celebrate_count).max(8);
+        let count = ((raw_count as f32) * particles_scale).round().max(3.0) as usize;
         let burst_t = (c.celebrate_age * 1.8).clamp(0.0, 1.0);
         let burst_eased = 1.0 - (1.0 - burst_t).powi(3);
         match skin.motion.celebrate_animation {
@@ -2968,7 +3295,7 @@ fn draw_companion_particles(
         return;
     }
 
-    if skin.particles.count == 0 {
+    if skin.particles.count == 0 || (particles_scale < 0.50 && c.mood == SwarmGoopMood::Idle) {
         return;
     }
 
@@ -3135,9 +3462,12 @@ fn draw_signal_background_effects(
     node: &CompanionNode,
     skin: &SwarmSkinSpec,
     scale: f32,
+    ambient_glow: bool,
 ) {
     draw_activity_effect(canvas, c, node, scale);
-    draw_signal_aura(canvas, c, node, skin, scale);
+    if ambient_glow {
+        draw_signal_aura(canvas, c, node, skin, scale);
+    }
 }
 
 /// Sustained activity visuals. Each draws only a few primitives per frame (no full-window
@@ -7685,6 +8015,7 @@ mod tests {
                 GoopSceneContext {
                     is_desktop_stage: true,
                     is_maximized: false,
+                    ..Default::default()
                 },
                 &mut |_| 132,
             )
@@ -7984,6 +8315,7 @@ mod tests {
         let tiled_ctx = GoopSceneContext {
             is_desktop_stage: false,
             is_maximized: false,
+            ..Default::default()
         };
         let s_prog = make_scene(
             r##"{"agent_id":"h1","name":"刻度团","role":"param","x":400,"y":300,"space":"window_px","tool":"pointer","mood":"work","progress":0.62,"verb":"导出 60 帧破碎缓存"}"##,
@@ -7998,6 +8330,7 @@ mod tests {
         let desktop_ctx = GoopSceneContext {
             is_desktop_stage: true,
             is_maximized: false,
+            ..Default::default()
         };
         let s_done = make_scene(
             r##"{"agent_id":"lead","name":"主控","role":"lead","x":960,"y":64,"space":"window_px","tool":"pointer","mood":"happy","verb":"四软件管线全部完成"}"##,
@@ -8050,6 +8383,48 @@ mod tests {
                 "{label} already has a dedicated local cue and must NOT duplicate a Dynamic Island"
             );
         }
+    }
+
+    #[test]
+    fn desktop_conductor_and_dynamic_island_never_overlap_at_top_center() {
+        let now = Instant::now();
+        let bounds = [0, 0, 1920, 1080];
+        let mut scene = SwarmSceneState::default();
+        // Desktop Stage Lead Conductor placed directly at top-center (x=960, y=52)
+        // where Dynamic Island also wants to sit (center_x=960, top_y=14..56).
+        let ev: SwarmCursorEvent = serde_json::from_str(
+            r##"{"agent_id":"lead","name":"Director","role":"lead","x":960,"y":52,"space":"window_px","tool":"pointer","mood":"work","verb":"多软件编排中"}"##,
+        )
+        .unwrap();
+        scene.apply_event(ev.normalized().unwrap(), bounds, now);
+        let cursors: Vec<_> = scene.cursors.values().collect();
+        let mut nodes: Vec<CompanionNode> = cursors
+            .iter()
+            .map(|c| CompanionNode::from_cursor(c, &scene.skin, 1.0, false, false, None, None))
+            .collect();
+        let island_rect = [960.0 - 140.0, 14.0, 280.0, 42.0];
+        separate_nodes_from_dynamic_island(
+            &cursors,
+            &mut nodes,
+            island_rect,
+            1920.0,
+            1080.0,
+            1.0,
+            None,
+        );
+        let node = &nodes[0];
+        let r = node.r * 1.42;
+        let disjoint_x =
+            node.cx + r <= island_rect[0] || node.cx - r >= island_rect[0] + island_rect[2];
+        let disjoint_y =
+            node.cy + r <= island_rect[1] || node.cy - r >= island_rect[1] + island_rect[3];
+        assert!(
+            disjoint_x || disjoint_y,
+            "companion ({:.1},{:.1}, r={:.1}) must flank cleanly outside Dynamic Island {island_rect:?}",
+            node.cx,
+            node.cy,
+            r
+        );
     }
 }
 

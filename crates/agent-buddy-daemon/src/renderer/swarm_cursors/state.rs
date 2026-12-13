@@ -15,7 +15,23 @@ use agent_buddy_protocol::skin::{
 
 use super::BodyForm;
 use super::behavior::{RestContext, RestMotion, ScanSweep};
+use super::persona::Pose;
 use super::sprites::SpriteCache;
+
+/// Frame-rate-independent exponential smoothing factor (`1 - exp(-rate * dt)`).
+#[inline]
+pub(crate) fn exp_smooth(rate: f32, dt: f32) -> f32 {
+    1.0 - (-rate * dt.max(0.0)).exp()
+}
+
+/// Visual activity level of the current scene, used to schedule adaptive FPS
+/// and skip redundant redraws when the scene is completely static.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MotionDemand {
+    Quiescent,
+    Ambient,
+    Burst,
+}
 
 const MAX_TRAIL_POINTS: usize = 14;
 const MAX_PULSES: usize = 4;
@@ -177,6 +193,8 @@ pub(crate) struct ActiveSwarmCursor {
 #[derive(Debug)]
 pub(crate) struct SwarmSceneState {
     pub reduced_motion: bool,
+    pub is_desktop_stage: bool,
+    pub foreground_rect_local: Option<[i32; 4]>,
     pub target_bounds: Option<[i32; 4]>,
     pub exterior_dock: Option<[f64; 2]>,
     pub dpi: u32,
@@ -198,6 +216,8 @@ impl Default for SwarmSceneState {
     fn default() -> Self {
         Self {
             reduced_motion: false,
+            is_desktop_stage: false,
+            foreground_rect_local: None,
             target_bounds: None,
             exterior_dock: None,
             dpi: 96,
@@ -284,7 +304,23 @@ pub(crate) fn compute_header_dock_px(
     let lead_x = (w - right_safe_dip * dpi_scale).max(w * 0.50);
     let min_x = (38.0 * dpi_scale).min(w * 0.40);
     let max_x = (w - 30.0 * dpi_scale).max(min_x);
-    let x = (lead_x - f32::from(slot_index) * slot_stride_dip * dpi_scale).clamp(min_x, max_x);
+    let mut x = (lead_x - f32::from(slot_index) * slot_stride_dip * dpi_scale).clamp(min_x, max_x);
+    // Keep additional header-docked companions out of the top-center Dynamic Island lane
+    // (`[w*0.5 - island_half .. w*0.5 + island_half]`) by stepping across to the left shoulder.
+    let island_half = if logical_w >= 860.0 {
+        176.0 * dpi_scale
+    } else {
+        118.0 * dpi_scale
+    };
+    let island_left = w * 0.5 - island_half;
+    let island_right = w * 0.5 + island_half;
+    if slot_index > 0 && x > island_left && x < island_right {
+        let skipped = (island_left - 24.0 * dpi_scale)
+            - f32::from(slot_index.saturating_sub(1)) * slot_stride_dip * dpi_scale;
+        if skipped >= min_x {
+            x = skipped;
+        }
+    }
     // Spec §D: compact ceiling-pod vertical offset when maximized or short window
     let compact_top = is_maximized || (h / dpi_scale) < 560.0;
     let base_y_dip = if compact_top {
@@ -297,6 +333,74 @@ pub(crate) fn compute_header_dock_px(
     let y = (base_y_dip * dpi_scale).min((h * 0.18).max(16.0));
     let latch_y = (3.0 * dpi_scale).min(y * 0.4);
     ([f64::from(x), f64::from(y)], [x, latch_y])
+}
+
+/// Choose an unobtrusive, collision-aware resting anchor on the Desktop Stage
+/// (where there is no host window titlebar), preferring open desktop space beside
+/// the foreground window and staying cleanly below top titlebars/tabs/Dynamic Island
+/// and well above the bottom taskbar.
+#[must_use]
+pub(crate) fn compute_smart_desktop_perch(
+    width: i32,
+    height: i32,
+    dpi: u32,
+    slot_index: u8,
+    foreground_rect_local: Option<[i32; 4]>,
+    avoid_point: Option<[f32; 2]>,
+) -> [f64; 2] {
+    let dpi_scale = (f32::from(dpi.clamp(96, 384) as u16) / 96.0).clamp(1.0, 4.0);
+    let w = (width.max(1)) as f32;
+    let h = (height.max(1)) as f32;
+    let min_x = (48.0 * dpi_scale).min(w * 0.35);
+    let max_x = (w - 48.0 * dpi_scale).max(min_x);
+    let top_safe = (96.0 * dpi_scale).min(h * 0.30);
+    let bottom_safe = (h - 116.0 * dpi_scale).max(top_safe);
+    let default_y = (h * 0.20).clamp(top_safe, (210.0 * dpi_scale).min(bottom_safe));
+    let side_margin_min = 118.0 * dpi_scale;
+
+    let mut candidates: Vec<([f32; 2], f32)> = Vec::with_capacity(4);
+
+    if let Some([fx, fy, fw, fh]) = foreground_rect_local
+        && fw > 80
+        && fh > 80
+    {
+        let fg_left = (fx as f32).clamp(0.0, w);
+        let fg_right = ((fx + fw) as f32).clamp(0.0, w);
+        let fg_y = (fy as f32 + 112.0 * dpi_scale).clamp(top_safe, bottom_safe);
+        let right_free = w - fg_right;
+        if right_free >= side_margin_min {
+            let rx = (fg_right + (right_free * 0.45).clamp(48.0 * dpi_scale, 96.0 * dpi_scale))
+                .clamp(min_x, max_x);
+            candidates.push(([rx, fg_y], 100.0 + right_free.min(260.0) * 0.1));
+        }
+        if fg_left >= side_margin_min {
+            let lx = (fg_left - (fg_left * 0.45).clamp(48.0 * dpi_scale, 96.0 * dpi_scale))
+                .clamp(min_x, max_x);
+            candidates.push(([lx, fg_y], 90.0 + fg_left.min(260.0) * 0.1));
+        }
+    }
+
+    // Fallback calm floating shoulders below top tabs/Dynamic Island and above center/taskbar.
+    let right_shoulder = [(w - 86.0 * dpi_scale).clamp(min_x, max_x), default_y];
+    let left_shoulder = [(86.0 * dpi_scale).clamp(min_x, max_x), default_y];
+    candidates.push((right_shoulder, 50.0));
+    candidates.push((left_shoulder, 40.0));
+
+    let best = candidates
+        .into_iter()
+        .max_by(|(pa, sa), (pb, sb)| {
+            let penalty = |p: [f32; 2]| -> f32 {
+                avoid_point.map_or(0.0, |[mx, my]| {
+                    let d = (mx - p[0]).hypot(my - p[1]);
+                    if d < 120.0 * dpi_scale { 85.0 } else { 0.0 }
+                })
+            };
+            (sa - penalty(*pa)).total_cmp(&(sb - penalty(*pb)))
+        })
+        .map_or(right_shoulder, |(p, _)| p);
+
+    let y = (best[1] + f32::from(slot_index) * 72.0 * dpi_scale).clamp(top_safe, bottom_safe);
+    [f64::from(best[0]), f64::from(y)]
 }
 
 /// Keep only the sustained activity visuals; one-shot effects are handled as pulses/trails.
@@ -661,21 +765,35 @@ impl SwarmSceneState {
             [px as f32, py as f32]
         });
         if let Some(slot) = dock_slot {
-            let ([dx, dy], dlatch) = compute_header_dock_px(
-                overlay_rect[2],
-                overlay_rect[3],
-                96,
-                overlay_rect[2] >= 1800 && overlay_rect[3] >= 1000,
-                slot.slot_index,
-                slot.resting,
-            );
-            tx = dx;
-            ty = dy;
-            latch_anchor = Some(dlatch);
-            if let Some([x, y]) = self.exterior_dock {
-                tx = x - f64::from(slot.slot_index) * 36.0;
-                ty = y;
+            if self.is_desktop_stage {
+                let [dx, dy] = compute_smart_desktop_perch(
+                    overlay_rect[2],
+                    overlay_rect[3],
+                    self.dpi,
+                    slot.slot_index,
+                    self.foreground_rect_local,
+                    None,
+                );
+                tx = dx;
+                ty = dy;
                 latch_anchor = None;
+            } else {
+                let ([dx, dy], dlatch) = compute_header_dock_px(
+                    overlay_rect[2],
+                    overlay_rect[3],
+                    self.dpi,
+                    overlay_rect[2] >= 1800 && overlay_rect[3] >= 1000,
+                    slot.slot_index,
+                    slot.resting,
+                );
+                tx = dx;
+                ty = dy;
+                latch_anchor = Some(dlatch);
+                if let Some([x, y]) = self.exterior_dock {
+                    tx = x - f64::from(slot.slot_index) * 36.0;
+                    ty = y;
+                    latch_anchor = None;
+                }
             }
         }
         let look_at = event.look_at.map(|[lx, ly]| {
@@ -1169,7 +1287,8 @@ impl SwarmSceneState {
         local_mouse: Option<[f32; 2]>,
     ) {
         self.dpi = dpi;
-        let dt = f64::from(dt_secs.clamp(0.001, 0.05));
+        let sim_dt = dt_secs.clamp(0.001, 0.25);
+        let dt = f64::from(sim_dt);
         let dpi_scale = (f32::from(dpi.clamp(96, 384) as u16) / 96.0).clamp(1.0, 4.0);
         let spring_omega = f64::from(self.skin.motion.spring_omega.clamp(8.0, 48.0));
         let blink_interval = self.skin.motion.blink_interval_secs;
@@ -1199,16 +1318,16 @@ impl SwarmSceneState {
                     cursor.activity,
                     cursor.signal.as_ref().map(|signal| signal.impression),
                 ),
-                dt_secs,
+                sim_dt,
             );
-            cursor.anim_phase = (cursor.anim_phase + dt_secs * 3.0) % std::f32::consts::TAU;
-            cursor.elapsed_secs += dt_secs;
-            cursor.wake_pop_age = (cursor.wake_pop_age + dt_secs).min(10.0);
+            cursor.anim_phase = (cursor.anim_phase + sim_dt * 3.0) % std::f32::consts::TAU;
+            cursor.elapsed_secs += sim_dt;
+            cursor.wake_pop_age = (cursor.wake_pop_age + sim_dt).min(10.0);
 
             // Desktop-pet clocks: gesture, speech bubble, idle / sleep, petting.
-            cursor.gesture_age = (cursor.gesture_age + dt_secs).min(60.0);
-            cursor.bubble_age = (cursor.bubble_age + dt_secs).min(60.0);
-            cursor.petted_age = (cursor.petted_age + dt_secs).min(60.0);
+            cursor.gesture_age = (cursor.gesture_age + sim_dt).min(60.0);
+            cursor.bubble_age = (cursor.bubble_age + sim_dt).min(60.0);
+            cursor.petted_age = (cursor.petted_age + sim_dt).min(60.0);
             // Transient expression cleanup applies regardless of autonomous pet behavior:
             // a producer gesture must still stop after its duration when pet.enabled=false.
             if cursor.bubble_age >= BUBBLE_HOLD_SECS + BUBBLE_FADE_SECS {
@@ -1220,7 +1339,7 @@ impl SwarmSceneState {
                 cursor.gesture = None;
             }
             if pet.enabled {
-                cursor.idle_secs = (cursor.idle_secs + dt_secs).min(3_600.0);
+                cursor.idle_secs = (cursor.idle_secs + sim_dt).min(3_600.0);
                 let resting = cursor.mood == SwarmGoopMood::Idle && cursor.merge_age.is_none();
                 if pet.sleep_after_secs > 0.0
                     && resting
@@ -1242,7 +1361,8 @@ impl SwarmSceneState {
                         _ => 0.0,
                     };
                     cursor.last_pointer = local_mouse;
-                    cursor.petting_travel = (cursor.petting_travel * 0.92 + travelled).min(400.0);
+                    cursor.petting_travel =
+                        (cursor.petting_travel * (-5.0 * sim_dt).exp() + travelled).min(400.0);
                     if inside && cursor.petting_travel >= PETTING_SPEED_PX * 0.12 {
                         cursor.petted_age = 0.0;
                         cursor.asleep = false;
@@ -1253,14 +1373,14 @@ impl SwarmSceneState {
                 }
             }
             if cursor.highlight_rect.is_some() {
-                cursor.highlight_age_secs = (cursor.highlight_age_secs + dt_secs).min(10.0);
+                cursor.highlight_age_secs = (cursor.highlight_age_secs + sim_dt).min(10.0);
             } else {
                 cursor.highlight_age_secs = 0.0;
             }
 
             // Merge-back: glide into the parent body, shrink to a droplet, then dissolve.
             if let Some(age) = cursor.merge_age.as_mut() {
-                *age += dt_secs;
+                *age += sim_dt;
                 let parent = cursor
                     .parent_id
                     .as_deref()
@@ -1318,43 +1438,87 @@ impl SwarmSceneState {
             }
 
             // Dynamically re-anchor header-docked companions whenever window bounds / maximize
-            // state changes, and politely dodge aside if the human mouse approaches the header!
+            // state changes, and politely dodge aside if the human mouse approaches!
             cursor.perch_y = None;
             if let (Some(slot), Some(bounds)) = (cursor.dock_slot, overlay_rect) {
-                let ([mut dx, dy], mut dlatch) = compute_header_dock_px(
-                    bounds[2],
-                    bounds[3],
-                    dpi,
-                    is_maximized,
-                    slot.slot_index,
-                    slot.resting,
-                );
-                if !cursor.reduced_motion
-                    && let Some([mx, my]) = local_mouse
-                {
-                    let dist = (mx - dx as f32).hypot(my - dy as f32);
-                    let dodge_r = 92.0 * dpi_scale;
-                    if dist < dodge_r {
-                        let strength = (1.0 - dist / dodge_r).clamp(0.0, 1.0);
-                        let dir = if mx >= dx as f32 { -1.0 } else { 1.0 };
-                        let shift = f64::from(dir * strength * 30.0 * dpi_scale);
-                        let min_x = f64::from(44.0 * dpi_scale);
-                        let max_x = f64::from((bounds[2] as f32 - 40.0 * dpi_scale).max(48.0));
-                        dx = (dx + shift).clamp(min_x, max_x);
-                        dlatch[0] = dx as f32;
+                if self.is_desktop_stage {
+                    let [mut dx, dy] = compute_smart_desktop_perch(
+                        bounds[2],
+                        bounds[3],
+                        dpi,
+                        slot.slot_index,
+                        self.foreground_rect_local,
+                        local_mouse,
+                    );
+                    if !cursor.reduced_motion
+                        && let Some([mx, my]) = local_mouse
+                    {
+                        let dist = (mx - dx as f32).hypot(my - dy as f32);
+                        let dodge_r = 92.0 * dpi_scale;
+                        if dist < dodge_r {
+                            let strength = (1.0 - dist / dodge_r).clamp(0.0, 1.0);
+                            let delta_x = mx - dx as f32;
+                            let dir = if delta_x.abs() < 10.0 * dpi_scale {
+                                if cursor.x >= f64::from(mx) { 1.0 } else { -1.0 }
+                            } else if delta_x >= 0.0 {
+                                -1.0
+                            } else {
+                                1.0
+                            };
+                            let shift = f64::from(dir * strength * 30.0 * dpi_scale);
+                            let min_x = f64::from(44.0 * dpi_scale);
+                            let max_x = f64::from((bounds[2] as f32 - 44.0 * dpi_scale).max(48.0));
+                            dx = (dx + shift).clamp(min_x, max_x);
+                        }
                     }
-                }
-                cursor.target_x = dx;
-                cursor.target_y = dy;
-                cursor.latch_anchor = Some(dlatch);
-                if let Some([x, y]) = self.exterior_dock {
-                    cursor.target_x = x - f64::from(slot.slot_index) * 36.0 * f64::from(dpi_scale);
-                    cursor.target_y = y;
+                    cursor.target_x = dx;
+                    cursor.target_y = dy;
                     cursor.latch_anchor = None;
-                    if let Some(target) = self.target_bounds {
-                        let top = (target[1] - bounds[1]) as f32;
-                        if y < f64::from(top) {
-                            cursor.perch_y = Some(top);
+                } else {
+                    let ([mut dx, dy], mut dlatch) = compute_header_dock_px(
+                        bounds[2],
+                        bounds[3],
+                        dpi,
+                        is_maximized,
+                        slot.slot_index,
+                        slot.resting,
+                    );
+                    if !cursor.reduced_motion
+                        && let Some([mx, my]) = local_mouse
+                    {
+                        let dist = (mx - dx as f32).hypot(my - dy as f32);
+                        let dodge_r = 92.0 * dpi_scale;
+                        if dist < dodge_r {
+                            let strength = (1.0 - dist / dodge_r).clamp(0.0, 1.0);
+                            let delta_x = mx - dx as f32;
+                            let dir = if delta_x.abs() < 10.0 * dpi_scale {
+                                // Hysteresis deadzone prevents left-right oscillation under RDP mouse jitter
+                                if cursor.x >= f64::from(mx) { 1.0 } else { -1.0 }
+                            } else if delta_x >= 0.0 {
+                                -1.0
+                            } else {
+                                1.0
+                            };
+                            let shift = f64::from(dir * strength * 30.0 * dpi_scale);
+                            let min_x = f64::from(44.0 * dpi_scale);
+                            let max_x = f64::from((bounds[2] as f32 - 40.0 * dpi_scale).max(48.0));
+                            dx = (dx + shift).clamp(min_x, max_x);
+                            dlatch[0] = dx as f32;
+                        }
+                    }
+                    cursor.target_x = dx;
+                    cursor.target_y = dy;
+                    cursor.latch_anchor = Some(dlatch);
+                    if let Some([x, y]) = self.exterior_dock {
+                        cursor.target_x =
+                            x - f64::from(slot.slot_index) * 36.0 * f64::from(dpi_scale);
+                        cursor.target_y = y;
+                        cursor.latch_anchor = None;
+                        if let Some(target) = self.target_bounds {
+                            let top = (target[1] - bounds[1]) as f32;
+                            if y < f64::from(top) {
+                                cursor.perch_y = Some(top);
+                            }
                         }
                     }
                 }
@@ -1362,7 +1526,7 @@ impl SwarmSceneState {
 
             // Advance autonomous multi-waypoint path if active
             if cursor.path_points.len() >= 2 && cursor.path_duration > 0.0 {
-                cursor.path_elapsed = (cursor.path_elapsed + dt_secs).min(cursor.path_duration);
+                cursor.path_elapsed = (cursor.path_elapsed + sim_dt).min(cursor.path_duration);
                 let frac = (cursor.path_elapsed / cursor.path_duration).clamp(0.0, 1.0);
                 // Smoothstep easing for organic human-like glide along path
                 let eased = frac * frac * (3.0 - 2.0 * frac);
@@ -1380,6 +1544,8 @@ impl SwarmSceneState {
             }
 
             // Critically-damped spring integration (exact analytical step, configurable omega)
+            let prev_x = cursor.x;
+            let prev_y = cursor.y;
             let exp_factor = (-spring_omega * dt).exp();
             let dx = cursor.x - cursor.target_x;
             let dy = cursor.y - cursor.target_y;
@@ -1400,7 +1566,10 @@ impl SwarmSceneState {
             }
 
             // Track high-speed dash -> settle transition for cute landing squash (`1.18 × 0.85`).
-            let cur_spd = (cursor.vx as f32).hypot(cursor.vy as f32);
+            let step_spd = ((cursor.x - prev_x).hypot(cursor.y - prev_y) as f32) / sim_dt;
+            let cur_spd = (cursor.vx as f32)
+                .hypot(cursor.vy as f32)
+                .max(step_spd * 0.5);
             if cur_spd > 130.0 {
                 cursor.peak_dash_speed = cursor.peak_dash_speed.max(cur_spd);
                 cursor.landing_squash_age = 10.0;
@@ -1408,21 +1577,21 @@ impl SwarmSceneState {
                 cursor.landing_squash_age = 0.0;
                 cursor.peak_dash_speed = 0.0;
             } else if cursor.landing_squash_age < 1.0 {
-                cursor.landing_squash_age = (cursor.landing_squash_age + dt_secs).min(10.0);
+                cursor.landing_squash_age = (cursor.landing_squash_age + sim_dt).min(10.0);
             }
 
-            // Smooth autonomous progress ramp OR responsive exponential progress blend
+            // Smooth autonomous progress ramp OR frame-rate-independent exponential progress blend
             if let Some(target_p) = cursor.target_progress {
                 if cursor.progress_ramp_duration > 0.0 {
                     cursor.progress_ramp_elapsed =
-                        (cursor.progress_ramp_elapsed + dt_secs).min(cursor.progress_ramp_duration);
+                        (cursor.progress_ramp_elapsed + sim_dt).min(cursor.progress_ramp_duration);
                     let u = (cursor.progress_ramp_elapsed / cursor.progress_ramp_duration)
                         .clamp(0.0, 1.0);
                     let eased = u * u * (3.0 - 2.0 * u);
                     cursor.display_progress =
                         cursor.progress_start + (target_p - cursor.progress_start) * eased;
                 } else {
-                    let blend = (dt_secs * 12.0).min(1.0);
+                    let blend = exp_smooth(12.0, sim_dt);
                     cursor.display_progress += (target_p - cursor.display_progress) * blend;
                 }
             }
@@ -1447,7 +1616,7 @@ impl SwarmSceneState {
                 }
             }
             for sample in &mut cursor.trail {
-                sample.age_secs += dt_secs;
+                sample.age_secs += sim_dt;
             }
             while cursor.trail.front().is_some_and(|s| s.age_secs > 0.42) {
                 cursor.trail.pop_front();
@@ -1460,18 +1629,18 @@ impl SwarmSceneState {
                 self.skin.geometry.subd_idle,
                 self.skin.geometry.subd_work,
             );
-            let subd_blend = (dt_secs * 10.0).min(1.0);
+            let subd_blend = exp_smooth(10.0, sim_dt);
             cursor.subd_ratio += (goal_subd - cursor.subd_ratio) * subd_blend;
             cursor.goop_radius += (cursor.target_radius - cursor.goop_radius) * subd_blend;
             if cursor.mood == SwarmGoopMood::Happy {
-                cursor.celebrate_age = (cursor.celebrate_age + dt_secs).min(12.0);
+                cursor.celebrate_age = (cursor.celebrate_age + sim_dt).min(12.0);
             } else {
                 cursor.celebrate_age = 0.0;
             }
 
             // Advance organic companion eye gaze, natural blink, and edge-peel snap droplet
             if blink_interval > 0.25 {
-                cursor.blink_timer = (cursor.blink_timer + dt_secs) % blink_interval;
+                cursor.blink_timer = (cursor.blink_timer + sim_dt) % blink_interval;
             } else {
                 cursor.blink_timer = 0.0;
             }
@@ -1531,7 +1700,7 @@ impl SwarmSceneState {
                     ((cursor.anim_phase * 0.45).sin() * 0.24, 0.12)
                 }
             };
-            let gaze_blend = (dt_secs * 14.0).min(1.0);
+            let gaze_blend = exp_smooth(14.0, sim_dt);
             cursor.look_dx += (goal_lx - cursor.look_dx) * gaze_blend;
             cursor.look_dy += (goal_ly - cursor.look_dy) * gaze_blend;
 
@@ -1548,10 +1717,11 @@ impl SwarmSceneState {
                 cursor.was_tethered = is_tethered;
             }
             if let Some(ref mut drop) = cursor.snap_droplet {
-                drop[3] += dt_secs;
+                drop[3] += sim_dt;
+                let drop_blend = exp_smooth(4.0, sim_dt);
                 // Gentle drift toward the Goop while shrinking away
-                drop[0] += (cursor.x as f32 - drop[0]) * (dt_secs * 4.0).min(1.0);
-                drop[1] += (cursor.y as f32 - drop[1]) * (dt_secs * 4.0).min(1.0);
+                drop[0] += (cursor.x as f32 - drop[0]) * drop_blend;
+                drop[1] += (cursor.y as f32 - drop[1]) * drop_blend;
                 if drop[3] >= 0.55 {
                     cursor.snap_droplet = None;
                 }
@@ -1559,13 +1729,13 @@ impl SwarmSceneState {
 
             // Advance click pulse ripples
             for pulse in &mut cursor.pulses {
-                pulse.age_secs += dt_secs;
+                pulse.age_secs += sim_dt;
             }
             cursor.pulses.retain(|p| p.age_secs < PULSE_DURATION_SECS);
 
             // Advance handoff arc fade
             if cursor.handoff_from.is_some() {
-                cursor.handoff_age_secs += dt_secs;
+                cursor.handoff_age_secs += sim_dt;
                 if cursor.handoff_age_secs >= HANDOFF_DURATION_SECS {
                     cursor.handoff_from = None;
                 }
@@ -1618,7 +1788,7 @@ impl SwarmSceneState {
                 8.0
             };
             cursor.hover_fade +=
-                (goal_hover_fade - cursor.hover_fade) * (dt_secs * fade_speed).min(1.0);
+                (goal_hover_fade - cursor.hover_fade) * exp_smooth(fade_speed, sim_dt);
 
             // Cursor TTL fade-out combined with live pointer hover-fade
             let idle = now.saturating_duration_since(cursor.last_event_at);
@@ -1643,6 +1813,71 @@ impl SwarmSceneState {
             self.cursors.remove(&id);
         }
     }
+
+    /// Classify the scene's current animation demand so the overlay loop can run
+    /// at full smoothness during active motion and throttle or skip frames when idle.
+    #[must_use]
+    pub(crate) fn motion_demand(
+        &self,
+        now: Instant,
+        has_animated_border: bool,
+        motion_sheet_active: bool,
+    ) -> MotionDemand {
+        if self.cursors.is_empty() {
+            return MotionDemand::Quiescent;
+        }
+        let mut all_settled = true;
+        let mut all_static = !has_animated_border;
+        for c in self.cursors.values() {
+            let one_shot_done = matches!(c.form, BodyForm::Portrait(Pose::Success | Pose::Failed))
+                && c.form_age >= Duration::from_secs(2);
+            let spring_moving = (c.x - c.target_x).abs() > 0.4
+                || (c.y - c.target_y).abs() > 0.4
+                || c.vx.abs() > 3.0
+                || c.vy.abs() > 3.0;
+            let path_active = c.path_points.len() >= 2 && c.path_elapsed < c.path_duration;
+            let fx_active = c.merge_age.is_some()
+                || !c.pulses.is_empty()
+                || !c.trail.is_empty()
+                || c.handoff_from.is_some()
+                || c.snap_droplet.is_some()
+                || c.scan_progress.is_some()
+                || c.wake_pop_age < 0.85
+                || c.landing_squash_age < 0.55
+                || c.petted_age < PETTING_DURATION_SECS
+                || (c.highlight_rect.is_some() && c.highlight_age_secs < 0.35)
+                || c.gesture.is_some_and(|g| !g.is_sustained())
+                || c.bubble.is_some()
+                || (c.mood == SwarmGoopMood::Happy && c.celebrate_age < 2.2)
+                || (c.goop_radius - c.target_radius).abs() > 0.25
+                || c.target_progress
+                    .is_some_and(|p| (p - c.display_progress).abs() > 0.005)
+                || (c.hover_fade > 0.19 && c.hover_fade < 0.99)
+                || (c.detail_opacity > 0.01 && c.detail_opacity < 0.99)
+                || (!c.lifecycle_bound && now.saturating_duration_since(c.last_event_at) > c.ttl);
+            let sheet_animating = motion_sheet_active
+                && !c.reduced_motion
+                && !one_shot_done
+                && matches!(c.form, BodyForm::Portrait(_) | BodyForm::Partner(_));
+            let active_tool = c.mood != SwarmGoopMood::Idle && c.tool != SwarmCursorTool::Pointer;
+
+            if spring_moving || path_active || fx_active || sheet_animating || active_tool {
+                return MotionDemand::Burst;
+            }
+            let body_static = c.reduced_motion || (one_shot_done && !c.asleep);
+            if !body_static {
+                all_static = false;
+            }
+            if !body_static && c.follow_slot.is_some() {
+                all_settled = false;
+            }
+        }
+        if all_settled && all_static {
+            MotionDemand::Quiescent
+        } else {
+            MotionDemand::Ambient
+        }
+    }
 }
 
 /// Resolve overlapping pill bounding boxes via fast O(N^2) 2D repulsion (4 iterations, < 5us for N<=32).
@@ -1653,17 +1888,52 @@ pub(crate) fn resolve_pill_repulsion(
     pad: i32,
     reserved_right: i32,
 ) {
+    resolve_pill_repulsion_with_obstacles(rects, &[], canvas_w, canvas_h, pad, reserved_right);
+}
+
+/// Resolve pill-to-pill AND pill-to-fixed-obstacle (e.g., Dynamic Island / HUD) collisions.
+pub(crate) fn resolve_pill_repulsion_with_obstacles(
+    rects: &mut [[i32; 4]],
+    obstacles: &[[i32; 4]],
+    canvas_w: i32,
+    canvas_h: i32,
+    pad: i32,
+    reserved_right: i32,
+) {
     let n = rects.len();
-    if n <= 1 {
+    if n == 0 || (n == 1 && obstacles.is_empty()) {
         return;
     }
     let min_x = 10;
     let max_right = (canvas_w - reserved_right - 10).max(200);
-    let min_y = 54;
+    let min_y = if obstacles.is_empty() { 54 } else { 10 };
     let max_bottom = (canvas_h - 16).max(160);
 
     for _ in 0..4 {
         let mut any_overlap = false;
+        // 1. Push pills clear of fixed obstacles (Dynamic Island, HUD pill)
+        for rect in rects.iter_mut() {
+            for &obs in obstacles {
+                if obs[2] <= 0 || obs[3] <= 0 {
+                    continue;
+                }
+                let ox = (rect[0] + rect[2] + pad).min(obs[0] + obs[2] + pad) - rect[0].max(obs[0]);
+                let oy = (rect[1] + rect[3] + pad).min(obs[1] + obs[3] + pad) - rect[1].max(obs[1]);
+                if ox > 0 && oy > 0 {
+                    any_overlap = true;
+                    // Prefer pushing below a top obstacle if there is room, else horizontally clear
+                    let below_y = obs[1] + obs[3] + pad;
+                    if oy <= ox + 20 && below_y + rect[3] <= max_bottom {
+                        rect[1] = below_y;
+                    } else if rect[0] + rect[2] / 2 < obs[0] + obs[2] / 2 {
+                        rect[0] = obs[0] - rect[2] - pad;
+                    } else {
+                        rect[0] = obs[0] + obs[2] + pad;
+                    }
+                }
+            }
+        }
+        // 2. Pairwise pill-to-pill repulsion
         for i in 0..n {
             for j in (i + 1)..n {
                 let a = rects[i];
@@ -2335,6 +2605,153 @@ mod tests {
             scene.cursors["pet"].gesture,
             Some(BuddyGesture::Sleep),
             "sleep is a resting state and must not expire on its own"
+        );
+    }
+
+    #[test]
+    fn spring_and_smoothing_converge_consistently_at_low_and_high_fps() {
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+        let mut fast = SwarmSceneState::default();
+        let mut slow = SwarmSceneState::default();
+
+        let mut start = base_event("a", 0.2, 0.2);
+        start.mood = Some(SwarmGoopMood::Idle);
+        fast.apply_planned_event(start.clone(), bounds, t0);
+        slow.apply_planned_event(start, bounds, t0);
+
+        let mut move_ev = base_event("a", 0.8, 0.7);
+        move_ev.mood = Some(SwarmGoopMood::Work);
+        move_ev.progress = Some(0.0);
+        move_ev.progress_target = Some(1.0);
+        move_ev.progress_duration_ms = Some(600);
+        fast.apply_planned_event(move_ev.clone(), bounds, t0);
+        slow.apply_planned_event(move_ev, bounds, t0);
+
+        // Advance both by 0.25s total: 15 steps at 60 FPS vs 3 steps at 12 FPS
+        for i in 1..=15 {
+            fast.step_interactive(
+                1.0 / 60.0,
+                t0 + Duration::from_secs_f32(i as f32 / 60.0),
+                Some(bounds),
+                96,
+                false,
+                None,
+            );
+        }
+        for i in 1..=3 {
+            slow.step_interactive(
+                1.0 / 12.0,
+                t0 + Duration::from_secs_f32(i as f32 / 12.0),
+                Some(bounds),
+                96,
+                false,
+                None,
+            );
+        }
+
+        let cf = &fast.cursors["a"];
+        let cs = &slow.cursors["a"];
+        assert!(
+            (cf.x - cs.x).abs() < 4.0 && (cf.y - cs.y).abs() < 4.0,
+            "spring position must match across 60fps ({:.1},{:.1}) and 12fps ({:.1},{:.1})",
+            cf.x,
+            cf.y,
+            cs.x,
+            cs.y
+        );
+        assert!((cf.display_progress - cs.display_progress).abs() < 0.02);
+        assert!((cf.subd_ratio - cs.subd_ratio).abs() < 0.02);
+    }
+
+    #[test]
+    fn motion_demand_distinguishes_burst_ambient_and_quiescent() {
+        let t0 = Instant::now();
+        let bounds = [0, 0, 1200, 900];
+        let mut scene = SwarmSceneState::default();
+        assert_eq!(
+            scene.motion_demand(t0, false, false),
+            MotionDemand::Quiescent
+        );
+
+        let mut ev = base_event("actor", 0.5, 0.5);
+        ev.mood = Some(SwarmGoopMood::Idle);
+        ev.tool = SwarmCursorTool::Pointer;
+        ev.effect = SwarmCursorEffect::None;
+        scene.apply_planned_event(ev, bounds, t0);
+        // Fresh spawn has wake_pop_age < 0.85 -> Burst
+        assert_eq!(scene.motion_demand(t0, false, false), MotionDemand::Burst);
+
+        // Settle transient animations -> Ambient
+        for _ in 0..30 {
+            scene.step_interactive(
+                0.05,
+                t0 + Duration::from_secs(2),
+                Some(bounds),
+                96,
+                false,
+                None,
+            );
+        }
+        assert_eq!(
+            scene.motion_demand(t0 + Duration::from_secs(2), false, false),
+            MotionDemand::Ambient
+        );
+
+        // Reduced motion settled without animated border -> Quiescent
+        scene.cursors.get_mut("actor").unwrap().reduced_motion = true;
+        assert_eq!(
+            scene.motion_demand(t0 + Duration::from_secs(2), false, false),
+            MotionDemand::Quiescent
+        );
+    }
+
+    #[test]
+    fn smart_desktop_perch_picks_open_side_margin_and_avoids_top_bottom_and_pointer() {
+        // Foreground app occupies left 1280px of a 1920x1040 desktop work area.
+        let fg = Some([0, 0, 1280, 1000]);
+        let perch = compute_smart_desktop_perch(1920, 1040, 96, 0, fg, None);
+        assert!(
+            perch[0] > 1280.0 && perch[0] < 1920.0,
+            "expected companion to pick open right margin beside foreground app, got {perch:?}"
+        );
+        assert!(
+            perch[1] >= 96.0 && perch[1] <= 360.0,
+            "desktop perch must stay below top bar/Dynamic Island and well above bottom taskbar, got {perch:?}"
+        );
+
+        // If the human cursor starts right over that open margin, fall back away from cursor.
+        let avoided = compute_smart_desktop_perch(1920, 1040, 96, 0, None, Some([1834.0, 208.0]));
+        assert!(
+            avoided[0] < 400.0,
+            "desktop perch should pick opposite shoulder when pointer is near right shoulder, got {avoided:?}"
+        );
+    }
+
+    #[test]
+    fn header_dock_slots_skip_center_dynamic_island_lane_and_pills_avoid_obstacles() {
+        let width = 1280;
+        let height = 800;
+        let island_left = f64::from(width) * 0.5 - 176.0;
+        let island_right = f64::from(width) * 0.5 + 176.0;
+        for slot in 0..8u8 {
+            let ([x, _], _) = compute_header_dock_px(width, height, 96, true, slot, false);
+            assert!(
+                !(x > island_left && x < island_right),
+                "header slot {slot} must not land inside top-center Dynamic Island lane ({island_left}..{island_right}), got x={x}"
+            );
+        }
+
+        // Fixed obstacle at top-center representing Dynamic Island
+        let obstacle = [480, 12, 320, 48];
+        let mut pills = vec![[540, 20, 180, 26]];
+        resolve_pill_repulsion_with_obstacles(&mut pills, &[obstacle], width, height, 6, 0);
+        let p = pills[0];
+        let ox = (p[0] + p[2]).min(obstacle[0] + obstacle[2]) - p[0].max(obstacle[0]);
+        let oy = (p[1] + p[3]).min(obstacle[1] + obstacle[3]) - p[1].max(obstacle[1]);
+        assert!(
+            ox <= 0 || oy <= 0,
+            "chip {p:?} must be pushed clear of Dynamic Island obstacle {obstacle:?}"
         );
     }
 }

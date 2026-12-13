@@ -4,6 +4,7 @@ use super::{BodyForm, persona::Pose, sprites::DecodedSprite};
 use agent_buddy_protocol::ToolKind;
 use std::collections::VecDeque;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
@@ -19,7 +20,14 @@ const ROWS: u32 = 10;
 const FRAMES: u32 = COLUMNS * ROWS;
 pub(super) const HZ: u32 = 60;
 const CAPACITY: usize = 4;
+/// Production resident sheet capacity: holds all 10 clips of the active actor
+/// (`idle`, `thinking`, `searching`, `executing`, `waiting`, `speaking`,
+/// `success`, `failed`, `mcp`, `cua`) without evicting & popping during a session.
+#[cfg(windows)]
+const RESIDENT_CAPACITY: usize = 10;
 const MAX_BYTES: u64 = 9 * 1024 * 1024;
+
+static READY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
@@ -68,10 +76,36 @@ pub(super) struct Frame {
 }
 
 #[cfg(windows)]
+static GLOBAL_CACHE: LazyLock<Option<Cache>> =
+    LazyLock::new(|| Cache::start_with_capacity(RESIDENT_CAPACITY, load));
+
+#[cfg(windows)]
+pub(super) fn ready_generation() -> u64 {
+    READY_GENERATION.load(Ordering::Acquire)
+}
+
+/// Non-blocking async pre-warm of the active profile's primary motion clips on the
+/// background decoder thread so initial idle/thinking/executing transitions never hitch.
+#[cfg(windows)]
+pub(super) fn prewarm(profile: &'static str) {
+    let Some(cache) = GLOBAL_CACHE.as_ref() else {
+        return;
+    };
+    for form in [
+        BodyForm::Portrait(Pose::Neutral),
+        BodyForm::Portrait(Pose::Thinking),
+        BodyForm::Portrait(Pose::Executing),
+    ] {
+        if let Some(key) = Key::new(profile, form) {
+            let _ = cache.get(key);
+        }
+    }
+}
+
+#[cfg(windows)]
 pub(super) fn sample(profile: &'static str, form: BodyForm, age: Duration) -> Option<Frame> {
     let key = Key::new(profile, form)?;
-    static CACHE: LazyLock<Option<Cache>> = LazyLock::new(|| Cache::start(load));
-    let sheet = CACHE.as_ref()?.get(key)?;
+    let sheet = GLOBAL_CACHE.as_ref()?.get(key)?;
     Some(Frame {
         sheet,
         origin: key.origin(age),
@@ -200,13 +234,23 @@ struct Entries {
 }
 
 struct Cache {
+    capacity: usize,
     queue: mpsc::SyncSender<Key>,
     entries: Arc<Mutex<Entries>>,
 }
 
 impl Cache {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn start(loader: impl Fn(Key) -> Option<DecodedSprite> + Send + 'static) -> Option<Self> {
-        let (queue, requests) = mpsc::sync_channel(CAPACITY);
+        Self::start_with_capacity(CAPACITY, loader)
+    }
+
+    fn start_with_capacity(
+        capacity: usize,
+        loader: impl Fn(Key) -> Option<DecodedSprite> + Send + 'static,
+    ) -> Option<Self> {
+        let cap = capacity.max(1);
+        let (queue, requests) = mpsc::sync_channel(cap);
         let entries = Arc::new(Mutex::new(Entries::default()));
         let shared = entries.clone();
         std::thread::Builder::new()
@@ -218,18 +262,25 @@ impl Cache {
                     state.pending.retain(|k| *k != key);
                     if let Some(sheet) = decoded {
                         state.ready.push_back((key, sheet, Instant::now()));
-                        if state.ready.len() > CAPACITY {
-                            let old = state.ready.pop_front();
-                            drop(state);
-                            drop(old);
-                        }
+                        let evicted = if state.ready.len() > cap {
+                            state.ready.pop_front()
+                        } else {
+                            None
+                        };
+                        drop(state);
+                        READY_GENERATION.fetch_add(1, Ordering::Release);
+                        drop(evicted);
                     } else {
                         state.missing.push(key);
                     }
                 }
             })
             .ok()?;
-        Some(Self { queue, entries })
+        Some(Self {
+            capacity: cap,
+            queue,
+            entries,
+        })
     }
 
     fn get(&self, key: Key) -> Option<Arc<DecodedSprite>> {
@@ -242,7 +293,7 @@ impl Cache {
             return Some(sheet);
         }
         // Don't continuously evict and re-decode live clips under contention.
-        let busy = state.ready.len() == CAPACITY
+        let busy = state.ready.len() == self.capacity
             && state.ready.front()?.2.elapsed() < Duration::from_millis(100);
         if !busy
             && !state.pending.contains(&key)

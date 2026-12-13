@@ -53,14 +53,14 @@ use super::canvas::{
     format_cursor_title,
 };
 use super::goop::{GoopSceneContext, draw_goop_scene_with_context};
-use super::state::{SwarmSceneState, resolve_pill_repulsion};
+use super::state::{MotionDemand, SwarmSceneState, exp_smooth, resolve_pill_repulsion};
 
 #[cfg(test)]
 mod footprint_tests;
 mod pacing;
 mod panes;
 use super::BodyForm;
-use pacing::Rate;
+use pacing::{EnvironmentProfile, PerfGovernor, PerfTier};
 
 const OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
 const WM_SWARM_WAKE: u32 = WM_APP + 11;
@@ -387,19 +387,21 @@ impl Drop for DibSurface {
     }
 }
 
+const TEXT_CACHE_PER_SLOT: usize = TEXT_CACHE_MAX_ENTRIES / 4;
+
 struct CachedTextMask {
     width: i32,
     height: i32,
     alpha: Vec<u8>,
 }
 
-/// High-speed GDI text rasterizer backed by a bounded alpha-mask cache.
-/// Eliminates ~95%+ of Win32 `DrawTextW` calls in 60fps high-density swarms.
+/// High-speed GDI text rasterizer backed by a per-slot alpha-mask cache.
+/// Zero heap allocations on cache hit and zero Win32 GDI calls in steady state.
 struct TextRasterizer {
     scratch: DibSurface,
     fonts: [HFONT; 4],
     scale_q: u32,
-    cache: HashMap<(u8, String), CachedTextMask>,
+    caches: [HashMap<String, CachedTextMask>; 4],
 }
 
 impl TextRasterizer {
@@ -417,29 +419,33 @@ impl TextRasterizer {
             scratch,
             fonts: [font_title, font_detail, font_badge, font_compact],
             scale_q,
-            cache: HashMap::with_capacity(128),
+            caches: [
+                HashMap::with_capacity(64),
+                HashMap::with_capacity(64),
+                HashMap::with_capacity(32),
+                HashMap::with_capacity(64),
+            ],
         })
     }
 
     fn get_or_rasterize(&mut self, slot: u8, text: &str) -> &CachedTextMask {
-        let key = (slot, text.to_owned());
-        if !self.cache.contains_key(&key) {
-            if self.cache.len() >= TEXT_CACHE_MAX_ENTRIES {
+        let idx = usize::from(slot.min(3));
+        if !self.caches[idx].contains_key(text) {
+            if self.caches[idx].len() >= TEXT_CACHE_PER_SLOT {
                 // Evict half on overflow to keep amortized O(1) lookup with bounded RAM
-                let to_drop: Vec<(u8, String)> = self
-                    .cache
+                let to_drop: Vec<String> = self.caches[idx]
                     .keys()
-                    .take(TEXT_CACHE_MAX_ENTRIES / 2)
+                    .take(TEXT_CACHE_PER_SLOT / 2)
                     .cloned()
                     .collect();
                 for k in to_drop {
-                    self.cache.remove(&k);
+                    self.caches[idx].remove(&k);
                 }
             }
             let mask = self.rasterize_uncached(slot, text);
-            self.cache.insert(key.clone(), mask);
+            self.caches[idx].insert(text.to_owned(), mask);
         }
-        &self.cache[&key]
+        &self.caches[idx][text]
     }
 
     fn rasterize_uncached(&mut self, slot: u8, text: &str) -> CachedTextMask {
@@ -471,7 +477,9 @@ impl TextRasterizer {
         }
         let w = (measure.right - measure.left + 2).clamp(1, self.scratch.width);
         let h = (measure.bottom - measure.top + 2).clamp(1, self.scratch.height);
-        self.scratch.pixels_mut().fill(0);
+        let stride = self.scratch.width as usize;
+        let active_bytes = (h as usize) * stride * 4;
+        self.scratch.pixels_mut()[..active_bytes].fill(0);
 
         let mut draw_rect = RECT {
             left: 0,
@@ -492,7 +500,6 @@ impl TextRasterizer {
             let _ = SelectObject(self.scratch.dc, old);
         }
 
-        let stride = self.scratch.width as usize;
         let src = self.scratch.pixels();
         let mut alpha = vec![0u8; (w * h) as usize];
         for y in 0..h {
@@ -515,7 +522,7 @@ impl TextRasterizer {
         self.get_or_rasterize(slot, text).width
     }
 
-    /// Composite cached antialiased text mask into `canvas` with exact premultiplied alpha.
+    /// Composite cached antialiased text mask into `canvas` with integer premultiplied alpha.
     fn draw_into(
         &mut self,
         canvas: &mut Canvas<'_>,
@@ -527,11 +534,7 @@ impl TextRasterizer {
         if text.is_empty() || color.a == 0 {
             return;
         }
-        let _ = self.get_or_rasterize(slot, text);
-        let key = (slot, text.to_owned());
-        let Some(mask) = self.cache.get(&key) else {
-            return;
-        };
+        let mask = self.get_or_rasterize(slot, text);
         if mask.width <= 0 || mask.height <= 0 {
             return;
         }
@@ -539,24 +542,54 @@ impl TextRasterizer {
         let box_h = (dest_rect[3] - dest_rect[1]).max(0);
         let y_off = ((box_h - mask.height) / 2).max(0);
         let draw_h = mask.height.min(box_h.max(mask.height));
-        canvas.mark_dirty(
-            dest_rect[0],
-            dest_rect[1] + y_off,
-            dest_rect[0] + max_w,
-            dest_rect[1] + y_off + draw_h,
-        );
-        for y in 0..draw_h {
-            let dy = dest_rect[1] + y_off + y;
-            if dy < 0 || dy >= canvas.height {
-                continue;
-            }
-            let row = (y * mask.width) as usize;
-            for x in 0..max_w {
-                let a = mask.alpha[row + x as usize];
-                if a == 0 {
+        let base_y = dest_rect[1] + y_off;
+        let dx0 = dest_rect[0].max(0);
+        let dx1 = (dest_rect[0] + max_w).min(canvas.width);
+        let dy0 = base_y.max(0);
+        let dy1 = (base_y + draw_h).min(canvas.height);
+        if dx1 <= dx0 || dy1 <= dy0 {
+            return;
+        }
+        canvas.mark_dirty(dx0, dy0, dx1, dy1);
+
+        let ca = u32::from(color.a);
+        let cb = u32::from(color.b);
+        let cg = u32::from(color.g);
+        let cr = u32::from(color.r);
+        let canvas_w = canvas.width as usize;
+        let mask_w = mask.width as usize;
+        let x_src_start = (dx0 - dest_rect[0]) as usize;
+        let x_len = (dx1 - dx0) as usize;
+        let dx0_u = dx0 as usize;
+
+        for dy in dy0..dy1 {
+            let sy = (dy - base_y) as usize;
+            let src_row = &mask.alpha[sy * mask_w + x_src_start..sy * mask_w + x_src_start + x_len];
+            let dst_row_start = ((dy as usize) * canvas_w + dx0_u) * 4;
+            let dst_row = &mut canvas.pixels[dst_row_start..dst_row_start + x_len * 4];
+            for (dst_px, &cov_u8) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row) {
+                if cov_u8 == 0 {
                     continue;
                 }
-                canvas.blend_pixel(dest_rect[0] + x, dy, color, f32::from(a) / 255.0);
+                let a_u32 = (ca * u32::from(cov_u8) + 127) / 255;
+                if a_u32 == 0 {
+                    continue;
+                }
+                let sb = (cb * a_u32 + 127) / 255;
+                let sg = (cg * a_u32 + 127) / 255;
+                let sr = (cr * a_u32 + 127) / 255;
+                if dst_px[3] == 0 {
+                    dst_px[0] = sb as u8;
+                    dst_px[1] = sg as u8;
+                    dst_px[2] = sr as u8;
+                    dst_px[3] = a_u32 as u8;
+                } else {
+                    let inv = 255 - a_u32;
+                    dst_px[0] = (sb + (u32::from(dst_px[0]) * inv + 127) / 255).min(255) as u8;
+                    dst_px[1] = (sg + (u32::from(dst_px[1]) * inv + 127) / 255).min(255) as u8;
+                    dst_px[2] = (sr + (u32::from(dst_px[2]) * inv + 127) / 255).min(255) as u8;
+                    dst_px[3] = (a_u32 + (u32::from(dst_px[3]) * inv + 127) / 255).min(255) as u8;
+                }
             }
         }
     }
@@ -806,6 +839,129 @@ struct TargetWindowGeometry {
     placement: super::placement::Placement,
 }
 
+/// Caches target window geometry behind cheap Win32 kernel checks (`GetWindowRect`,
+/// `IsWindowVisible`, `IsIconic`, `IsZoomed`), querying DWM ALPC (`DwmGetWindowAttribute`)
+/// only when the window moves/resizes/toggles or every 200ms for cloaking checks.
+#[derive(Default)]
+struct TargetGeometryCache {
+    geom: Option<TargetWindowGeometry>,
+    raw_rect: RECT,
+    visible: bool,
+    iconic: bool,
+    zoomed: bool,
+    foreground: HWND,
+    foreground_rect_local: Option<[i32; 4]>,
+    dwm_checked_at: Option<Instant>,
+}
+
+fn query_foreground_rect_local(fg: HWND, overlay_hwnd: HWND, bounds: [i32; 4]) -> Option<[i32; 4]> {
+    if fg.0.is_null() || fg == overlay_hwnd || panes::group(fg) == overlay_hwnd {
+        return None;
+    }
+    if unsafe { !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() } {
+        return None;
+    }
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(fg, &mut r) }.is_err() {
+        return None;
+    }
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if w <= 64 || h <= 64 {
+        return None;
+    }
+    Some([r.left - bounds[0], r.top - bounds[1], w, h])
+}
+
+impl TargetGeometryCache {
+    fn seed(&mut self, target: HWND, overlay_hwnd: HWND, geom: TargetWindowGeometry, now: Instant) {
+        self.geom = Some(geom);
+        self.dwm_checked_at = Some(now);
+        if target.0.is_null() {
+            self.foreground = unsafe { GetForegroundWindow() };
+            self.foreground_rect_local =
+                query_foreground_rect_local(self.foreground, overlay_hwnd, geom.placement.bounds);
+        } else {
+            let _ = unsafe { GetWindowRect(target, &mut self.raw_rect) };
+            self.visible = unsafe { IsWindowVisible(target).as_bool() };
+            self.iconic = unsafe { IsIconic(target).as_bool() };
+            self.zoomed = unsafe { IsZoomed(target).as_bool() };
+            self.foreground_rect_local = None;
+        }
+    }
+
+    fn query(
+        &mut self,
+        target: HWND,
+        overlay_hwnd: HWND,
+        now: Instant,
+    ) -> Option<TargetWindowGeometry> {
+        const DWM_REFRESH_INTERVAL: Duration = Duration::from_millis(200);
+        if target.0.is_null() {
+            let fg = unsafe { GetForegroundWindow() };
+            if let Some(cached) = self.geom
+                && fg == self.foreground
+                && self
+                    .dwm_checked_at
+                    .is_some_and(|t| now.saturating_duration_since(t) < DWM_REFRESH_INTERVAL)
+            {
+                return Some(cached);
+            }
+            let next = query_target_geometry(target)?;
+            self.foreground = fg;
+            self.foreground_rect_local =
+                query_foreground_rect_local(fg, overlay_hwnd, next.placement.bounds);
+            self.geom = Some(next);
+            self.dwm_checked_at = Some(now);
+            return Some(next);
+        }
+
+        if unsafe { !IsWindow(Some(target)).as_bool() } {
+            self.geom = None;
+            return None;
+        }
+        let visible = unsafe { IsWindowVisible(target).as_bool() };
+        let iconic = unsafe { IsIconic(target).as_bool() };
+        if !visible || iconic {
+            let hidden = TargetWindowGeometry {
+                bounds: [0, 0, 0, 0],
+                is_maximized: false,
+                placement: super::placement::Placement::inside([0, 0, 0, 0]),
+            };
+            self.visible = visible;
+            self.iconic = iconic;
+            self.geom = Some(hidden);
+            self.dwm_checked_at = Some(now);
+            return Some(hidden);
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(target, &mut rect) }.is_err() {
+            return query_target_geometry(target);
+        }
+        let zoomed = unsafe { IsZoomed(target).as_bool() };
+        if let Some(cached) = self.geom
+            && rect == self.raw_rect
+            && visible == self.visible
+            && iconic == self.iconic
+            && zoomed == self.zoomed
+            && self
+                .dwm_checked_at
+                .is_some_and(|t| now.saturating_duration_since(t) < DWM_REFRESH_INTERVAL)
+        {
+            return Some(cached);
+        }
+
+        let next = query_target_geometry(target)?;
+        self.raw_rect = rect;
+        self.visible = visible;
+        self.iconic = iconic;
+        self.zoomed = zoomed;
+        self.geom = Some(next);
+        self.dwm_checked_at = Some(now);
+        Some(next)
+    }
+}
+
 fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
     if target.0.is_null() {
         // Multi-monitor Desktop Stage: if the entire virtual desktop fits cleanly within
@@ -985,6 +1141,33 @@ impl PresentationRetry {
     }
 }
 
+fn mouse_affects_scene(
+    scene: &SwarmSceneState,
+    local_mouse: Option<[f32; 2]>,
+    prev_mouse: Option<[f32; 2]>,
+    dpi: u32,
+) -> bool {
+    if local_mouse == prev_mouse {
+        return false;
+    }
+    let dpi_scale = (f32::from(dpi.clamp(96, 384) as u16) / 96.0).clamp(1.0, 4.0);
+    let hover_reach = 132.0 * dpi_scale;
+    for c in scene.cursors.values() {
+        let task_docked = c.on_rim || c.dock_slot.is_some_and(|slot| !slot.resting);
+        let portrait = matches!(c.form, BodyForm::Portrait(_));
+        if scene.skin.pet.gaze_follows_cursor && !task_docked && !portrait && !c.reduced_motion {
+            return true;
+        }
+        let near = |pt: Option<[f32; 2]>| {
+            pt.is_some_and(|[mx, my]| (mx - c.x as f32).hypot(my - c.y as f32) <= hover_reach)
+        };
+        if near(local_mouse) || near(prev_mouse) {
+            return true;
+        }
+    }
+    false
+}
+
 fn run_overlay_thread(
     config: SwarmOverlayConfig,
     queue: Arc<SharedQueue>,
@@ -1073,6 +1256,7 @@ fn run_overlay_thread(
     let mut scene = SwarmSceneState {
         reduced_motion: super::config::reduced_motion_requested()
             || crate::renderer::platform::system_animation_preference() == Some(false),
+        is_desktop_stage,
         ..Default::default()
     };
     scene.apply_settings(config.initial_settings);
@@ -1110,6 +1294,20 @@ fn run_overlay_thread(
     let mut was_non_empty = false;
     let mut prev_dirty: Vec<[i32; 4]> = Vec::new();
     let mut need_full_clear = true;
+    let mut governor = PerfGovernor::new(EnvironmentProfile::detect(), scene.reduced_motion);
+    let mut cached_dpi = init_dpi;
+    let mut last_dpi_check = Instant::now();
+    let mut prev_bounds = bounds;
+    let mut prev_mouse: Option<[f32; 2]> = None;
+    let mut presented_once = false;
+    let mut pending_state_change = false;
+    let mut prev_demand = MotionDemand::Burst;
+    let mut last_present = Instant::now() - Duration::from_secs(1);
+    let mut last_motion_gen = super::motion::ready_generation();
+    let mut quiescent_since: Option<Instant> = None;
+    let mut geom_cache = TargetGeometryCache::default();
+    geom_cache.seed(target_hwnd, hwnd, init_geom, Instant::now());
+    let _ = super::vector_pack::current_design_pack();
 
     let _ = ready_tx.send(Ok(hwnd.0 as usize));
 
@@ -1117,17 +1315,22 @@ fn run_overlay_thread(
         if queue.stop.load(Ordering::Acquire) {
             break;
         }
-        // One wake can consume many updates. Ignore stale wake messages
-        // without another geometry query or paint, but never defer a yield.
-        if !clock.due() && queue.ops.lock().is_ok_and(|ops| ops.is_empty()) {
+        // Drain pending IPC/planner ops on wake without bypassing frame pacing,
+        // and ignore stale wake messages when no ops are queued and clock isn't due.
+        let ops_empty = queue.ops.lock().is_ok_and(|ops| ops.is_empty());
+        let motion_gen = super::motion::ready_generation();
+        let motion_just_ready = motion_gen != last_motion_gen;
+        if !clock.due() && ops_empty && !motion_just_ready {
             continue;
         }
-        let Some(next_geom) = query_target_geometry(target_hwnd) else {
+        let now = Instant::now();
+        let Some(next_geom) = geom_cache.query(target_hwnd, hwnd, now) else {
             break;
         };
         bounds = next_geom.placement.bounds;
         scene.target_bounds = Some(next_geom.bounds);
         scene.exterior_dock = next_geom.placement.dock;
+        scene.foreground_rect_local = geom_cache.foreground_rect_local;
         let is_maximized = next_geom.is_maximized;
 
         let pending = queue
@@ -1135,55 +1338,123 @@ fn run_overlay_thread(
             .lock()
             .map(|mut guard| std::mem::take(&mut *guard))
             .unwrap_or_default();
-        let now = Instant::now();
+        let mut had_restore = false;
+        let mut had_mutation = false;
         for op in pending {
             match op {
-                PendingOp::Clear => scene.clear(),
+                PendingOp::Clear => {
+                    scene.clear();
+                    had_mutation = true;
+                }
                 PendingOp::Configure(settings) => {
                     scene.apply_settings(*settings);
+                    governor.set_reduced_motion(scene.reduced_motion);
                     let (pr, pg, pb) = scene.skin.primary_rgb();
                     crate::renderer::platform::set_active_frame_accent_rgb(pr, pg, pb);
+                    had_mutation = true;
                 }
                 PendingOp::Event(event, Some(form)) => {
-                    scene.apply_presented_event(*event, bounds, now, form)
+                    scene.apply_presented_event(*event, bounds, now, form);
+                    had_mutation = true;
                 }
-                PendingOp::Event(event, None) => scene.apply_event(*event, bounds, now),
+                PendingOp::Event(event, None) => {
+                    scene.apply_event(*event, bounds, now);
+                    had_mutation = true;
+                }
                 PendingOp::Yield(ack_tx) => {
                     // Hide only the window visibility flag while preserving `scene` springs,
                     // velocities, moods, and `surface` pixels in memory so `Restore` never
                     // triggers a spawn pop-in or redraw flash!
                     yielded = true;
+                    presented_once = false;
+                    prev_demand = MotionDemand::Burst;
                     panes.hide();
                     let hidden = panes.all_hidden();
                     let _ = ack_tx.send(hidden);
                 }
                 PendingOp::Restore => {
                     yielded = false;
+                    had_restore = true;
                 }
             }
         }
+        if had_mutation || had_restore || motion_just_ready {
+            pending_state_change = true;
+        }
 
         if yielded || bounds[2] <= 0 || bounds[3] <= 0 {
-            clock.schedule(Rate::Hidden, now);
+            clock.schedule_hidden(now);
+            last_tick = now;
+            let q_start = quiescent_since.get_or_insert(now);
+            governor.note_idle_pause(now.saturating_duration_since(*q_start));
             panes.hide();
+            presented_once = false;
             continue;
         }
 
-        let dt = now.saturating_duration_since(last_tick).as_secs_f32();
-        last_tick = now;
-        let cur_dpi =
-            unsafe { GetDpiForWindow(if is_desktop_stage { hwnd } else { target_hwnd }) }.max(96);
-        let local_mouse = query_local_mouse(bounds);
-        scene.step_interactive(dt, now, Some(bounds), cur_dpi, is_maximized, local_mouse);
-
         let active_count = scene.cursors.len();
         if active_count == 0 {
-            clock.schedule(Rate::Hidden, now);
+            clock.schedule_hidden(now);
+            last_tick = now;
+            let q_start = quiescent_since.get_or_insert(now);
+            governor.note_idle_pause(now.saturating_duration_since(*q_start));
+            pending_state_change = false;
             if was_non_empty {
                 surface.pixels_mut().fill(0);
                 need_full_clear = true;
                 prev_dirty.clear();
                 was_non_empty = false;
+                presented_once = false;
+                panes.hide();
+            }
+            continue;
+        }
+        // Present immediately on a fresh mutation/decoded clip if at least one burst
+        // frame interval has elapsed since the previous present — eliminates up to
+        // 160ms of idle-sleep latency while still pacing 200Hz event bursts cleanly.
+        let mutation_ready_to_present = (had_mutation || motion_just_ready)
+            && now.saturating_duration_since(last_present) >= governor.min_burst_interval();
+        let need_immediate_present =
+            !was_non_empty || had_restore || !presented_once || mutation_ready_to_present;
+        if !clock.due() && !need_immediate_present {
+            continue;
+        }
+
+        if bounds != prev_bounds
+            || now.saturating_duration_since(last_dpi_check) >= Duration::from_millis(500)
+        {
+            cached_dpi =
+                unsafe { GetDpiForWindow(if is_desktop_stage { hwnd } else { target_hwnd }) }
+                    .max(96);
+            last_dpi_check = now;
+        }
+        let cur_dpi = cached_dpi;
+
+        let raw_dt = now.saturating_duration_since(last_tick).as_secs_f32();
+        last_tick = now;
+        // On a wake frame from hidden/quiescent/restore, cap `dt` so newly spawned
+        // entrance pops, click bursts, and spring glides start smoothly from frame 0
+        // instead of jumping 250ms ahead on their very first visible frame.
+        let waking_from_idle =
+            !was_non_empty || had_restore || prev_demand == MotionDemand::Quiescent;
+        let dt = if waking_from_idle {
+            raw_dt.min(0.033)
+        } else {
+            raw_dt
+        };
+        let local_mouse = query_local_mouse(bounds);
+        scene.step_interactive(dt, now, Some(bounds), cur_dpi, is_maximized, local_mouse);
+
+        let active_count = scene.cursors.len();
+        if active_count == 0 {
+            clock.schedule_hidden(now);
+            pending_state_change = false;
+            if was_non_empty {
+                surface.pixels_mut().fill(0);
+                need_full_clear = true;
+                prev_dirty.clear();
+                was_non_empty = false;
+                presented_once = false;
                 panes.hide();
             }
             continue;
@@ -1191,15 +1462,48 @@ fn run_overlay_thread(
         was_non_empty = true;
         let personal = scene.cursors.values().any(|c| c.form != BodyForm::Skin);
         let foreground = is_desktop_stage || unsafe { GetForegroundWindow() } == target_hwnd;
-        let rate = Rate::visible(personal, foreground, scene.reduced_motion);
-        scene.sprite_cache.motion_enabled = rate == Rate::Personal;
-        clock.schedule(rate, now);
+        governor.set_reduced_motion(scene.reduced_motion);
+        let quality = governor.render_quality(active_count);
+        let motion_sheet_active =
+            personal && foreground && !scene.reduced_motion && governor.tier() != PerfTier::Reduced;
+        scene.sprite_cache.motion_enabled = motion_sheet_active;
+        let has_non_idle = scene
+            .cursors
+            .values()
+            .any(|c| c.mood != agent_buddy_protocol::skin::SwarmGoopMood::Idle);
+        let show_frame = !is_desktop_stage && has_non_idle && scene.dock_mode != SwarmDockMode::Off;
+        let animated_border = show_frame && quality.breathing_border_hz > 0;
+        let demand = scene.motion_demand(now, animated_border, motion_sheet_active);
+        let next_interval = governor.target_interval(demand, foreground, scene.reduced_motion);
+        clock.schedule_interval(next_interval, now);
+
+        if demand == MotionDemand::Quiescent
+            && prev_demand == MotionDemand::Quiescent
+            && !pending_state_change
+            && !motion_just_ready
+            && presented_once
+            && bounds == prev_bounds
+            && !mouse_affects_scene(&scene, local_mouse, prev_mouse, cur_dpi)
+            && presentation.ready(now)
+        {
+            prev_mouse = local_mouse;
+            let q_start = quiescent_since.get_or_insert(now);
+            governor.note_idle_pause(now.saturating_duration_since(*q_start));
+            continue;
+        }
+        quiescent_since = None;
+        prev_demand = demand;
+        let frame_work_start = Instant::now();
+        let mut structural_rebuild = false;
+        prev_bounds = bounds;
+        prev_mouse = local_mouse;
 
         if surface.width != bounds[2] || surface.height != bounds[3] {
             if let Ok(resized) = DibSurface::new(bounds[2], bounds[3]) {
                 surface = resized;
                 need_full_clear = true;
                 prev_dirty.clear();
+                structural_rebuild = true;
             } else {
                 continue;
             }
@@ -1221,6 +1525,7 @@ fn run_overlay_thread(
             && let Ok(rebuilt) = TextRasterizer::new(scales.font_scale)
         {
             text = rebuilt;
+            structural_rebuild = true;
         }
 
         let max_damp = if is_maximized { 0.85 } else { 1.0 };
@@ -1228,11 +1533,6 @@ fn run_overlay_thread(
         let cursor_scale = scales.cursor_scale * max_damp;
         let font_scale = scales.font_scale * if is_maximized { 0.90 } else { 1.0 };
         let eff_lod = scene.effective_lod();
-        let has_non_idle = scene
-            .cursors
-            .values()
-            .any(|c| c.mood != agent_buddy_protocol::skin::SwarmGoopMood::Idle);
-        let show_frame = !is_desktop_stage && has_non_idle && scene.dock_mode != SwarmDockMode::Off;
         let show_hud =
             active_count > 0 && matches!(scene.dock_mode, SwarmDockMode::Hud | SwarmDockMode::Feed);
         let show_dock = active_count > 0 && scene.dock_mode == SwarmDockMode::Feed && width >= 1100;
@@ -1360,16 +1660,29 @@ fn run_overlay_thread(
         // Follows the currently acting agent's role hue (e.g. orange LookDev, purple Maya Agent,
         // red Animator, cyan Blender Agent) with smooth color transitions.
         if show_frame {
-            let elapsed = session_start.elapsed();
-            let raw_alpha = crate::renderer::breathing_frame_alpha(elapsed);
+            let (raw_alpha, wave) = if quality.breathing_border_hz == 0 {
+                (crate::renderer::TARGET_FRAME_ALPHA_MIN, 0.5)
+            } else {
+                let raw_elapsed = session_start.elapsed();
+                let elapsed = if quality.breathing_border_hz < 60 {
+                    let step = 1.0 / f32::from(quality.breathing_border_hz);
+                    let q = (raw_elapsed.as_secs_f32() / step).floor() * step;
+                    Duration::from_secs_f32(q)
+                } else {
+                    raw_elapsed
+                };
+                let phase = elapsed.as_secs_f32()
+                    / crate::renderer::TARGET_FRAME_PULSE_PERIOD.as_secs_f32();
+                (
+                    crate::renderer::breathing_frame_alpha(elapsed),
+                    (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5,
+                )
+            };
             let outer_alpha = if is_maximized {
                 (u16::from(raw_alpha) * 55 / 100) as u8
             } else {
                 raw_alpha
             };
-            let phase =
-                elapsed.as_secs_f32() / crate::renderer::TARGET_FRAME_PULSE_PERIOD.as_secs_f32();
-            let wave = (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5;
             let min_dim = width.min(height) as f32;
             let thickness = if is_maximized {
                 ((9.0 * scales.dpi_scale).round() as i32).clamp(8, 16)
@@ -1406,7 +1719,7 @@ fn run_overlay_thread(
                 border_rgb = target_rgb;
                 border_seeded = true;
             } else {
-                let lerp = (dt * 7.5).clamp(0.05, 1.0);
+                let lerp = exp_smooth(7.5, dt);
                 for ch in 0..3 {
                     border_rgb[ch] += (target_rgb[ch] - border_rgb[ch]) * lerp;
                 }
@@ -1444,6 +1757,7 @@ fn run_overlay_thread(
 
         // 1. Optional Top-right Swarm Status HUD pill (only when --dock hud|feed is explicitly chosen)
         let mut hud_text_rect = None;
+        let mut hud_rect = None;
         let hud_y = (44.0 * scale) as i32;
         let hud_h = (28.0 * scale) as i32;
         if hud_label.is_some() {
@@ -1452,6 +1766,7 @@ fn run_overlay_thread(
             let dot_space = (16.0 * scale) as i32;
             let hw = hud_tw + pad_x * 2 + dot_space;
             let hx = (width - hw - (22.0 * scale) as i32).max(12);
+            hud_rect = Some([hx, hud_y, hw, hud_h]);
             canvas.fill_round_rect(
                 hx as f32 + 2.0 * scale,
                 hud_y as f32 + 3.0 * scale,
@@ -1613,6 +1928,9 @@ fn run_overlay_thread(
                 GoopSceneContext {
                     is_desktop_stage,
                     is_maximized,
+                    quality,
+                    local_mouse,
+                    hud_rect,
                 },
                 &mut |label| text.measure_width(FONT_COMPACT, label),
             );
@@ -1724,14 +2042,32 @@ fn run_overlay_thread(
         if !presentation.ready(now) {
             continue;
         }
-        if let Err(error) = panes.present(&surface, bounds, is_maximized) {
+        if let Err(error) = panes.present(
+            &surface,
+            bounds,
+            is_maximized,
+            &prev_dirty,
+            now,
+            need_immediate_present,
+        ) {
             tracing::warn!("present companion pixels: {error}");
             if !presentation.failed(now) {
                 break;
             }
             continue;
         }
+        presented_once = true;
+        pending_state_change = false;
+        last_motion_gen = motion_gen;
+        last_present = Instant::now();
         presentation = PresentationRetry::default();
+        if !structural_rebuild && demand != MotionDemand::Quiescent {
+            governor.record_frame(
+                frame_work_start.elapsed(),
+                last_present,
+                demand == MotionDemand::Burst,
+            );
+        }
         if let Some(ref export_path) = config.export_frame_path
             && last_export.elapsed() >= Duration::from_millis(30)
         {
