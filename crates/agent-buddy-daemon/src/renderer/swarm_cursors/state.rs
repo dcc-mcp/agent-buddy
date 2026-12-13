@@ -475,6 +475,7 @@ impl SwarmSceneState {
                 || c.snap_droplet.is_some()
                 || c.scan_progress.is_some()
                 || c.merge_age.is_some()
+                || c.wake_pop_age < 0.42
                 || c.landing_squash_age < 0.9
                 || (c.path_points.len() >= 2
                     && c.path_duration > 0.0
@@ -1251,7 +1252,11 @@ impl SwarmSceneState {
             );
             cursor.anim_phase = (cursor.anim_phase + step_dt * 3.0) % std::f32::consts::TAU;
             cursor.elapsed_secs += step_dt;
-            cursor.wake_pop_age = (cursor.wake_pop_age + dt_secs).min(10.0);
+            cursor.wake_pop_age = if self.performance_tier == SwarmPerformanceTier::Static {
+                1.0
+            } else {
+                (cursor.wake_pop_age + step_dt).min(10.0)
+            };
 
             // Desktop-pet clocks: gesture, speech bubble, idle / sleep, petting.
             cursor.gesture_age = (cursor.gesture_age + dt_secs).min(60.0);
@@ -1439,7 +1444,7 @@ impl SwarmSceneState {
                 (cursor.vy - spring_omega * (cursor.vy + spring_omega * dy) * dt) * exp_factor;
             cursor.x = cursor.target_x + new_dx;
             cursor.y = cursor.target_y + new_dy;
-            if cursor.reduced_motion {
+            if cursor.reduced_motion || self.performance_tier == SwarmPerformanceTier::Static {
                 cursor.x = cursor.target_x;
                 cursor.y = cursor.target_y;
                 cursor.vx = 0.0;
@@ -1461,7 +1466,9 @@ impl SwarmSceneState {
 
             // Smooth autonomous progress ramp OR responsive exponential progress blend
             if let Some(target_p) = cursor.target_progress {
-                if cursor.progress_ramp_duration > 0.0 {
+                if self.performance_tier == SwarmPerformanceTier::Static {
+                    cursor.display_progress = target_p;
+                } else if cursor.progress_ramp_duration > 0.0 {
                     cursor.progress_ramp_elapsed =
                         (cursor.progress_ramp_elapsed + step_dt).min(cursor.progress_ramp_duration);
                     let u = (cursor.progress_ramp_elapsed / cursor.progress_ramp_duration)

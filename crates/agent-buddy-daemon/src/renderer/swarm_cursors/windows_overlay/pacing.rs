@@ -99,13 +99,17 @@ pub(super) fn resolve_effective_tier(
     }
 }
 
-fn clamp_interval_by_max_fps(interval: Duration, max_fps: Option<u8>) -> Duration {
-    let Some(fps) = max_fps else {
-        return interval;
-    };
+pub(super) fn max_fps_interval(max_fps: Option<u8>) -> Option<Duration> {
+    let fps = max_fps?;
     let clamped_fps = fps.clamp(MIN_MAX_FPS, MAX_MAX_FPS);
-    let min_interval = Duration::from_secs_f64(1.0 / f64::from(clamped_fps));
-    interval.max(min_interval)
+    Some(Duration::from_secs_f64(1.0 / f64::from(clamped_fps)))
+}
+
+fn clamp_interval_by_max_fps(interval: Duration, max_fps: Option<u8>) -> Duration {
+    match max_fps_interval(max_fps) {
+        Some(min_interval) => interval.max(min_interval),
+        None => interval,
+    }
 }
 
 pub(super) struct Clock {
@@ -139,6 +143,11 @@ impl Clock {
     pub(super) fn schedule_pace(&mut self, pace: FramePace, now: Instant) {
         self.deadline = next_deadline(self.deadline, now, self.interval, pace.interval);
         self.interval = pace.interval;
+    }
+
+    pub(super) fn schedule_deadline(&mut self, deadline: Instant, interval: Duration) {
+        self.deadline = deadline;
+        self.interval = interval;
     }
 
     // Handle input, shutdown and yield requests even between animation ticks.

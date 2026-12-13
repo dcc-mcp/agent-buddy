@@ -779,22 +779,33 @@ fn sync_overlay_z_order(
         walk_completed = false;
         let mut transient_err = false;
         for _ in 0..512 {
-            let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
-                transient_err = true;
-                break;
-            };
-            if prev.0.is_null() {
-                walk_completed = true;
-                break;
-            }
-            cur = prev;
-            if prev == overlay_hwnd || panes::group(prev) == overlay_hwnd {
-                continue;
-            }
-            if is_window_topmost(prev) == want_topmost {
-                insert_after = Some(prev);
-                walk_completed = true;
-                break;
+            match unsafe { GetWindow(cur, GW_HWNDPREV) } {
+                Ok(prev) => {
+                    if prev.0.is_null() {
+                        walk_completed = true;
+                        break;
+                    }
+                    cur = prev;
+                    if prev == overlay_hwnd || panes::group(prev) == overlay_hwnd {
+                        continue;
+                    }
+                    if is_window_topmost(prev) == want_topmost {
+                        insert_after = Some(prev);
+                        walk_completed = true;
+                        break;
+                    }
+                }
+                Err(err) => {
+                    // `windows` 0.61 maps a normal NULL return at the end of the Z-order chain
+                    // to `Err`; distinguish genuine end-of-chain (`S_OK` or `cur` still valid)
+                    // from a sibling window destroyed mid-walk.
+                    if err.code().0 == 0 || unsafe { IsWindow(Some(cur)).as_bool() } {
+                        walk_completed = true;
+                    } else {
+                        transient_err = true;
+                    }
+                    break;
+                }
             }
         }
         if !transient_err {
@@ -1141,11 +1152,14 @@ fn run_overlay_thread(
     let mut prev_dirty: Vec<[i32; 4]> = Vec::new();
     let mut need_full_clear = true;
     let mut presented_once = false;
+    let mut dirty_pending = false;
+    let mut last_present = Instant::now() - Duration::from_secs(10);
     let mut prev_bounds = bounds;
     let mut prev_maximized = init_geom.is_maximized;
     let mut prev_local_mouse: Option<[f32; 2]> = None;
     let mut prev_cursor_count = 0usize;
     let mut prev_has_active_motion = true;
+    let mut prev_visual_states: Vec<(String, bool, u16)> = Vec::new();
 
     let _ = ready_tx.send(Ok(hwnd.0 as usize));
 
@@ -1155,7 +1169,7 @@ fn run_overlay_thread(
         }
         // One wake can consume many updates. Ignore stale wake messages
         // without another geometry query or paint, but never defer a yield.
-        if !clock.due() && queue.ops.lock().is_ok_and(|ops| ops.is_empty()) {
+        if !clock.due() && !dirty_pending && queue.ops.lock().is_ok_and(|ops| ops.is_empty()) {
             continue;
         }
         let Some(next_geom) = query_target_geometry(target_hwnd) else {
@@ -1173,6 +1187,9 @@ fn run_overlay_thread(
             .unwrap_or_default();
         let had_pending = !pending.is_empty();
         let geom_changed = bounds != prev_bounds || is_maximized != prev_maximized;
+        if had_pending || geom_changed {
+            dirty_pending = true;
+        }
         let now = Instant::now();
         for op in pending {
             match op {
@@ -1204,9 +1221,22 @@ fn run_overlay_thread(
         if yielded || bounds[2] <= 0 || bounds[3] <= 0 {
             clock.schedule_pace(FramePace::hidden(), now);
             presented_once = false;
+            dirty_pending = false;
             prev_cursor_count = 0;
+            prev_visual_states.clear();
             panes.hide();
             continue;
+        }
+
+        if presented_once
+            && !geom_changed
+            && let Some(cap) = pacing::max_fps_interval(scene.max_fps)
+        {
+            let elapsed = now.saturating_duration_since(last_present);
+            if elapsed < cap {
+                clock.schedule_deadline(last_present + cap, cap);
+                continue;
+            }
         }
 
         let dt = now.saturating_duration_since(last_tick).as_secs_f32();
@@ -1220,7 +1250,9 @@ fn run_overlay_thread(
         if active_count == 0 {
             clock.schedule_pace(FramePace::hidden(), now);
             presented_once = false;
+            dirty_pending = false;
             prev_cursor_count = 0;
+            prev_visual_states.clear();
             if was_non_empty {
                 surface.pixels_mut().fill(0);
                 need_full_clear = true;
@@ -1235,6 +1267,18 @@ fn run_overlay_thread(
         let foreground = is_desktop_stage || unsafe { GetForegroundWindow() } == target_hwnd;
         let remote_session = crate::renderer::platform::is_remote_session();
         let has_active_motion = scene.has_active_motion();
+        let current_visual_states: Vec<(String, bool, u16)> = scene
+            .cursors
+            .values()
+            .map(|c| {
+                (
+                    c.agent_id.clone(),
+                    c.asleep,
+                    (c.opacity.clamp(0.0, 1.0) * 1000.0).round() as u16,
+                )
+            })
+            .collect();
+        let visual_states_changed = current_visual_states != prev_visual_states;
         let pace = FramePace::resolve(
             personal,
             foreground,
@@ -1250,19 +1294,22 @@ fn run_overlay_thread(
 
         let bounds_resized = surface.width != bounds[2] || surface.height != bounds[3];
         let can_skip_static_redraw = presented_once
-            && !had_pending
+            && !dirty_pending
             && !geom_changed
             && !bounds_resized
             && !need_full_clear
             && active_count == prev_cursor_count
             && local_mouse == prev_local_mouse
+            && !visual_states_changed
             && presentation.failures == 0
             && presentation.ready(now)
             && config.export_frame_path.is_none()
-            && (pace.effective_tier == SwarmPerformanceTier::Static
-                || (pace.effective_tier == SwarmPerformanceTier::Reduced
-                    && !has_active_motion
-                    && !prev_has_active_motion));
+            && !has_active_motion
+            && !prev_has_active_motion
+            && matches!(
+                pace.effective_tier,
+                SwarmPerformanceTier::Static | SwarmPerformanceTier::Reduced
+            );
         if can_skip_static_redraw {
             panes.sync_z_order(is_maximized);
             continue;
@@ -1806,11 +1853,14 @@ fn run_overlay_thread(
         }
         presentation = PresentationRetry::default();
         presented_once = true;
+        dirty_pending = false;
+        last_present = now;
         prev_bounds = bounds;
         prev_maximized = is_maximized;
         prev_local_mouse = local_mouse;
         prev_cursor_count = active_count;
         prev_has_active_motion = has_active_motion;
+        prev_visual_states = current_visual_states;
         if let Some(ref export_path) = config.export_frame_path
             && last_export.elapsed() >= Duration::from_millis(30)
         {

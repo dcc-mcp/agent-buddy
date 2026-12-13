@@ -69,9 +69,28 @@ impl Panes {
     }
 
     pub(super) fn sync_z_order(&self, maximized: bool) {
-        if self.active > 0 {
-            sync_overlay_z_order(self.handles[0], self.target, maximized, false);
+        let _ = self.sync_chain_z_order(maximized, false);
+    }
+
+    fn sync_chain_z_order(&self, maximized: bool, ensure_shown: bool) -> Result<(), String> {
+        if self.active == 0 {
+            return Ok(());
         }
+        sync_overlay_z_order(self.handles[0], self.target, maximized, ensure_shown);
+        for pair in self.handles[..self.active].windows(2) {
+            let (above, h) = (pair[0], pair[1]);
+            unsafe {
+                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                let not_visible = !IsWindowVisible(h).as_bool();
+                if ensure_shown && not_visible {
+                    flags |= SWP_SHOWWINDOW;
+                }
+                if (ensure_shown && not_visible) || GetWindow(h, GW_HWNDPREV).ok() != Some(above) {
+                    SetWindowPos(h, Some(above), 0, 0, 0, 0, flags).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn present(
@@ -158,33 +177,7 @@ impl Panes {
             }
         }
         self.active = patches.len();
-        if self.active > 0 {
-            sync_overlay_z_order(self.handles[0], self.target, maximized, true);
-            for pair in self.handles[..self.active].windows(2) {
-                let (above, h) = (pair[0], pair[1]);
-                unsafe {
-                    if !IsWindowVisible(h).as_bool()
-                        || GetWindow(h, GW_HWNDPREV).ok() != Some(above)
-                    {
-                        SetWindowPos(
-                            h,
-                            Some(above),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE
-                                | SWP_NOSIZE
-                                | SWP_NOACTIVATE
-                                | SWP_NOOWNERZORDER
-                                | SWP_SHOWWINDOW,
-                        )
-                        .map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.sync_chain_z_order(maximized, true)
     }
 }
 
