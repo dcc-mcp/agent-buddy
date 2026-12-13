@@ -83,6 +83,7 @@ def main() -> None:
     for doc in ("LICENSE", "README.md"):
         shutil.copy2(doc, stage / doc)
     shutil.copytree("assets", stage / "assets", dirs_exist_ok=True)
+    shutil.copytree("skills", stage / "skills", dirs_exist_ok=True)
 
     if "windows" in target.split("-"):
         stage_motion(MOTION, stage / "dcc-buddy-motion")

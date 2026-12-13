@@ -5,6 +5,7 @@ pub mod http;
 pub mod ipc;
 pub mod reducer;
 pub mod renderer;
+pub mod update;
 
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
@@ -305,6 +306,7 @@ pub enum CliCommand {
     Status(StatusOptions),
     Emit(EmitOptions),
     Skin(SkinOptions),
+    Update(update::UpdateOptions),
 }
 
 pub fn default_http_addr() -> String {
@@ -396,7 +398,7 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(
         "-V" | "--version" => return Ok(CliCommand::Version),
         "-h" | "--help" | "help" => return Ok(CliCommand::Help),
         "manifest" => return Ok(CliCommand::Manifest),
-        "daemon" | "ensure" | "status" | "emit" | "skin" => (first, &raw[1..]),
+        "daemon" | "ensure" | "status" | "emit" | "skin" | "update" => (first, &raw[1..]),
         _ if default_to_daemon => ("daemon", &raw[..]),
         other => return Err(format!("unknown subcommand or flag: {other}")),
     };
@@ -407,6 +409,7 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(
         "status" => parse_status_opts(rest),
         "emit" => parse_emit_opts(rest),
         "skin" => parse_skin_opts(rest),
+        "update" => update::parse_update_opts(rest),
         _ => unreachable!(),
     }
 }
@@ -886,6 +889,9 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
     if std::env::args().nth(1).as_deref() == Some("__macos-execution-frame") {
         return renderer::macos_frame::run_renderer(&std::env::args().skip(2).collect::<Vec<_>>());
     }
+    if std::env::args().nth(1).as_deref() == Some(update::WORKER_ARG) {
+        return update::run_update_check_worker();
+    }
     let cmd = match parse_cli_args(std::env::args(), default_to_daemon) {
         Ok(c) => c,
         Err(err) => {
@@ -909,10 +915,24 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
             println!("{pretty}");
             0
         }
-        CliCommand::Status(opts) => run_status(opts),
-        CliCommand::Ensure(opts) => run_ensure(opts),
+        CliCommand::Status(opts) => {
+            update::maybe_spawn_background_check();
+            run_status(opts)
+        }
+        CliCommand::Ensure(opts) => {
+            update::maybe_spawn_background_check();
+            let code = run_ensure(opts);
+            update::emit_cached_update_hint_stderr(DAEMON_VERSION);
+            code
+        }
         CliCommand::Emit(opts) => run_emit(opts),
-        CliCommand::Skin(opts) => run_skin(opts),
+        CliCommand::Skin(opts) => {
+            update::maybe_spawn_background_check();
+            let code = run_skin(opts);
+            update::emit_cached_update_hint_stderr(DAEMON_VERSION);
+            code
+        }
+        CliCommand::Update(opts) => update::run_update(opts),
         CliCommand::Daemon(opts) => {
             if opts.stdio {
                 let _lease = if should_use_headless_renderer(opts.headless) {
@@ -980,6 +1000,9 @@ fn print_help(bin_name: &str) {
         {bin_name} skin validate <SPEC> [--json]\n    \
         {bin_name} skin show <SPEC> [--json]\n    \
         {bin_name} skin init --output <PATH> [--id <ID>] [--name <NAME>]\n    \
+        {bin_name} update [check | apply] [--json]\n    \
+        {bin_name} update [--check | --apply] [--json]\n    \
+        {bin_name} update policy [show | set <ask|auto|off> [--yes]] [--json]\n    \
         {bin_name} manifest\n    \
         {bin_name} --version\n\n\
         ENUMS (also available via `{bin_name} manifest`):\n    \
@@ -1339,6 +1362,8 @@ fn run_status_with_installed_version_in(
     installed_version: Option<String>,
 ) -> i32 {
     let installed = installed_version.as_deref().unwrap_or("unknown");
+    let update_notice =
+        update::cached_update_notice(installed_version.as_deref().unwrap_or(DAEMON_VERSION));
     // An explicit `--endpoint` is authoritative: only that endpoint is trusted.
     // For the default endpoint, discovery files are a verified fallback so a
     // daemon started on a different pipe/socket is not reported as absent.
@@ -1360,7 +1385,7 @@ fn run_status_with_installed_version_in(
             BindingVerification::NotRequested
         };
         if opts.json {
-            let out = json!({
+            let mut out = json!({
                 "running": false,
                 "endpoint": endpoint,
                 "protocol_version": PROTOCOL_VERSION,
@@ -1370,10 +1395,18 @@ fn run_status_with_installed_version_in(
                 "session_binding": opts.session_binding,
                 "binding_verification": verification,
             });
+            if let Some(ref notice) = update_notice
+                && let Some(obj) = out.as_object_mut()
+            {
+                obj.insert("update".to_owned(), json!(notice));
+            }
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         } else {
             println!("agent-buddy-daemon: not running (endpoint: {endpoint})");
             print_binding_verification(&verification);
+            if let Some(ref notice) = update_notice {
+                eprintln!("{}", update::format_update_hint(notice));
+            }
         }
         return 1;
     }
@@ -1387,7 +1420,7 @@ fn run_status_with_installed_version_in(
         .is_some_and(|v| newer_executable_version(v, running));
 
     if opts.json {
-        let out = json!({
+        let mut out = json!({
             "running": true,
             "endpoint": endpoint,
             "discovered": endpoint != opts.endpoint,
@@ -1401,6 +1434,11 @@ fn run_status_with_installed_version_in(
             "binding_verification": verification,
             "snapshot": snapshot,
         });
+        if let Some(ref notice) = update_notice
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("update".to_owned(), json!(notice));
+        }
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
         match (&pong, snapshot) {
@@ -1430,6 +1468,9 @@ fn run_status_with_installed_version_in(
             );
         }
         print_binding_verification(&verification);
+        if let Some(ref notice) = update_notice {
+            eprintln!("{}", update::format_update_hint(notice));
+        }
     }
     0
 }
@@ -1746,7 +1787,9 @@ fn resolve_daemon_binary_path() -> std::path::PathBuf {
 /// Env-reader-parametrized form of [`resolve_daemon_binary_path`] so `status`
 /// resolves the exact executable the launcher would use, and tests can inject
 /// the `AGENT_BUDDY_DAEMON_BIN` override without mutating process environment.
-fn resolve_daemon_binary_path_in(read: impl Fn(&str) -> Option<String>) -> std::path::PathBuf {
+pub(crate) fn resolve_daemon_binary_path_in(
+    read: impl Fn(&str) -> Option<String>,
+) -> std::path::PathBuf {
     if let Some(explicit) = read("AGENT_BUDDY_DAEMON_BIN") {
         let p = std::path::PathBuf::from(explicit.trim());
         if p.exists() {
