@@ -97,6 +97,9 @@ jobs:
           # `vx python` / `vx just` auto-install just the tool they invoke.
           setup: "false"
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify release workflow source and draft recovery contracts
+        if: inputs.ref == ''
+        run: vx python scripts/test_release_flow.py
       - name: Verify release identities and archives
         run: vx python scripts/test_package_release.py
       - name: Run Python unit tests via vx + just
