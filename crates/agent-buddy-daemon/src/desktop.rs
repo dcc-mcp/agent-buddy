@@ -1,5 +1,6 @@
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Owner {
@@ -36,6 +37,33 @@ impl Drop for DesktopLease {
 impl DesktopLease {
     pub(crate) fn acquire(owner: Owner, dir: &Path) -> io::Result<Self> {
         Self::claim("DccMcp.AgentBuddy.Desktop", owner, dir)
+    }
+
+    pub(crate) fn acquire_with_retry(
+        owner: Owner,
+        dir: &Path,
+        timeout: Duration,
+    ) -> io::Result<Self> {
+        Self::claim_with_retry("DccMcp.AgentBuddy.Desktop", owner, dir, timeout)
+    }
+
+    pub(crate) fn claim_with_retry(
+        scope: &str,
+        owner: Owner,
+        dir: &Path,
+        timeout: Duration,
+    ) -> io::Result<Self> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match Self::claim(scope, owner, dir) {
+                Err(err)
+                    if err.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                other => return other,
+            }
+        }
     }
 
     fn claim(scope: &str, owner: Owner, dir: &Path) -> io::Result<Self> {
