@@ -47,6 +47,8 @@ pub struct ApplyReport {
     pub skills_updated: Vec<RefreshedSkill>,
     pub reload_required: bool,
     pub daemon_restart_recommended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_error: Option<String>,
 }
 
 /// Resolve the official release target triple and archive extension for this host.
@@ -589,6 +591,12 @@ fn replace_binaries_transactional(
 pub fn run_update_apply(json: bool) -> i32 {
     match apply_latest_update() {
         Ok(report) => {
+            if let Some(ref err) = report.skills_error {
+                eprintln!(
+                    "warning: binaries were updated to v{}, but paired skill refresh failed: {err}",
+                    report.version
+                );
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());
             } else if !report.updated {
@@ -669,6 +677,7 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
             skills_updated: Vec::new(),
             reload_required: false,
             daemon_restart_recommended: false,
+            skills_error: None,
         });
     }
 
@@ -700,26 +709,49 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
 
     let bundled_skills = staging.path().join("skills");
     let roots = skill_sync::discover_skill_roots();
-    let SkillSyncReport {
-        skills_refreshed,
-        updated: skills_updated,
-        ..
-    } = skill_sync::sync_skills_from_dir(&bundled_skills, &roots)?;
-
+    let sync_result = skill_sync::sync_skills_from_dir(&bundled_skills, &roots);
     let daemon_running = crate::probe_daemon(&agent_buddy_protocol::resolve_endpoint()).is_some();
 
-    Ok(ApplyReport {
+    Ok(finalize_apply_after_binary_swap(
+        current_ver_str,
+        &latest_ver_str,
+        policy,
+        binaries_updated,
+        daemon_running,
+        sync_result,
+    ))
+}
+
+fn finalize_apply_after_binary_swap(
+    previous_version: &str,
+    new_version: &str,
+    policy: UpdatePolicy,
+    binaries_updated: Vec<String>,
+    daemon_restart_recommended: bool,
+    sync_result: Result<SkillSyncReport, String>,
+) -> ApplyReport {
+    let (skills_refreshed, skills_updated, skills_error) = match sync_result {
+        Ok(SkillSyncReport {
+            skills_refreshed,
+            updated,
+            ..
+        }) => (skills_refreshed, updated, None),
+        Err(err) => (0, Vec::new(), Some(err)),
+    };
+
+    ApplyReport {
         schema: UPDATE_STATUS_SCHEMA.to_owned(),
         updated: true,
-        previous_version: current_ver_str.to_owned(),
-        version: latest_ver_str,
+        previous_version: previous_version.to_owned(),
+        version: new_version.to_owned(),
         policy,
         binaries_updated,
         skills_refreshed,
         skills_updated,
         reload_required: skills_refreshed > 0,
-        daemon_restart_recommended: daemon_running,
-    })
+        daemon_restart_recommended,
+        skills_error,
+    }
 }
 
 #[cfg(test)]
@@ -850,5 +882,55 @@ mod tests {
 
         rollback_file_from_backup(&target, &backup, had);
         assert_eq!(fs::read(&target).unwrap(), b"old-binary");
+    }
+
+    #[test]
+    fn apply_report_keeps_updated_true_when_skill_sync_fails_after_binary_swap() {
+        let report = finalize_apply_after_binary_swap(
+            "0.3.0",
+            "0.4.0",
+            UpdatePolicy::Ask,
+            vec!["agent-buddy".to_owned(), "agent-buddy-daemon".to_owned()],
+            false,
+            Err("permission denied syncing ~/.claude/skills/agent-buddy-driver".to_owned()),
+        );
+        assert!(report.updated);
+        assert_eq!(report.version, "0.4.0");
+        assert_eq!(report.skills_refreshed, 0);
+        assert!(!report.reload_required);
+        assert_eq!(
+            report.skills_error.as_deref(),
+            Some("permission denied syncing ~/.claude/skills/agent-buddy-driver")
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["updated"], true);
+        assert_eq!(
+            json["skills_error"],
+            "permission denied syncing ~/.claude/skills/agent-buddy-driver"
+        );
+
+        let ok_report = finalize_apply_after_binary_swap(
+            "0.3.0",
+            "0.4.0",
+            UpdatePolicy::Auto,
+            vec!["agent-buddy".to_owned(), "agent-buddy-daemon".to_owned()],
+            true,
+            Ok(SkillSyncReport {
+                skills_refreshed: 1,
+                updated: vec![skill_sync::RefreshedSkill {
+                    name: "agent-buddy-driver".to_owned(),
+                    path: PathBuf::from("/tmp/skills/agent-buddy-driver"),
+                    previous_version: "0.3.0".to_owned(),
+                    new_version: "0.4.0".to_owned(),
+                }],
+                skipped: Vec::new(),
+            }),
+        );
+        assert!(ok_report.updated);
+        assert_eq!(ok_report.skills_refreshed, 1);
+        assert!(ok_report.reload_required);
+        assert!(ok_report.skills_error.is_none());
+        let ok_json = serde_json::to_value(&ok_report).unwrap();
+        assert!(ok_json.get("skills_error").is_none());
     }
 }
