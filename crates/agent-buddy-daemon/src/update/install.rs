@@ -1180,6 +1180,9 @@ mod tests {
         fs::write(&staged_cli, b"new-cli").unwrap();
         fs::write(&staged_daemon, b"new-daemon").unwrap();
 
+        let cli_str = cli.to_string_lossy();
+        let daemon_str = daemon.to_string_lossy();
+
         // Case 1: self_replacer moves/removes CLI before failing -> BOTH CLI and sibling restored
         let err_both = replace_pair_with_rollback(&staged_cli, &staged_daemon, &cli, |_| {
             let _ = fs::remove_file(&cli);
@@ -1188,8 +1191,15 @@ mod tests {
         .unwrap_err();
         assert_eq!(fs::read(&cli).unwrap(), b"old-cli");
         assert_eq!(fs::read(&daemon).unwrap(), b"old-daemon");
-        assert!(err_both.contains("agent-buddy-daemon"), "{err_both}");
-        assert!(err_both.contains(&cli.display().to_string()), "{err_both}");
+        let rolled_both: Vec<&str> = err_both
+            .split("(rolled back ")
+            .nth(1)
+            .and_then(|s| s.strip_suffix(')'))
+            .expect("expected rolled back list")
+            .split(", ")
+            .collect();
+        assert!(rolled_both.contains(&daemon_str.as_ref()), "{err_both}");
+        assert!(rolled_both.contains(&cli_str.as_ref()), "{err_both}");
 
         // Case 2: self_replacer fails without modifying CLI -> only sibling is reported rolled back
         let err_sibling = replace_pair_with_rollback(&staged_cli, &staged_daemon, &cli, |_| {
@@ -1198,11 +1208,14 @@ mod tests {
         .unwrap_err();
         assert_eq!(fs::read(&cli).unwrap(), b"old-cli");
         assert_eq!(fs::read(&daemon).unwrap(), b"old-daemon");
-        assert!(err_sibling.contains("rolled back"), "{err_sibling}");
-        assert!(
-            !err_sibling.contains(&format!("rolled back {}", cli.display())),
-            "{err_sibling}"
-        );
+        let rolled_sibling: Vec<&str> = err_sibling
+            .split("(rolled back ")
+            .nth(1)
+            .and_then(|s| s.strip_suffix(')'))
+            .expect("expected rolled back list")
+            .split(", ")
+            .collect();
+        assert_eq!(rolled_sibling, vec![daemon_str.as_ref()], "{err_sibling}");
     }
 
     #[test]
