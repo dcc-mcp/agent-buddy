@@ -213,7 +213,7 @@ jobs:
 
   crates-publish:
     name: Publish SDK & Daemon to crates.io
-    needs: [resolve, verify, macos-universal2, portable-sdks]
+    needs: [resolve, verify, release-artifacts]
     if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     env:
@@ -290,11 +290,13 @@ jobs:
         with:
           packages-dir: python-dist/
 
-  publish:
-    name: Checksums, Minisign & GitHub Release
-    needs: [resolve, crates-publish]
+  release-artifacts:
+    name: Verify the complete draft artifact set
+    needs: [resolve, macos-universal2, portable-sdks]
     if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -304,9 +306,9 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
+          pattern: dist-*
           path: artifacts
           merge-multiple: true
-
       - name: Generate SHA256SUMS.txt and .sha256 sidecars
         shell: bash
         run: |
@@ -318,6 +320,32 @@ jobs:
           done
           sha256sum -- * > SHA256SUMS.txt
 
+      - name: Verify required binaries, manifests, and SDK packages
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: python scripts/release_flow.py verify-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release-assets
+          path: artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Checksums, Minisign & GitHub Release
+    needs: [resolve, crates-publish, release-artifacts]
+    if: needs.resolve.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release-assets
+          path: artifacts
       - name: Sign release artifacts with minisign (if configured)
         env:
           MINISIGN_PRIVATE_KEY: ${{ secrets.MINISIGN_PRIVATE_KEY }}
@@ -342,10 +370,6 @@ jobs:
             rm -f /tmp/minisign.key
           fi
 
-      - name: Verify required binaries, manifests, and SDK packages
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: python scripts/release_flow.py verify-assets
       - name: Upload and verify assets before publishing the selected draft
         if: needs.resolve.outputs.release_id != ''
         env:
