@@ -24,7 +24,15 @@ fn maybe_attach_parent_console() {
     let wants_console = std::env::args().skip(1).any(|arg| {
         matches!(
             arg.as_str(),
-            "-h" | "--help" | "help" | "-V" | "--version" | "manifest" | "status"
+            "-h" | "--help"
+                | "help"
+                | "-V"
+                | "--version"
+                | "manifest"
+                | "status"
+                | "update"
+                | "ensure"
+                | "skin"
         )
     });
     if wants_console {

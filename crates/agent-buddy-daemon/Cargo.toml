@@ -27,20 +27,26 @@ base64 = { workspace = true }
 agent-buddy-client = { workspace = true }
 agent-buddy-protocol = { workspace = true }
 futures-util = { workspace = true }
+flate2 = "1"
 png = { workspace = true }
+self-replace = "1.5"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10"
 sidecarkit = { workspace = true }
+tar = "0.4"
+tempfile = "3"
 thiserror = { workspace = true }
 tiny-skia = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 image-webp = "0.2.5"
-sha2 = "0.10"
 windows = { version = "0.61.3", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

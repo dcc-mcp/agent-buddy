@@ -1,6 +1,11 @@
 ---
 name: voxy-asset-kit
 description: Discover, filter, emit, and extend Voxy transparent sprite and FX assets or export dcc-cua.skin.v1 PNG and 4x5 atlas packs from a DCC Buddy checkout or extracted kit. Use when an agent needs Voxy sprites, overlay FX, skin JSONs, or new declarative FX recipes without scraping HTML.
+metadata:
+  dcc-mcp:
+    version: 0.3.0
+  openclaw:
+    homepage: https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/voxy-asset-kit/SKILL.md
 ---
 
 # DCC Buddy asset selection

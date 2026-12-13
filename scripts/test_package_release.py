@@ -51,6 +51,13 @@ class ReleaseContract(unittest.TestCase):
                     (binaries / (name + ext)).write_bytes(name.encode())
                 (root / 'assets/skins').mkdir(parents=True)
                 (root / 'assets/skins/example.json').write_text('{}')
+                for skill in ('agent-buddy-driver', 'voxy-asset-kit', 'voxy-behavior-port'):
+                    (root / 'skills' / skill).mkdir(parents=True)
+                    (root / 'skills' / skill / 'SKILL.md').write_text(
+                        f'---\nname: {skill}\nmetadata:\n  dcc-mcp:\n    version: {version}\n'
+                        f'  openclaw:\n    homepage: https://github.com/dcc-mcp/dcc-buddy/blob/main/skills/{skill}/SKILL.md\n---\n',
+                        encoding='utf-8',
+                    )
                 for name in ('README.md', 'LICENSE'):
                     (root / name).write_text(name)
                 env = dict(os.environ, INPUT_TAG=tag, CARGO_TARGET_DIR=str(root / 'build-output'),
@@ -74,8 +81,16 @@ class ReleaseContract(unittest.TestCase):
                     with tarfile.open(dist / filename) as packed:
                         names = [m.name for m in packed if m.isfile()]
                         hashes = {n: hashlib.sha256(packed.extractfile(n).read()).hexdigest() for n in names}
-                expected = ['agent-buddy' + ext, 'agent-buddy-daemon' + ext,
-                            'README.md', 'LICENSE', 'assets/skins/example.json']
+                expected = [
+                    'agent-buddy' + ext,
+                    'agent-buddy-daemon' + ext,
+                    'README.md',
+                    'LICENSE',
+                    'assets/skins/example.json',
+                    'skills/agent-buddy-driver/SKILL.md',
+                    'skills/voxy-asset-kit/SKILL.md',
+                    'skills/voxy-behavior-port/SKILL.md',
+                ]
                 if archive == 'zip':
                     expected.append('dcc-buddy-motion/manifest.json')
                     actors = json.loads((MOTION / 'manifest.json').read_bytes())['actors']
@@ -84,7 +99,7 @@ class ReleaseContract(unittest.TestCase):
                             path = f'dcc-buddy-motion/{profile}/{key}.webp'
                             expected.append(path)
                             self.assertEqual(hashes[path], entry['sha256'])
-                    self.assertEqual(len(expected), 36)
+                    self.assertEqual(len(expected), 39)
                 self.assertCountEqual(names, expected)
                 self.assertEqual(hashes, {f['path']: f['sha256'] for f in manifest['install']['files']})
 
