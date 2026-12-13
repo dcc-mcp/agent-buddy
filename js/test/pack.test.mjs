@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -19,9 +19,10 @@ function npm(args, cwd) {
 test('a clean consumer imports the installed npm tarball via CJS, ESM and /web', t => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-buddy-consumer-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const expectedVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
   const [pack] = JSON.parse(npm(['pack', '--ignore-scripts', '--json', '--pack-destination', dir], root));
   assert.equal(pack.name, 'agent-buddy');
-  assert.equal(pack.version, '0.3.0');
+  assert.equal(pack.version, expectedVersion);
   for (const name of ['LICENSE', 'index.cjs', 'index.mjs', 'index.d.ts', 'index.d.cts', 'web.mjs', 'web.d.ts']) {
     assert.ok(pack.files.some(file => file.path === name), `missing ${name} in tarball`);
   }
