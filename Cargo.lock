@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-buddy-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "agent-buddy-protocol",
  "ipckit",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "agent-buddy-daemon"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "agent-buddy-client",
  "agent-buddy-protocol",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "agent-buddy-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
