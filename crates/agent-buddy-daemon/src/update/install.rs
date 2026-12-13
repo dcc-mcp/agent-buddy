@@ -493,35 +493,135 @@ pub fn smoke_test_binary(bin_path: &Path, expected_version: &str) -> Result<(), 
     Ok(())
 }
 
-/// Swap `staged` into `target` with a `backup` copy so callers can roll back on failure.
+/// Stage `staged` into a unique temp file in `target`'s parent directory with final
+/// permissions set before publishing, then replace `target` while retaining `backup`.
 pub(crate) fn swap_file_with_backup(
     staged: &Path,
     target: &Path,
     backup: &Path,
 ) -> io::Result<bool> {
-    let had_existing = target.exists();
-    if had_existing {
-        if backup.exists() {
-            let _ = fs::remove_file(backup);
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("binary");
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let publish_tmp = parent.join(format!(".{file_name}.stage-{}-{stamp}", std::process::id()));
+
+    {
+        let mut src = File::open(staged)?;
+        let mut dst = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&publish_tmp)?;
+        if let Err(err) = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+            drop(dst);
+            let _ = fs::remove_file(&publish_tmp);
+            return Err(err);
         }
-        fs::rename(target, backup)?;
+    }
+    set_exec_mode_if_unix(&publish_tmp, Some(0o755));
+
+    let had_existing = target.exists();
+    if had_existing && backup.exists() {
+        let _ = fs::remove_file(backup);
     }
 
-    if let Err(err) = fs::copy(staged, target) {
-        if had_existing {
-            let _ = fs::rename(backup, target);
+    #[cfg(unix)]
+    {
+        if had_existing
+            && let Err(err) =
+                fs::hard_link(target, backup).or_else(|_| fs::copy(target, backup).map(|_| ()))
+        {
+            let _ = fs::remove_file(&publish_tmp);
+            return Err(err);
         }
-        return Err(err);
+        if let Err(err) = fs::rename(&publish_tmp, target) {
+            let _ = fs::remove_file(&publish_tmp);
+            if had_existing {
+                let _ = fs::remove_file(backup);
+            }
+            return Err(err);
+        }
     }
-    set_exec_mode_if_unix(target, Some(0o755));
+
+    #[cfg(not(unix))]
+    {
+        if had_existing && let Err(err) = fs::rename(target, backup) {
+            let _ = fs::remove_file(&publish_tmp);
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&publish_tmp, target) {
+            let _ = fs::remove_file(&publish_tmp);
+            if had_existing {
+                let _ = fs::rename(backup, target);
+            }
+            return Err(err);
+        }
+    }
+
     Ok(had_existing)
 }
 
-pub(crate) fn rollback_file_from_backup(target: &Path, backup: &Path, had_existing: bool) {
-    let _ = fs::remove_file(target);
-    if had_existing {
-        let _ = fs::rename(backup, target);
+pub(crate) fn rollback_file_from_backup(
+    target: &Path,
+    backup: &Path,
+    had_existing: bool,
+) -> io::Result<bool> {
+    if !had_existing {
+        if target.exists() {
+            fs::remove_file(target)?;
+            return Ok(true);
+        }
+        return Ok(false);
     }
+    if target.exists() {
+        fs::remove_file(target)?;
+    }
+    fs::rename(backup, target)?;
+    Ok(true)
+}
+
+fn canonical_or_self(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub(crate) fn validate_daemon_bin_override_for_update_in(
+    current_exe: &Path,
+    read_env: impl Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let ext = std::env::consts::EXE_SUFFIX;
+    let daemon_name = format!("agent-buddy-daemon{ext}");
+    let bin_dir = current_exe
+        .parent()
+        .ok_or_else(|| format!("cannot determine bin dir for {}", current_exe.display()))?;
+    let current_name = current_exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let expected_daemon = if current_name.eq_ignore_ascii_case(&daemon_name) {
+        current_exe.to_path_buf()
+    } else {
+        bin_dir.join(&daemon_name)
+    };
+
+    let resolved = crate::resolve_daemon_binary_path_in(read_env);
+    if resolved.exists() && canonical_or_self(&resolved) != canonical_or_self(&expected_daemon) {
+        return Err(format!(
+            "AGENT_BUDDY_DAEMON_BIN points to {} outside {}; self-update cannot safely update an external daemon binary alongside {}. Update {} manually from https://github.com/dcc-mcp/agent-buddy/releases or unset AGENT_BUDDY_DAEMON_BIN and re-run.",
+            resolved.display(),
+            bin_dir.display(),
+            current_exe.display(),
+            resolved.display(),
+        ));
+    }
+    Ok(())
 }
 
 fn replace_binaries_transactional(
@@ -539,6 +639,23 @@ fn replace_binaries_transactional(
     smoke_test_binary(&staged_cli, expected_version)?;
     smoke_test_binary(&staged_daemon, expected_version)?;
 
+    validate_daemon_bin_override_for_update_in(current_exe, agent_buddy_protocol::config_env)?;
+
+    replace_pair_with_rollback(&staged_cli, &staged_daemon, current_exe, |p| {
+        self_replace::self_replace(p)
+    })
+}
+
+pub(crate) fn replace_pair_with_rollback(
+    staged_cli: &Path,
+    staged_daemon: &Path,
+    current_exe: &Path,
+    self_replacer: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<Vec<String>, String> {
+    let ext = std::env::consts::EXE_SUFFIX;
+    let cli_name = format!("agent-buddy{ext}");
+    let daemon_name = format!("agent-buddy-daemon{ext}");
+
     let bin_dir = current_exe
         .parent()
         .ok_or_else(|| format!("cannot determine bin dir for {}", current_exe.display()))?;
@@ -549,9 +666,9 @@ fn replace_binaries_transactional(
 
     let (self_staged, sibling_name, sibling_staged) =
         if current_name.eq_ignore_ascii_case(&daemon_name) {
-            (&staged_daemon, cli_name.as_str(), &staged_cli)
+            (staged_daemon, cli_name.as_str(), staged_cli)
         } else {
-            (&staged_cli, daemon_name.as_str(), &staged_daemon)
+            (staged_cli, daemon_name.as_str(), staged_daemon)
         };
 
     let target_sibling = bin_dir.join(sibling_name);
@@ -559,23 +676,112 @@ fn replace_binaries_transactional(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let backup_sibling = bin_dir.join(format!(
-        ".{sibling_name}.bak-{}-{stamp}",
-        std::process::id()
+    let pid = std::process::id();
+    let backup_sibling = bin_dir.join(format!(".{sibling_name}.bak-{pid}-{stamp}"));
+    let backup_self = bin_dir.join(format!(
+        ".{}.bak-{pid}-{stamp}",
+        if current_name.is_empty() {
+            cli_name.as_str()
+        } else {
+            current_name
+        }
     ));
 
-    let had_sibling = swap_file_with_backup(sibling_staged, &target_sibling, &backup_sibling)
-        .map_err(|e| format!("failed replacing {}: {e}", target_sibling.display()))?;
+    let self_backup_bytes = if current_exe.exists() {
+        fs::copy(current_exe, &backup_self).map_err(|e| {
+            format!(
+                "failed creating backup of current executable {}: {e}",
+                current_exe.display()
+            )
+        })?;
+        fs::read(&backup_self).ok()
+    } else {
+        None
+    };
 
-    if let Err(err) = self_replace::self_replace(self_staged) {
-        rollback_file_from_backup(&target_sibling, &backup_sibling, had_sibling);
-        return Err(format!(
-            "failed replacing current executable {}: {err} (rolled back {})",
-            current_exe.display(),
-            target_sibling.display()
-        ));
+    let had_sibling = match swap_file_with_backup(sibling_staged, &target_sibling, &backup_sibling)
+    {
+        Ok(had) => had,
+        Err(e) => {
+            let _ = fs::remove_file(&backup_self);
+            return Err(format!(
+                "failed replacing {}: {e}",
+                target_sibling.display()
+            ));
+        }
+    };
+
+    if let Err(err) = self_replacer(self_staged) {
+        let mut restored = Vec::new();
+        let mut restore_failed = Vec::new();
+
+        match rollback_file_from_backup(&target_sibling, &backup_sibling, had_sibling) {
+            Ok(true) => restored.push(target_sibling.display().to_string()),
+            Ok(false) => {}
+            Err(r_err) => restore_failed.push(format!(
+                "{} (backup at {}): {r_err}",
+                target_sibling.display(),
+                backup_sibling.display()
+            )),
+        }
+
+        if backup_self.exists() {
+            if !current_exe.exists() {
+                match fs::rename(&backup_self, current_exe) {
+                    Ok(()) => {
+                        set_exec_mode_if_unix(current_exe, Some(0o755));
+                        restored.push(current_exe.display().to_string());
+                    }
+                    Err(r_err) => restore_failed.push(format!(
+                        "{} (backup at {}): {r_err}",
+                        current_exe.display(),
+                        backup_self.display()
+                    )),
+                }
+            } else {
+                let untouched = self_backup_bytes
+                    .as_ref()
+                    .is_some_and(|orig| fs::read(current_exe).ok().as_ref() == Some(orig));
+                if untouched {
+                    let _ = fs::remove_file(&backup_self);
+                } else {
+                    match swap_file_with_backup(
+                        &backup_self,
+                        current_exe,
+                        &backup_self.with_extension("restore"),
+                    ) {
+                        Ok(_) => {
+                            let _ = fs::remove_file(backup_self.with_extension("restore"));
+                            let _ = fs::remove_file(&backup_self);
+                            restored.push(current_exe.display().to_string());
+                        }
+                        Err(r_err) => restore_failed.push(format!(
+                            "{} (backup at {}): {r_err}",
+                            current_exe.display(),
+                            backup_self.display()
+                        )),
+                    }
+                }
+            }
+        }
+
+        let mut detail = format!(
+            "failed replacing current executable {}: {err}",
+            current_exe.display()
+        );
+        if !restored.is_empty() {
+            detail.push_str(&format!(" (rolled back {})", restored.join(", ")));
+        }
+        if !restore_failed.is_empty() {
+            detail.push_str(&format!(
+                "; rollback incomplete for: {}",
+                restore_failed.join("; ")
+            ));
+        }
+        return Err(detail);
     }
 
+    let _ = fs::remove_file(&backup_self);
     if had_sibling {
         // On Windows, a running daemon may hold the old backup file open until it exits.
         let _ = fs::remove_file(&backup_sibling);
@@ -592,22 +798,34 @@ pub fn run_update_apply(json: bool) -> i32 {
     match apply_latest_update() {
         Ok(report) => {
             if let Some(ref err) = report.skills_error {
-                eprintln!(
-                    "warning: binaries were updated to v{}, but paired skill refresh failed: {err}",
-                    report.version
-                );
+                let prefix = if report.binaries_updated.is_empty() {
+                    format!("warning: binaries are at v{}", report.version)
+                } else {
+                    format!("warning: binaries were updated to v{}", report.version)
+                };
+                eprintln!("{prefix}, but paired skill refresh failed: {err}");
             }
             if json {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                match serde_json::to_string_pretty(&report) {
+                    Ok(rendered) => println!("{rendered}"),
+                    Err(err) => {
+                        eprintln!("error: failed to serialize update report: {err}");
+                        return 1;
+                    }
+                }
             } else if !report.updated {
                 println!("agent-buddy v{} is already up to date.", report.version);
             } else {
-                println!(
-                    "Updated DCC Buddy from v{} to v{} ({}).",
-                    report.previous_version,
-                    report.version,
-                    report.binaries_updated.join(", ")
-                );
+                if !report.binaries_updated.is_empty() {
+                    println!(
+                        "Updated DCC Buddy from v{} to v{} ({}).",
+                        report.previous_version,
+                        report.version,
+                        report.binaries_updated.join(", ")
+                    );
+                } else {
+                    println!("DCC Buddy binaries are already at v{}.", report.version);
+                }
                 if report.skills_refreshed > 0 {
                     println!(
                         "Refreshed {} paired skill(s); reload your agent session to pick up updated instructions.",
@@ -621,18 +839,24 @@ pub fn run_update_apply(json: bool) -> i32 {
                     );
                 }
             }
-            0
+            if !report.updated && report.skills_error.is_some() {
+                1
+            } else {
+                0
+            }
         }
         Err(err) => {
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "schema": UPDATE_STATUS_SCHEMA,
-                        "updated": false,
-                        "error": err,
-                    })
-                );
+                match serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": UPDATE_STATUS_SCHEMA,
+                    "updated": false,
+                    "error": err,
+                })) {
+                    Ok(rendered) => println!("{rendered}"),
+                    Err(ser_err) => {
+                        eprintln!("error: {err} (failed to serialize JSON: {ser_err})");
+                    }
+                }
             } else {
                 eprintln!("error: {err}");
             }
@@ -665,7 +889,9 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
         },
     );
 
-    if latest_ver <= current_ver {
+    let roots = skill_sync::discover_skill_roots();
+    let needs_binary_update = latest_ver > current_ver;
+    if !needs_binary_update && !skill_sync::has_outdated_installed_skills(&current_ver, &roots) {
         return Ok(ApplyReport {
             schema: UPDATE_STATUS_SCHEMA.to_owned(),
             updated: false,
@@ -681,10 +907,16 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
         });
     }
 
+    let archive_version = if needs_binary_update {
+        latest_ver_str.clone()
+    } else {
+        current_ver_str.to_owned()
+    };
+
     let (target, ext) = current_release_target()?;
-    let archive_name = expected_archive_name(&latest_ver_str, target, ext);
-    let checksums_url = release_asset_url(&latest_ver_str, "SHA256SUMS.txt");
-    let archive_url = release_asset_url(&latest_ver_str, &archive_name);
+    let archive_name = expected_archive_name(&archive_version, target, ext);
+    let checksums_url = release_asset_url(&archive_version, "SHA256SUMS.txt");
+    let archive_url = release_asset_url(&archive_version, &archive_name);
 
     let checksums_bytes = http_get_bounded(&checksums_url, MAX_CHECKSUMS_BYTES, DOWNLOAD_TIMEOUT)?;
     let checksums_text = String::from_utf8(checksums_bytes)
@@ -702,19 +934,25 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
         extract_tar_gz_safely(&archive_bytes, staging.path())?;
     }
 
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("failed resolving current executable path: {e}"))?;
-    let binaries_updated =
-        replace_binaries_transactional(staging.path(), &current_exe, &latest_ver_str)?;
+    let binaries_updated = if needs_binary_update {
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("failed resolving current executable path: {e}"))?;
+        replace_binaries_transactional(staging.path(), &current_exe, &latest_ver_str)?
+    } else {
+        Vec::new()
+    };
 
     let bundled_skills = staging.path().join("skills");
-    let roots = skill_sync::discover_skill_roots();
     let sync_result = skill_sync::sync_skills_from_dir(&bundled_skills, &roots);
-    let daemon_running = crate::probe_daemon(&agent_buddy_protocol::resolve_endpoint()).is_some();
+    let daemon_running = if needs_binary_update {
+        crate::probe_daemon(&agent_buddy_protocol::resolve_endpoint()).is_some()
+    } else {
+        false
+    };
 
     Ok(finalize_apply_after_binary_swap(
         current_ver_str,
-        &latest_ver_str,
+        &archive_version,
         policy,
         binaries_updated,
         daemon_running,
@@ -739,9 +977,10 @@ fn finalize_apply_after_binary_swap(
         Err(err) => (0, Vec::new(), Some(err)),
     };
 
+    let updated = !binaries_updated.is_empty() || skills_refreshed > 0;
     ApplyReport {
         schema: UPDATE_STATUS_SCHEMA.to_owned(),
-        updated: true,
+        updated,
         previous_version: previous_version.to_owned(),
         version: new_version.to_owned(),
         policy,
@@ -880,8 +1119,115 @@ mod tests {
         assert!(had);
         assert_eq!(fs::read(&target).unwrap(), b"new-binary");
 
-        rollback_file_from_backup(&target, &backup, had);
+        assert!(rollback_file_from_backup(&target, &backup, had).unwrap());
         assert_eq!(fs::read(&target).unwrap(), b"old-binary");
+    }
+
+    #[test]
+    fn daemon_bin_override_in_another_dir_fails_before_touching_binaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        let external_dir = tmp.path().join("external");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&external_dir).unwrap();
+
+        let ext = std::env::consts::EXE_SUFFIX;
+        let current_exe = bin_dir.join(format!("agent-buddy{ext}"));
+        let sibling_daemon = bin_dir.join(format!("agent-buddy-daemon{ext}"));
+        let external_daemon = external_dir.join(format!("agent-buddy-daemon{ext}"));
+        fs::write(&current_exe, b"cli").unwrap();
+        fs::write(&sibling_daemon, b"daemon").unwrap();
+        fs::write(&external_daemon, b"external-daemon").unwrap();
+
+        // Unset -> ok
+        assert!(validate_daemon_bin_override_for_update_in(&current_exe, |_| None).is_ok());
+
+        // Same sibling -> ok
+        let sibling_str = sibling_daemon.to_string_lossy().into_owned();
+        assert!(
+            validate_daemon_bin_override_for_update_in(&current_exe, |k| {
+                (k == "AGENT_BUDDY_DAEMON_BIN").then(|| sibling_str.clone())
+            })
+            .is_ok()
+        );
+
+        // External existing daemon -> Err with manual instructions
+        let ext_str = external_daemon.to_string_lossy().into_owned();
+        let err = validate_daemon_bin_override_for_update_in(&current_exe, |k| {
+            (k == "AGENT_BUDDY_DAEMON_BIN").then(|| ext_str.clone())
+        })
+        .unwrap_err();
+        assert!(err.contains("AGENT_BUDDY_DAEMON_BIN"), "{err}");
+        assert!(err.contains("releases"), "{err}");
+    }
+
+    #[test]
+    fn pair_rollback_restores_both_cli_and_sibling_and_reports_only_restored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        let staged_dir = tmp.path().join("staged");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&staged_dir).unwrap();
+
+        let ext = std::env::consts::EXE_SUFFIX;
+        let cli = bin_dir.join(format!("agent-buddy{ext}"));
+        let daemon = bin_dir.join(format!("agent-buddy-daemon{ext}"));
+        let staged_cli = staged_dir.join(format!("agent-buddy{ext}"));
+        let staged_daemon = staged_dir.join(format!("agent-buddy-daemon{ext}"));
+
+        fs::write(&cli, b"old-cli").unwrap();
+        fs::write(&daemon, b"old-daemon").unwrap();
+        fs::write(&staged_cli, b"new-cli").unwrap();
+        fs::write(&staged_daemon, b"new-daemon").unwrap();
+
+        // Case 1: self_replacer moves/removes CLI before failing -> BOTH CLI and sibling restored
+        let err_both = replace_pair_with_rollback(&staged_cli, &staged_daemon, &cli, |_| {
+            let _ = fs::remove_file(&cli);
+            Err(io::Error::other("injected self-replace crash"))
+        })
+        .unwrap_err();
+        assert_eq!(fs::read(&cli).unwrap(), b"old-cli");
+        assert_eq!(fs::read(&daemon).unwrap(), b"old-daemon");
+        assert!(err_both.contains("agent-buddy-daemon"), "{err_both}");
+        assert!(err_both.contains(&cli.display().to_string()), "{err_both}");
+
+        // Case 2: self_replacer fails without modifying CLI -> only sibling is reported rolled back
+        let err_sibling = replace_pair_with_rollback(&staged_cli, &staged_daemon, &cli, |_| {
+            Err(io::Error::other("injected early error"))
+        })
+        .unwrap_err();
+        assert_eq!(fs::read(&cli).unwrap(), b"old-cli");
+        assert_eq!(fs::read(&daemon).unwrap(), b"old-daemon");
+        assert!(err_sibling.contains("rolled back"), "{err_sibling}");
+        assert!(
+            !err_sibling.contains(&format!("rolled back {}", cli.display())),
+            "{err_sibling}"
+        );
+    }
+
+    #[test]
+    fn skill_only_refresh_when_binaries_up_to_date_sets_updated_true_when_skills_sync() {
+        let report = finalize_apply_after_binary_swap(
+            "0.4.0",
+            "0.4.0",
+            UpdatePolicy::Ask,
+            Vec::new(),
+            false,
+            Ok(SkillSyncReport {
+                skills_refreshed: 1,
+                updated: vec![skill_sync::RefreshedSkill {
+                    name: "agent-buddy-driver".to_owned(),
+                    path: PathBuf::from("/tmp/skills/agent-buddy-driver"),
+                    previous_version: "0.3.0".to_owned(),
+                    new_version: "0.4.0".to_owned(),
+                }],
+                skipped: Vec::new(),
+            }),
+        );
+        assert!(report.updated);
+        assert!(report.binaries_updated.is_empty());
+        assert_eq!(report.skills_refreshed, 1);
+        assert!(report.reload_required);
     }
 
     #[test]

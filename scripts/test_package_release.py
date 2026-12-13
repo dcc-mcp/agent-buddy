@@ -11,7 +11,7 @@ import tempfile
 import unittest
 import zipfile
 
-from check_release import check
+from check_release import check, parse_skill_frontmatter
 from package_release import MOTION, stage_motion
 
 
@@ -102,6 +102,43 @@ class ReleaseContract(unittest.TestCase):
                     self.assertEqual(len(expected), 39)
                 self.assertCountEqual(names, expected)
                 self.assertEqual(hashes, {f['path']: f['sha256'] for f in manifest['install']['files']})
+
+    def test_skill_frontmatter_parser_matches_yaml_mapping_precedence(self):
+        spoofed = (
+            "---\n"
+            "name: custom-skill\n"
+            "description: |\n"
+            "  name: agent-buddy-driver\n"
+            "  metadata:\n"
+            "    dcc-mcp:\n"
+            "      version: 0.3.0\n"
+            "    openclaw:\n"
+            "      homepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md\n"
+            "---\n"
+        )
+        fm = parse_skill_frontmatter(spoofed)
+        self.assertEqual(fm, {'name': 'custom-skill', 'version': None, 'homepage': None})
+
+        nested = (
+            "---\n"
+            "name: agent-buddy-driver\n"
+            "version: 0.1.0\n"
+            "metadata:\n"
+            "  dcc-mcp:\n"
+            "    version: \"0.3.0\" # x-release-please-version\n"
+            "  openclaw:\n"
+            "    homepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md\n"
+            "---\n"
+        )
+        fm2 = parse_skill_frontmatter(nested)
+        self.assertEqual(
+            fm2,
+            {
+                'name': 'agent-buddy-driver',
+                'version': '0.3.0',
+                'homepage': 'https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md',
+            },
+        )
 
 
 if __name__ == '__main__':

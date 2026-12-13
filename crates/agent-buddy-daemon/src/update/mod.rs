@@ -499,8 +499,8 @@ pub fn format_update_hint(status: &UpdateStatus) -> String {
     let latest = status.latest_version.as_deref().unwrap_or("unknown");
     if status.auto_eligible {
         format!(
-            "DCC Buddy v{latest} is available (current v{}; same-major auto-update eligible). Run `{}` (also refreshes skills).",
-            status.current_version, status.update_command
+            "DCC Buddy v{latest} is available (current v{}; same-major updates are pre-approved for `{}` without asking). Run `{}` (also refreshes skills).",
+            status.current_version, status.update_command, status.update_command
         )
     } else if !status.same_major {
         format!(
@@ -509,7 +509,7 @@ pub fn format_update_hint(status: &UpdateStatus) -> String {
         )
     } else {
         format!(
-            "DCC Buddy v{latest} is available (current v{}). Run `{}` to update (and refresh skills), or `{}` for future same-major auto-updates.",
+            "DCC Buddy v{latest} is available (current v{}). Run `{}` to update (and refresh skills), or `{}` so future same-major updates can run without asking first.",
             status.current_version, status.update_command, status.policy_command
         )
     }
@@ -605,8 +605,8 @@ fn print_update_status(status: &UpdateStatus, json: bool) {
         );
         if status.policy == UpdatePolicy::Ask {
             println!(
-                "Or run `{}` to enable automatic same-major updates.",
-                status.policy_command
+                "Or run `{}` to pre-approve future same-major `{}` runs without asking first.",
+                status.policy_command, status.update_command
             );
         }
     } else {

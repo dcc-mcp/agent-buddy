@@ -1787,7 +1787,9 @@ fn resolve_daemon_binary_path() -> std::path::PathBuf {
 /// Env-reader-parametrized form of [`resolve_daemon_binary_path`] so `status`
 /// resolves the exact executable the launcher would use, and tests can inject
 /// the `AGENT_BUDDY_DAEMON_BIN` override without mutating process environment.
-fn resolve_daemon_binary_path_in(read: impl Fn(&str) -> Option<String>) -> std::path::PathBuf {
+pub(crate) fn resolve_daemon_binary_path_in(
+    read: impl Fn(&str) -> Option<String>,
+) -> std::path::PathBuf {
     if let Some(explicit) = read("AGENT_BUDDY_DAEMON_BIN") {
         let p = std::path::PathBuf::from(explicit.trim());
         if p.exists() {
