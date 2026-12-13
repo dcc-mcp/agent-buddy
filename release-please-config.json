@@ -42,6 +42,18 @@
         {
           "type": "generic",
           "path": "cpp/CMakeLists.txt"
+        },
+        {
+          "type": "generic",
+          "path": "skills/agent-buddy-driver/SKILL.md"
+        },
+        {
+          "type": "generic",
+          "path": "skills/voxy-asset-kit/SKILL.md"
+        },
+        {
+          "type": "generic",
+          "path": "skills/voxy-behavior-port/SKILL.md"
         }
       ]
     }

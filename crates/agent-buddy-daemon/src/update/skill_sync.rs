@@ -128,13 +128,18 @@ pub fn parse_skill_frontmatter(markdown: &str) -> Option<SkillFrontmatter> {
 
 fn strip_yaml_quotes(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        return trimmed[1..trimmed.len() - 1].trim().to_owned();
+    for quote in ['"', '\''] {
+        if let Some(rest) = trimmed.strip_prefix(quote)
+            && let Some(end) = rest.find(quote)
+        {
+            return rest[..end].trim().to_owned();
+        }
     }
-    trimmed.to_owned()
+    let without_comment = match trimmed.find(" #") {
+        Some(idx) => &trimmed[..idx],
+        None => trimmed,
+    };
+    without_comment.trim().to_owned()
 }
 
 fn resolve_home_dir(read_env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
@@ -523,7 +528,7 @@ mod tests {
 
     #[test]
     fn frontmatter_parser_extracts_nested_and_top_level_fields() {
-        let nested = "---\nname: agent-buddy-driver\nmetadata:\n  dcc-mcp:\n    version: \"0.3.0\"\n  openclaw:\n    homepage: 'https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md'\n---\n# Body\n";
+        let nested = "---\nname: agent-buddy-driver\nmetadata:\n  dcc-mcp:\n    version: \"0.3.0\" # x-release-please-version\n  openclaw:\n    homepage: 'https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md'\n---\n# Body\n";
         let fm = parse_skill_frontmatter(nested).unwrap();
         assert_eq!(fm.name.as_deref(), Some("agent-buddy-driver"));
         assert_eq!(fm.version.as_deref(), Some("0.3.0"));
@@ -534,7 +539,7 @@ mod tests {
             )
         );
 
-        let flat = "---\nname: voxy-asset-kit\nversion: 0.2.1\nhomepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/voxy-asset-kit/SKILL.md\n---\n";
+        let flat = "---\nname: voxy-asset-kit\nversion: 0.2.1 # x-release-please-version\nhomepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/voxy-asset-kit/SKILL.md\n---\n";
         let fm_flat = parse_skill_frontmatter(flat).unwrap();
         assert_eq!(fm_flat.name.as_deref(), Some("voxy-asset-kit"));
         assert_eq!(fm_flat.version.as_deref(), Some("0.2.1"));

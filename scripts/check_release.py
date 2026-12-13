@@ -54,6 +54,9 @@ def check(tag=None):
             'python/pyproject.toml',
             'js/package.json',
             'cpp/CMakeLists.txt',
+            'skills/agent-buddy-driver/SKILL.md',
+            'skills/voxy-asset-kit/SKILL.md',
+            'skills/voxy-behavior-port/SKILL.md',
         }
         missing_paths = sorted(required_paths - extra_paths)
         if missing_paths:

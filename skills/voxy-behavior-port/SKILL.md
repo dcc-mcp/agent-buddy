@@ -3,7 +3,7 @@ name: voxy-behavior-port
 description: Port DCC Buddy portraits, dispatch-only pets, Voxy visual tokens, P0-P4 priority gating, gaze-before-contact timing, and 40 golden test vectors from agent-buddy into any language or UI framework. Use when implementing a Voxy companion renderer, desktop widget, browser overlay, or game/DCC UI adapter.
 metadata:
   dcc-mcp:
-    version: 0.3.0
+    version: 0.3.0 # x-release-please-version
   openclaw:
     homepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/voxy-behavior-port/SKILL.md
 ---
