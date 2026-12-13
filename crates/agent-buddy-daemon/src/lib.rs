@@ -1143,13 +1143,134 @@ fn report_endpoint_conflict(opts: &EnsureOptions, owner: &DiscoveredDaemon) -> i
     1
 }
 
+fn compare_daemon_versions(local: &str, running: &str) -> Option<std::cmp::Ordering> {
+    let local = semver::Version::parse(local.trim()).ok()?;
+    let running = semver::Version::parse(running.trim()).ok()?;
+    Some(local.cmp(&running))
+}
+
 fn newer_executable_version(installed: &str, running: &str) -> bool {
-    match (
-        semver::Version::parse(installed),
-        semver::Version::parse(running),
-    ) {
-        (Ok(installed), Ok(running)) => installed > running,
-        _ => false,
+    compare_daemon_versions(installed, running) == Some(std::cmp::Ordering::Greater)
+}
+
+fn dev_takeover_requested() -> bool {
+    env_flag_truthy("AGENT_BUDDY_TAKEOVER") || env_flag_truthy("AGENT_BUDDY_DEV_TAKEOVER")
+}
+
+fn should_replace_running_daemon(
+    installed: Option<&str>,
+    running: &str,
+    force_takeover: bool,
+) -> bool {
+    force_takeover || installed.is_some_and(|v| newer_executable_version(v, running))
+}
+
+fn daemon_election_policy() -> sidecarkit::ElectionPolicy {
+    sidecarkit::ElectionPolicy {
+        force_kill_on_timeout: true,
+        dev_takeover: dev_takeover_requested(),
+        ..sidecarkit::ElectionPolicy::default()
+    }
+}
+
+fn acquire_desktop_lease_with_retry(
+    owner: Owner,
+    dir: &std::path::Path,
+    timeout: Duration,
+) -> io::Result<DesktopLease> {
+    DesktopLease::acquire_with_retry(owner, dir, timeout)
+}
+
+fn eviction_reason_for_peer(peer_version: &str) -> sidecarkit::ShutdownReason {
+    if compare_daemon_versions(DAEMON_VERSION, peer_version) == Some(std::cmp::Ordering::Greater) {
+        let new_version = semver::Version::parse(DAEMON_VERSION)
+            .unwrap_or_else(|_| semver::Version::new(0, 0, 0));
+        sidecarkit::ShutdownReason::EvictedByNewer {
+            new_version,
+            new_pid: std::process::id(),
+        }
+    } else {
+        sidecarkit::ShutdownReason::DevTakeover {
+            new_pid: std::process::id(),
+        }
+    }
+}
+
+fn request_sidecar_eviction_for_endpoint(
+    endpoint: &str,
+    dir: &std::path::Path,
+    reason: sidecarkit::ShutdownReason,
+) -> bool {
+    use sidecarkit::ControlTransport as _;
+
+    let service = sidecar_service_name(endpoint);
+    let ver =
+        semver::Version::parse(DAEMON_VERSION).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
+    let Ok(spec) = sidecarkit::ServiceSpec::new(&service, ver, PROTOCOL_VERSION) else {
+        return false;
+    };
+    let spec = spec
+        .with_env_prefix(format!(
+            "{}_CONTROL",
+            service.replace('-', "_").to_ascii_uppercase()
+        ))
+        .with_runtime_dir(dir.to_path_buf());
+    let transport = sidecarkit::IpcKitControlTransport::new();
+    matches!(
+        transport.request_shutdown(
+            &spec.layout().control_endpoint,
+            reason,
+            Duration::from_millis(1500),
+            Duration::from_millis(300),
+        ),
+        Ok(true)
+    )
+}
+
+fn try_acquire_guardian_lock_with_retry(
+    endpoint: &str,
+    timeout: Duration,
+) -> Option<crate::ipc::InstanceLockGuard> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(guard) = try_acquire_guardian_lock(endpoint) {
+            return Some(guard);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn acquire_or_adopt_for_daemon(
+    endpoint: &str,
+    evicted_pid: Option<u32>,
+    upgrading: bool,
+) -> io::Result<LockAcquisition> {
+    if !upgrading && evicted_pid.is_none() {
+        return acquire_or_adopt(endpoint);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_millis(2_000);
+    let takeover = dev_takeover_requested();
+    loop {
+        match acquire_or_adopt(endpoint) {
+            Ok(LockAcquisition::Adopted(pong))
+                if (evicted_pid == Some(pong.pid)
+                    || should_replace_running_daemon(
+                        Some(DAEMON_VERSION),
+                        &pong.version,
+                        takeover,
+                    ))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            other => return other,
+        }
     }
 }
 
@@ -1675,15 +1796,35 @@ fn run_ensure_in(discovery_dir: &std::path::Path, opts: EnsureOptions) -> i32 {
     // one). For the default endpoint, discovery files find a companion started
     // on a different pipe/socket. An explicit `--endpoint` is authoritative and
     // keeps its original connect/start semantics: no cross-endpoint adoption.
+    let takeover = dev_takeover_requested();
+    let suppressed = background_launch_suppressed();
+    let mut replacing: Option<(u32, String)> = None;
+
     if let Some(found) =
         discover_reachable_daemon_in(discovery_dir, &opts.endpoint, !opts.endpoint_explicit)
     {
-        return report_adoption(&opts, &found);
+        let installed = (!suppressed).then(|| {
+            installed_daemon_version_in(
+                agent_buddy_protocol::config_env,
+                query_daemon_binary_version,
+            )
+        });
+        if !suppressed
+            && should_replace_running_daemon(
+                installed.as_ref().and_then(|v| v.as_deref()),
+                &found.pong.version,
+                takeover,
+            )
+        {
+            replacing = Some((found.pong.pid, found.pong.version.clone()));
+        } else {
+            return report_adoption(&opts, &found);
+        }
     }
 
-    // No live companion anywhere we can see. Only now does auto-start policy
-    // apply: a suppressed/headless host is a no-op, never a spawn.
-    if background_launch_suppressed() {
+    // No live companion anywhere we can see (or we are upgrading an older one).
+    // Only now does auto-start policy apply: a suppressed/headless host is a no-op.
+    if suppressed {
         if opts.json {
             println!(
                 "{}",
@@ -1699,11 +1840,21 @@ fn run_ensure_in(discovery_dir: &std::path::Path, opts: EnsureOptions) -> i32 {
         return 0;
     }
 
-    if let Some(owner) = live_desktop_owner(discovery_dir) {
+    if replacing.is_none()
+        && let Some(owner) = live_desktop_owner(discovery_dir)
+    {
         if opts.endpoint_explicit && owner.endpoint != opts.endpoint {
             return report_endpoint_conflict(&opts, &owner);
         }
-        return report_adoption(&opts, &owner);
+        let installed = installed_daemon_version_in(
+            agent_buddy_protocol::config_env,
+            query_daemon_binary_version,
+        );
+        if should_replace_running_daemon(installed.as_deref(), &owner.pong.version, takeover) {
+            replacing = Some((owner.pong.pid, owner.pong.version.clone()));
+        } else {
+            return report_adoption(&opts, &owner);
+        }
     }
     let daemon_bin = resolve_daemon_binary_path();
     let mut cmd = std::process::Command::new(&daemon_bin);
@@ -1745,25 +1896,35 @@ fn run_ensure_in(discovery_dir: &std::path::Path, opts: EnsureOptions) -> i32 {
         return 1;
     }
 
-    let deadline = std::time::Instant::now() + Duration::from_millis(2_000);
+    let wait_budget = if replacing.is_some() {
+        Duration::from_millis(4_500)
+    } else {
+        Duration::from_millis(2_000)
+    };
+    let deadline = std::time::Instant::now() + wait_budget;
     while std::time::Instant::now() < deadline {
         let probe = BuddyClient::try_connect_to(&opts.endpoint);
         if probe.is_connected()
             && let Some(pong) = probe.ping(Duration::from_millis(120))
+            && replacing
+                .as_ref()
+                .is_none_or(|(old_pid, _)| pong.pid != *old_pid)
         {
             if opts.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "running": true,
-                        "adopted": false,
-                        "pid": pong.pid,
-                        "version": pong.version,
-                        "http_addr": pong.http_addr,
-                        "endpoint": opts.endpoint,
-                    }))
-                    .unwrap()
-                );
+                let mut out = json!({
+                    "running": true,
+                    "adopted": false,
+                    "pid": pong.pid,
+                    "version": pong.version,
+                    "http_addr": pong.http_addr,
+                    "endpoint": opts.endpoint,
+                });
+                if let Some((old_pid, old_ver)) = replacing {
+                    out["upgraded"] = json!(true);
+                    out["replaced_pid"] = json!(old_pid);
+                    out["replaced_version"] = json!(old_ver);
+                }
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
             }
             return 0;
         }
@@ -1771,6 +1932,7 @@ fn run_ensure_in(discovery_dir: &std::path::Path, opts: EnsureOptions) -> i32 {
     }
 
     if opts.endpoint_explicit
+        && replacing.is_none()
         && let Some(owner) = live_desktop_owner(discovery_dir)
     {
         return report_endpoint_conflict(&opts, &owner);
@@ -1797,18 +1959,54 @@ fn run_guardian_supervisor(opts: DaemonOptions, _bin_name: &str) -> i32 {
         return 0;
     }
     let dir = agent_buddy_protocol::resolve_runtime_dir();
-    if live_desktop_owner(&dir).is_some() {
-        return 0;
-    }
-    let _desktop_guardian = match DesktopLease::acquire(Owner::Guardian, &dir) {
-        Ok(lease) => lease,
-        Err(err) if err.kind() == io::ErrorKind::WouldBlock => return 0,
-        Err(err) => {
-            eprintln!("cannot elect desktop guardian: {err}");
-            return 1;
+    let takeover = dev_takeover_requested();
+    let mut upgrading = false;
+    if let Some(existing) = live_desktop_owner(&dir) {
+        match compare_daemon_versions(DAEMON_VERSION, &existing.pong.version) {
+            Some(std::cmp::Ordering::Less) => {
+                return sidecarkit::EXIT_EVICTED;
+            }
+            Some(std::cmp::Ordering::Greater) => {
+                upgrading = true;
+                let _ = request_sidecar_eviction_for_endpoint(
+                    &existing.endpoint,
+                    &dir,
+                    eviction_reason_for_peer(&existing.pong.version),
+                );
+            }
+            Some(std::cmp::Ordering::Equal) if takeover => {
+                upgrading = true;
+                let _ = request_sidecar_eviction_for_endpoint(
+                    &existing.endpoint,
+                    &dir,
+                    eviction_reason_for_peer(&existing.pong.version),
+                );
+            }
+            _ => return 0,
         }
+    }
+    let guardian_lease_budget = if upgrading {
+        Duration::from_millis(3_500)
+    } else {
+        Duration::from_millis(100)
     };
-    let Some(_guardian_lock) = try_acquire_guardian_lock(&opts.endpoint) else {
+    let _desktop_guardian =
+        match acquire_desktop_lease_with_retry(Owner::Guardian, &dir, guardian_lease_budget) {
+            Ok(lease) => lease,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return 0,
+            Err(err) => {
+                eprintln!("cannot elect desktop guardian: {err}");
+                return 1;
+            }
+        };
+    let guardian_lock_budget = if upgrading {
+        Duration::from_millis(1_500)
+    } else {
+        Duration::from_millis(0)
+    };
+    let Some(_guardian_lock) =
+        try_acquire_guardian_lock_with_retry(&opts.endpoint, guardian_lock_budget)
+    else {
         return 0;
     };
 
@@ -1832,6 +2030,8 @@ fn run_guardian_supervisor(opts: DaemonOptions, _bin_name: &str) -> i32 {
     }
 
     let endpoint = opts.endpoint;
+    let stop_endpoint = endpoint.clone();
+    let health_endpoint = endpoint;
     sidecarkit::Guardian::supervise(resolve_daemon_binary_path(), args)
         .config(sidecarkit::GuardianConfig {
             initial_backoff: Duration::from_millis(250),
@@ -1840,9 +2040,15 @@ fn run_guardian_supervisor(opts: DaemonOptions, _bin_name: &str) -> i32 {
             max_rapid_restarts: 5,
             rapid_window: Duration::from_secs(60),
         })
-        .stop_when(background_launch_suppressed)
+        .stop_when(move || {
+            background_launch_suppressed()
+                || probe_daemon(&stop_endpoint).is_some_and(|p| {
+                    compare_daemon_versions(DAEMON_VERSION, &p.version)
+                        == Some(std::cmp::Ordering::Less)
+                })
+        })
         .health_check(Duration::from_secs(2), 3, move || {
-            let hc = BuddyClient::try_connect_to(&endpoint);
+            let hc = BuddyClient::try_connect_to(&health_endpoint);
             hc.is_connected() && hc.ping(Duration::from_millis(250)).is_some()
         })
         .run()
@@ -1873,31 +2079,34 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
 
     let use_headless = should_use_headless_renderer(opts.headless);
     let dir = agent_buddy_protocol::resolve_runtime_dir();
-    let _desktop_owner = if use_headless {
+    let takeover = dev_takeover_requested();
+    let evict_candidate = if use_headless {
         None
+    } else if let Some(existing) = live_desktop_owner(&dir) {
+        match compare_daemon_versions(DAEMON_VERSION, &existing.pong.version) {
+            Some(std::cmp::Ordering::Less) => {
+                eprintln!(
+                    "{bin_name}: newer desktop companion v{} already running at {} (pid {}); yielding",
+                    existing.pong.version, existing.endpoint, existing.pong.pid
+                );
+                return sidecarkit::EXIT_EVICTED;
+            }
+            Some(std::cmp::Ordering::Greater) => Some(existing),
+            Some(std::cmp::Ordering::Equal) if takeover => Some(existing),
+            _ => {
+                eprintln!(
+                    "{bin_name}: desktop companion already running at {} (pid {})",
+                    existing.endpoint, existing.pong.pid
+                );
+                return if probe_daemon(&opts.endpoint).is_some() {
+                    0
+                } else {
+                    sidecarkit::EXIT_CONFIG_ERROR
+                };
+            }
+        }
     } else {
-        if let Some(existing) = live_desktop_owner(&dir) {
-            eprintln!(
-                "{bin_name}: desktop companion already running at {} (pid {})",
-                existing.endpoint, existing.pong.pid
-            );
-            return if probe_daemon(&opts.endpoint).is_some() {
-                0
-            } else {
-                sidecarkit::EXIT_CONFIG_ERROR
-            };
-        }
-        match DesktopLease::acquire(Owner::Worker, &dir) {
-            Ok(lease) => Some(lease),
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                eprintln!("{bin_name}: another process owns the desktop companion");
-                return 0;
-            }
-            Err(err) => {
-                eprintln!("{bin_name}: cannot elect desktop owner: {err}");
-                return 1;
-            }
-        }
+        None
     };
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -1917,8 +2126,12 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
         sidecarkit::Sidecar::new(&service, DAEMON_VERSION, PROTOCOL_VERSION)
             // Never let the lifecycle library interpret AGENT_BUDDY_ENDPOINT as
             // *its* socket: its Unix election legitimately cleans up that socket.
-            .env_prefix(format!("{}_CONTROL", service.replace('-', "_").to_ascii_uppercase()))
+            .env_prefix(format!(
+                "{}_CONTROL",
+                service.replace('-', "_").to_ascii_uppercase()
+            ))
             .runtime_dir(agent_buddy_protocol::resolve_runtime_dir())
+            .policy(daemon_election_policy())
             .run_async(|ctx| async move {
                 // Sidecarkit 0.3 may invoke the callback with no lease if its
                 // control plane failed. A detached, unmanageable worker is not OK.
@@ -1926,35 +2139,116 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                     eprintln!("{bin_name}: sidecar election or control listener failed; not serving");
                     return sidecarkit::EXIT_CONFIG_ERROR;
                 }
-                let _lock_guard = match acquire_or_adopt(&opts.endpoint) {
-                    Ok(LockAcquisition::Acquired(guard)) => guard,
-                    Ok(LockAcquisition::Adopted(pong)) => {
-                        tracing::info!(
-                            "adopted existing agent-buddy-daemon pid={} version={} http_addr={:?} at {}",
-                            pong.pid,
-                            pong.version,
-                            pong.http_addr,
-                            opts.endpoint
-                        );
-                        return 0;
-                    }
-                    Err(err) => {
-                        eprintln!("{bin_name}: failed to acquire daemon lock: {err}");
-                        return 1;
+
+                let evicted_peer = ctx.evicted_peer().cloned();
+                if evicted_peer.is_none()
+                    && let Some(ref candidate) = evict_candidate
+                    && candidate.endpoint != opts.endpoint
+                {
+                    let _ = request_sidecar_eviction_for_endpoint(
+                        &candidate.endpoint,
+                        &dir,
+                        eviction_reason_for_peer(&candidate.pong.version),
+                    );
+                }
+
+                let upgrading = evicted_peer.is_some() || evict_candidate.is_some();
+                let evicted_pid = evicted_peer
+                    .as_ref()
+                    .map(|p| p.pid)
+                    .or_else(|| evict_candidate.as_ref().map(|c| c.pong.pid));
+
+                let _desktop_owner = if use_headless {
+                    None
+                } else {
+                    let budget = if upgrading {
+                        Duration::from_millis(2_500)
+                    } else {
+                        Duration::from_millis(150)
+                    };
+                    match acquire_desktop_lease_with_retry(Owner::Worker, &dir, budget) {
+                        Ok(lease) => Some(lease),
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            let terminated_older = if let Some(stale) = live_desktop_owner(&dir)
+                                && stale.pong.pid != std::process::id()
+                                && should_replace_running_daemon(
+                                    Some(DAEMON_VERSION),
+                                    &stale.pong.version,
+                                    takeover,
+                                ) {
+                                let _ = sidecarkit::terminate_process_tree(stale.pong.pid);
+                                true
+                            } else {
+                                false
+                            };
+                            if terminated_older {
+                                match acquire_desktop_lease_with_retry(
+                                    Owner::Worker,
+                                    &dir,
+                                    Duration::from_millis(2_000),
+                                ) {
+                                    Ok(lease) => Some(lease),
+                                    Err(err2) if err2.kind() == io::ErrorKind::WouldBlock => {
+                                        eprintln!(
+                                            "{bin_name}: another process owns the desktop companion"
+                                        );
+                                        return 0;
+                                    }
+                                    Err(err2) => {
+                                        eprintln!("{bin_name}: cannot elect desktop owner: {err2}");
+                                        return 1;
+                                    }
+                                }
+                            } else {
+                                eprintln!(
+                                    "{bin_name}: another process owns the desktop companion"
+                                );
+                                return 0;
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("{bin_name}: cannot elect desktop owner: {err}");
+                            return 1;
+                        }
                     }
                 };
+
+                let _lock_guard =
+                    match acquire_or_adopt_for_daemon(&opts.endpoint, evicted_pid, upgrading) {
+                        Ok(LockAcquisition::Acquired(guard)) => guard,
+                        Ok(LockAcquisition::Adopted(pong)) => {
+                            tracing::info!(
+                                "adopted existing agent-buddy-daemon pid={} version={} http_addr={:?} at {}",
+                                pong.pid,
+                                pong.version,
+                                pong.http_addr,
+                                opts.endpoint
+                            );
+                            return 0;
+                        }
+                        Err(err) => {
+                            eprintln!("{bin_name}: failed to acquire daemon lock: {err}");
+                            return 1;
+                        }
+                    };
 
                 let mut endpoints = vec![opts.endpoint.clone()];
                 let mut alias_locks = Vec::new();
                 if !use_headless {
-                    for alias in public_endpoints().into_iter().filter(|alias| *alias != opts.endpoint) {
-                        match acquire_or_adopt(&alias) {
+                    for alias in public_endpoints()
+                        .into_iter()
+                        .filter(|alias| *alias != opts.endpoint)
+                    {
+                        match acquire_or_adopt_for_daemon(&alias, evicted_pid, upgrading) {
                             Ok(LockAcquisition::Acquired(guard)) => {
                                 alias_locks.push(guard);
                                 endpoints.push(alias);
                             }
                             Ok(LockAcquisition::Adopted(_)) => return 0,
-                            Err(err) => { eprintln!("{bin_name}: cannot claim desktop endpoint {alias}: {err}"); return 1; }
+                            Err(err) => {
+                                eprintln!("{bin_name}: cannot claim desktop endpoint {alias}: {err}");
+                                return 1;
+                            }
                         }
                     }
                 }
@@ -2054,7 +2348,10 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                 let _ = shutdown_tx.send(true);
                 let _ = tick_task.await;
                 while ipc_tasks.join_next().await.is_some() {}
+                drop(_disc_guard);
                 drop(alias_locks);
+                drop(_lock_guard);
+                drop(_desktop_owner);
                 exit_code
             }),
     )
@@ -3476,5 +3773,156 @@ mod tests {
         let _ = shutdown_tx.send(true);
         let _ = ipc_task.await;
         std::fs::remove_dir_all(&disc_dir).unwrap();
+    }
+
+    #[test]
+    fn version_arbitration_and_replace_policy() {
+        use std::cmp::Ordering;
+
+        assert_eq!(
+            compare_daemon_versions("0.4.0", "0.3.0"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_daemon_versions("0.3.0", "0.3.0"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_daemon_versions("0.2.9", "0.3.0"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(compare_daemon_versions("invalid", "0.3.0"), None);
+
+        assert!(should_replace_running_daemon(Some("0.4.0"), "0.3.0", false));
+        assert!(!should_replace_running_daemon(
+            Some("0.3.0"),
+            "0.3.0",
+            false
+        ));
+        assert!(!should_replace_running_daemon(
+            Some("0.2.0"),
+            "0.3.0",
+            false
+        ));
+        assert!(!should_replace_running_daemon(None, "0.3.0", false));
+        assert!(should_replace_running_daemon(Some("0.3.0"), "0.3.0", true));
+        assert!(should_replace_running_daemon(None, "0.3.0", true));
+
+        let policy = daemon_election_policy();
+        assert!(policy.force_kill_on_timeout);
+    }
+
+    #[test]
+    fn desktop_lease_retry_succeeds_after_holder_drops() {
+        let scope = format!("buddy-retry-{}", std::process::id());
+        let dir = std::env::temp_dir().join(&scope);
+        let _ = std::fs::remove_dir_all(&dir);
+        let scope_holder = scope.clone();
+        let dir_holder = dir.clone();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let lease = DesktopLease::claim_with_retry(
+                &scope_holder,
+                Owner::Worker,
+                &dir_holder,
+                Duration::from_millis(50),
+            )
+            .unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(120));
+            drop(lease);
+        });
+        rx.recv().unwrap();
+
+        let acquired = DesktopLease::claim_with_retry(
+            &scope,
+            Owner::Worker,
+            &dir,
+            Duration::from_millis(1_000),
+        )
+        .expect("retry should succeed once holder drops lease");
+        drop(acquired);
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sidecar_higher_version_evicts_lower_version_with_exit_evicted() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-evict-test-{}-{}",
+            std::process::id(),
+            crate::ipc::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let service = format!("buddy-evict-{}", std::process::id());
+        let dir_old = dir.clone();
+        let svc_old = service.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+
+        let old_handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(
+                sidecarkit::Sidecar::new(&svc_old, "0.3.0", PROTOCOL_VERSION)
+                    .env_prefix("BUDDY_EVICT_TEST_CONTROL")
+                    .runtime_dir(dir_old)
+                    .policy(daemon_election_policy())
+                    .run_async(|ctx| async move {
+                        assert!(ctx.lease().is_some());
+                        ready_tx.send(()).unwrap();
+                        let _ = ctx.shutdown().await;
+                        ctx.recommended_exit_code()
+                    }),
+            )
+        });
+        ready_rx.recv().unwrap();
+
+        let policy = daemon_election_policy();
+        let dir_new = dir.clone();
+        let dir_for_lower = dir.clone();
+        let svc_new = service.clone();
+        let svc_for_lower = service;
+        let rt_new = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let new_exit = rt_new.block_on(
+            sidecarkit::Sidecar::new(&svc_new, "0.4.0", PROTOCOL_VERSION)
+                .env_prefix("BUDDY_EVICT_TEST_CONTROL")
+                .runtime_dir(dir_new)
+                .policy(policy.clone())
+                .run_async(|ctx| async move {
+                    let evicted = ctx.evicted_peer().expect("0.4.0 must evict 0.3.0");
+                    assert_eq!(evicted.version, semver::Version::new(0, 3, 0));
+
+                    // Lower version 0.2.0 must yield immediately with EXIT_EVICTED (42).
+                    let lower_exit = std::thread::spawn(move || {
+                        let rt_low = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .unwrap();
+                        rt_low.block_on(
+                            sidecarkit::Sidecar::new(&svc_for_lower, "0.2.0", PROTOCOL_VERSION)
+                                .env_prefix("BUDDY_EVICT_TEST_CONTROL")
+                                .runtime_dir(dir_for_lower)
+                                .policy(daemon_election_policy())
+                                .run_async(|_| async move { 0 }),
+                        )
+                    })
+                    .join()
+                    .unwrap();
+                    assert_eq!(lower_exit, sidecarkit::EXIT_EVICTED);
+                    0
+                }),
+        );
+        assert_eq!(new_exit, 0);
+        let old_exit = old_handle.join().unwrap();
+        assert_eq!(old_exit, sidecarkit::EXIT_EVICTED);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
