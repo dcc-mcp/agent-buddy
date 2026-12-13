@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -12,26 +14,90 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  release-please:
+    name: Release Please (version PR & tag)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+      version: ${{ steps.rp.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: rp
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+          target-branch: main
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  resolve:
+    name: Resolve release tag
+    needs: [release-please]
+    if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      from_release_please: ${{ steps.plan.outputs.from_release_please }}
+    steps:
+      - name: Determine release target
+        id: plan
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RP_CREATED: ${{ needs.release-please.outputs.release_created }}
+          RP_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          should_release="false"
+          tag=""
+          from_release_please="false"
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            should_release="true"
+            tag="${INPUT_TAG}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            should_release="true"
+            tag="${GITHUB_REF_NAME}"
+          elif [ "${RP_CREATED}" = "true" ] && [ -n "${RP_TAG}" ]; then
+            should_release="true"
+            tag="${RP_TAG}"
+            from_release_please="true"
+          fi
+
+          {
+            echo "should_release=${should_release}"
+            echo "tag=${tag}"
+            echo "from_release_please=${from_release_please}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Release plan: should_release=${should_release} tag=${tag} from_release_please=${from_release_please}"
+
   verify:
+    needs: [resolve]
+    if: needs.resolve.outputs.should_release == 'true'
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
     with:
-      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      ref: refs/tags/${{ needs.resolve.outputs.tag }}
 
   portable-sdks:
     name: Package installable Python and Node SDKs
+    needs: [resolve]
+    if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -40,7 +106,7 @@ jobs:
           node-version: '22'
       - name: Build and install the packed SDKs as a downstream consumer
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           python scripts/check_release.py --tag "$TAG"
           mkdir -p dist
@@ -62,6 +128,8 @@ jobs:
 
   build-targets:
     name: Build (${{ matrix.target }})
+    needs: [resolve]
+    if: needs.resolve.outputs.should_release == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -95,7 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -114,8 +182,8 @@ jobs:
           CLI_ASSET: ${{ matrix.cli_asset }}
           BIN_EXT: ${{ matrix.ext }}
           ARCHIVE_EXT: ${{ matrix.archive_ext }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ github.event.inputs.tag }}
+          GITHUB_REF_NAME: ${{ needs.resolve.outputs.tag }}
+          INPUT_TAG: ${{ needs.resolve.outputs.tag }}
           REPO: ${{ github.repository }}
         run: vx just package-release
 
@@ -126,7 +194,8 @@ jobs:
 
   macos-universal2:
     name: Build macOS universal2 sidecar
-    needs: build-targets
+    needs: [resolve, build-targets]
+    if: needs.resolve.outputs.should_release == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -153,14 +222,15 @@ jobs:
 
   crates-publish:
     name: Publish SDK & Daemon to crates.io
-    needs: [verify, macos-universal2, portable-sdks]
+    needs: [resolve, verify, macos-universal2, portable-sdks]
+    if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     env:
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -208,8 +278,8 @@ jobs:
   pypi:
     name: Publish Python SDK via PyPI Trusted Publishing
     # Enable ONLY after the owning organization verifies the package and registers this publisher.
-    if: github.repository == 'dcc-mcp/agent-buddy' && vars.PYPI_TRUSTED_PUBLISHING == 'true' && github.ref_type == 'tag' && (!inputs.tag || inputs.tag == github.ref_name)
-    needs: [portable-sdks, publish]
+    if: needs.resolve.outputs.should_release == 'true' && github.repository == 'dcc-mcp/agent-buddy' && vars.PYPI_TRUSTED_PUBLISHING == 'true' && (needs.resolve.outputs.from_release_please == 'true' || (github.ref_type == 'tag' && (!inputs.tag || inputs.tag == github.ref_name)))
+    needs: [resolve, portable-sdks, publish]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -221,7 +291,7 @@ jobs:
           path: sdk-artifacts
       - name: Select only the tested Python distributions for this tag
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           mkdir python-dist
           cp "sdk-artifacts/agent_buddy-${TAG#v}-py3-none-any.whl" "sdk-artifacts/agent_buddy-${TAG#v}.tar.gz" python-dist/
@@ -231,7 +301,8 @@ jobs:
 
   publish:
     name: Checksums, Minisign & GitHub Release
-    needs: crates-publish
+    needs: [resolve, crates-publish]
+    if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -277,15 +348,16 @@ jobs:
       - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: DCC Buddy ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ needs.resolve.outputs.tag }}
+          name: DCC Buddy ${{ needs.resolve.outputs.tag }}
           files: artifacts/*
           fail_on_unmatched_files: true
           draft: false
+          append_body: ${{ needs.resolve.outputs.from_release_please == 'true' }}
           body: |
             DCC Buddy speaks protocol v2. Download the archive for your OS, verify its SHA-256, then run `agent-buddy daemon --headless` and `agent-buddy status --json` from a second terminal.
 
             The Python wheel and npm tarball below install directly with `pip` and `npm`. Rust packages are `agent-buddy-client`, `agent-buddy-protocol`, and `agent-buddy-daemon`; C++ headers are in the source tag.
 
-            See the [installation and migration guide](https://github.com/${{ github.repository }}/blob/${{ inputs.tag || github.ref_name }}/README.md) for old Windows pipe names and the distinction between native IPC writes and read-only HTTP.
-          generate_release_notes: true
+            See the [installation and migration guide](https://github.com/${{ github.repository }}/blob/${{ needs.resolve.outputs.tag }}/README.md) for old Windows pipe names and the distinction between native IPC writes and read-only HTTP.
+          generate_release_notes: ${{ needs.resolve.outputs.from_release_please != 'true' }}
