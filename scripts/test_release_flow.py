@@ -41,7 +41,7 @@ class Fixture:
 
     def publish(self, release_id):
         self.writes.append("publish")
-        assert len(self.remote) == 43
+        assert len(self.remote) == self.expected
         self.release["draft"] = False
         self.tag = self.release["target_commitish"]
         return self.release
@@ -122,12 +122,13 @@ class DraftTest(unittest.TestCase):
         self.names = flow.required_assets(TAG)
         self.gh = Fixture()
         self.names |= {name + ".sha256" for name in self.names} | {"SHA256SUMS.txt"}
+        self.gh.expected = len(self.names)
         for name in self.names:
             (self.path / name).write_text(name, encoding="utf-8")
 
     def test_draft_publishes_only_after_uploaded_digest_readback(self):
         flow.publish_draft(self.gh, TAG, A, "10", self.path)
-        self.assertEqual(self.gh.writes, ["upload"] * 43 + ["publish"])
+        self.assertEqual(self.gh.writes, ["upload"] * self.gh.expected + ["publish"])
 
     def test_missing_windows_payload_does_not_mutate_draft(self):
         (self.path / "agent-buddy-daemon-windows-x86_64.exe").unlink()
@@ -148,7 +149,7 @@ class DraftTest(unittest.TestCase):
             "name": path.name, "state": "uploaded", "digest": flow.digest(path),
         }
         flow.publish_draft(self.gh, TAG, A, "10", self.path)
-        self.assertEqual(self.gh.writes, ["upload"] * 42 + ["publish"])
+        self.assertEqual(self.gh.writes, ["upload"] * (self.gh.expected - 1) + ["publish"])
 
     def test_mismatched_tag_prevents_uploads(self):
         self.gh.tag = B

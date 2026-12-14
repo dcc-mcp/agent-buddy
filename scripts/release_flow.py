@@ -139,6 +139,11 @@ def required_assets(tag):
     }
     for target, (suffix, archive_ext) in TARGETS.items():
         names.update({
+            # Canonical distribution consumed by Core's component installer.
+            f"dcc-buddy-{version}-{target}.{archive_ext}",
+            f"dcc-buddy-install-manifest-{target}.json",
+            # Legacy distribution retained for self-update clients that
+            # resolve the agent-buddy archive name verbatim.
             f"agent-buddy-{version}-{target}.{archive_ext}",
             f"agent-buddy-install-manifest-{target}.json",
             f"agent-buddy-daemon-{suffix}",

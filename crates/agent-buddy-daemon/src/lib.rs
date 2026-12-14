@@ -849,12 +849,15 @@ fn express_target(opts: &EmitOptions) -> Option<agent_buddy_protocol::TargetRef>
 pub fn manifest_json() -> serde_json::Value {
     json!({
         "schema_version": 1,
-        "name": "agent-buddy",
+        // Canonical companion identity required by Core's `components status` /
+        // `components ensure dcc-buddy` contract probe. Crate, SDK and package
+        // names intentionally stay `agent-buddy` for backward compatibility.
+        "name": "dcc-buddy",
         "display_name": "DCC Buddy",
         "version": DAEMON_VERSION,
         "protocol_version": PROTOCOL_VERSION,
         "daemon": {
-            "binary": "agent-buddy-daemon",
+            "binary": "dcc-buddy-daemon",
             "default_endpoint": DEFAULT_ENDPOINT,
         },
         "enums": {
@@ -2588,9 +2591,9 @@ mod tests {
 
         let m = manifest_json();
         assert_eq!(m["schema_version"], 1);
-        assert_eq!(m["name"], "agent-buddy");
+        assert_eq!(m["name"], "dcc-buddy");
         assert_eq!(m["protocol_version"], 2);
-        assert_eq!(m["daemon"]["binary"], "agent-buddy-daemon");
+        assert_eq!(m["daemon"]["binary"], "dcc-buddy-daemon");
         assert_eq!(m["enums"]["status"], json!(BuddyStatus::value_names()));
         assert_eq!(m["enums"]["role"], json!(BuddyRole::value_names()));
         assert_eq!(m["session_binding"]["status_flag"], "--target");
