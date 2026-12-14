@@ -65,13 +65,15 @@ class ReleaseContract(unittest.TestCase):
                            CLI_ASSET='agent-buddy-test' + ext, DAEMON_ASSET='agent-buddy-daemon-test' + ext)
                 subprocess.run([sys.executable, str(PACKAGER)], cwd=root, env=env, check=True)
                 dist = root / 'dist'
-                manifest = json.loads((dist / f'agent-buddy-install-manifest-{target}.json').read_bytes())
+                # Core's `components ensure dcc-buddy` consumes the canonical
+                # dcc-buddy manifest, archive and daemon executable.
+                manifest = json.loads((dist / f'dcc-buddy-install-manifest-{target}.json').read_bytes())
                 self.assertEqual((manifest['name'], manifest['version'], manifest['target']),
-                                 ('agent-buddy', version, target))
-                filename = f'agent-buddy-{version}-{target}.{archive}'
+                                 ('dcc-buddy', version, target))
+                filename = f'dcc-buddy-{version}-{target}.{archive}'
                 asset = manifest['asset']
                 self.assertEqual(asset['name'], filename)
-                self.assertEqual(asset['url'], f'https://github.com/dcc-mcp/agent-buddy/releases/download/{tag}/{filename}')
+                self.assertEqual(asset['url'], f'https://github.com/dcc-mcp/dcc-buddy/releases/download/{tag}/{filename}')
                 self.assertEqual(asset['sha256'], hashlib.sha256((dist / filename).read_bytes()).hexdigest())
                 if archive == 'zip':
                     with zipfile.ZipFile(dist / filename) as packed:
@@ -84,6 +86,8 @@ class ReleaseContract(unittest.TestCase):
                 expected = [
                     'agent-buddy' + ext,
                     'agent-buddy-daemon' + ext,
+                    'dcc-buddy' + ext,
+                    'dcc-buddy-daemon' + ext,
                     'README.md',
                     'LICENSE',
                     'assets/skins/example.json',
@@ -99,9 +103,16 @@ class ReleaseContract(unittest.TestCase):
                             path = f'dcc-buddy-motion/{profile}/{key}.webp'
                             expected.append(path)
                             self.assertEqual(hashes[path], entry['sha256'])
-                    self.assertEqual(len(expected), 39)
+                    self.assertEqual(len(expected), 41)
                 self.assertCountEqual(names, expected)
                 self.assertEqual(hashes, {f['path']: f['sha256'] for f in manifest['install']['files']})
+
+                # The legacy agent-buddy distribution is still published for
+                # self-update clients and carries the same install plan.
+                legacy = json.loads((dist / f'agent-buddy-install-manifest-{target}.json').read_bytes())
+                self.assertEqual(legacy['name'], 'agent-buddy')
+                self.assertEqual(legacy['asset']['name'], f'agent-buddy-{version}-{target}.{archive}')
+                self.assertEqual(legacy['install'], manifest['install'])
 
     def test_skill_frontmatter_parser_matches_yaml_mapping_precedence(self):
         spoofed = (
