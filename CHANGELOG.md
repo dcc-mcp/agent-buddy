@@ -18,6 +18,84 @@
 - **SDK coverage:** Node and C++ gained the previously missing typed helpers (`emitInteraction`, `focus`, `spotlight`, `express`, `say`); C++ also gained an `InteractionPhase` enum.
 - **Schemas:** [`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) and [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json) document both contracts. See [Build your own companion](docs/EXTENSIBILITY.md).
 
+## [0.3.5](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.4...v0.3.5) (2026-12-14)
+
+
+### Features
+
+* add connection-owned sync emission ([5da8cd3](https://github.com/dcc-mcp/agent-buddy/commit/5da8cd3de22ab2bedff919db19a17e0b89a23c12))
+* anchor tool companions outside native windows ([1c46d8c](https://github.com/dcc-mcp/agent-buddy/commit/1c46d8c0154730cf6d18e86e89a3a1fdc1c8abf1))
+* animate contextual rest and single capture sweeps ([498c695](https://github.com/dcc-mcp/agent-buddy/commit/498c6955b362053b0dcd1235ff675169463aed99))
+* animate DCC Buddy portraits and typed tool activity ([8fc8144](https://github.com/dcc-mcp/agent-buddy/commit/8fc8144bb30a6923f81536efe5e5edd71e1a75fc))
+* animate DCC Buddy portraits and typed tool activity ([5d0bc57](https://github.com/dcc-mcp/agent-buddy/commit/5d0bc57c6cc3babad8214fd87d341bb6582af2bd))
+* animate DCC Buddy with the illustrated cast and Xiao C variants ([491b693](https://github.com/dcc-mcp/agent-buddy/commit/491b693dbd755ab52d149a503cd284a4c1241a51))
+* animate DCC Buddy with the illustrated cast and Xiao C variants ([44134f7](https://github.com/dcc-mcp/agent-buddy/commit/44134f7cf0ff7a26e754f50863baf63d806dfe87))
+* **cli:** document emit enums and expose CUA session binding ([adf7f21](https://github.com/dcc-mcp/agent-buddy/commit/adf7f21bb6b4ded68dc444ca72129feb53bf16b1))
+* companion expressions, work-semantic gestures, facing, open skins and demo tooling ([881c014](https://github.com/dcc-mcp/agent-buddy/commit/881c0141f0feefc5e847fec1e43ffc2ee80fa708))
+* companion expressions, work-semantic gestures, facing/aim, open skins, demo tooling ([2fda66a](https://github.com/dcc-mcp/agent-buddy/commit/2fda66a984e3108090a3fba397127f963831de02))
+* pass dispatched agent identity to DCC workers ([b135b94](https://github.com/dcc-mcp/agent-buddy/commit/b135b94a927531ff6c664070b0362d558c82ebf0))
+* scope native actor work to its IPC connection ([4204206](https://github.com/dcc-mcp/agent-buddy/commit/42042063d32da9af69f3f4ffbb28f880b769d429))
+* ship studio companions and character motion presets ([221828e](https://github.com/dcc-mcp/agent-buddy/commit/221828e586ba984a2ddfac3217d78b8498967457))
+* ship studio companions and character motion presets ([049de46](https://github.com/dcc-mcp/agent-buddy/commit/049de46ff7c30bd4070b2f658629e42d0b8fb1ad))
+* show when the daemon needs a restart ([76ebca7](https://github.com/dcc-mcp/agent-buddy/commit/76ebca7d16b56d4639954738ac46ca399af812e1))
+* show when the daemon needs a restart ([424d31a](https://github.com/dcc-mcp/agent-buddy/commit/424d31ac184f925be28ab06cf60a3dd4ce74a1c0))
+* **update:** add dcc-mcp-update-policy/v1 async self-update and paired skill sync ([#33](https://github.com/dcc-mcp/agent-buddy/issues/33)) ([41578e3](https://github.com/dcc-mcp/agent-buddy/commit/41578e340217238fdf2e67223b0412db1b53f633))
+
+
+### Bug Fixes
+
+* address re-review cues for aim resolution, beam clipping and cue timing ([c1b649c](https://github.com/dcc-mcp/agent-buddy/commit/c1b649c9efad89e9f972bf9f381c006928cb91ed))
+* avoid active input visuals while waiting ([fe2f75a](https://github.com/dcc-mcp/agent-buddy/commit/fe2f75a5ce23ca270312afaec93dd2ef6231955e))
+* carry cue aim coordinate space independently of body placement ([c941248](https://github.com/dcc-mcp/agent-buddy/commit/c9412488f12c3f308382cc87b7baf9df739bd15d))
+* **ci:** build Agent Buddy release drafts from their verified commit ([2ddd427](https://github.com/dcc-mcp/agent-buddy/commit/2ddd4270df2bc0f0b142d7bb85f7b19b4b6e6b98))
+* **ci:** build releases from the verified draft commit ([8fbbac9](https://github.com/dcc-mcp/agent-buddy/commit/8fbbac9c0f9cc5a04f1c3d19da7de5196a3e601f))
+* **ci:** serialize Agent Buddy release and recovery workflows ([f8a3dcc](https://github.com/dcc-mcp/agent-buddy/commit/f8a3dccbcd412c18c9d82b7aae8287b66153273a))
+* **ci:** validate the complete asset inventory before registry writes ([be454ed](https://github.com/dcc-mcp/agent-buddy/commit/be454ed3827eb037abea90c855a10fd49c8f7a7f))
+* **cli:** discover live companion endpoint for ensure and status ([63b6459](https://github.com/dcc-mcp/agent-buddy/commit/63b64597f40e31e2e9f4f539c14b136a617e2b34))
+* **cli:** discover live companion endpoint for ensure and status ([c3096af](https://github.com/dcc-mcp/agent-buddy/commit/c3096af52911f1b800543442b3ef221419b02ba1))
+* **cli:** keep explicit endpoint authoritative for ensure/status ([9449eb8](https://github.com/dcc-mcp/agent-buddy/commit/9449eb83bae315dd94d99f4202c775cccceb970e))
+* **cli:** lock endpoints configured via environment variables ([6a2ca18](https://github.com/dcc-mcp/agent-buddy/commit/6a2ca186be578893fb4ddbebe1050070f3d126b7))
+* **cli:** scope session binding verification to the queried session ([ef0aec1](https://github.com/dcc-mcp/agent-buddy/commit/ef0aec17e33593b09d83dd1ef4b1bbc88b64ce36))
+* **cli:** verify CUA session binding from daemon state and reject out-of-range pid ([e073e47](https://github.com/dcc-mcp/agent-buddy/commit/e073e47240da8eb0e2b1b9007e2f6184b2853058))
+* compare restart hint against the executable a restart launches ([c61d904](https://github.com/dcc-mcp/agent-buddy/commit/c61d9041fe7625ea707d23b5e91d93a90cdb7b1d))
+* **daemon:** enforce single highest-version companion and automatic eviction ([16dbd10](https://github.com/dcc-mcp/agent-buddy/commit/16dbd103af8d9f5bb57412de3b2e3a060b7039ad))
+* **daemon:** enforce single highest-version companion and automatic eviction ([1f66563](https://github.com/dcc-mcp/agent-buddy/commit/1f665637028466b60a3f6c807c62fe98d9d147c3))
+* distinguish pending verification from active work ([1579d2e](https://github.com/dcc-mcp/agent-buddy/commit/1579d2e771dbde08263fe612a28c8da2ef5b1313))
+* isolate actor ownership and recover presentation state ([890a2d2](https://github.com/dcc-mcp/agent-buddy/commit/890a2d2455c1b220850793daba3b22dc497dab2d))
+* **js:** read expected pack version from package.json ([8fdbd2f](https://github.com/dcc-mcp/agent-buddy/commit/8fdbd2f143f3bddbd11264e0a333fb403b77f227))
+* keep passive feedback on the attached window rim ([057a9cb](https://github.com/dcc-mcp/agent-buddy/commit/057a9cb72b90e3a8a2d778390f77fd282f76fed2))
+* label current companion activity and results ([351a64b](https://github.com/dcc-mcp/agent-buddy/commit/351a64bdc1b4355a6c4d8e94f88f3d89ae873784))
+* match CUA target binding when daemon omits app name ([b7496d2](https://github.com/dcc-mcp/agent-buddy/commit/b7496d2000539e132f3855178bb17df4937f9b88))
+* match CUA target binding when daemon omits app name ([1b0aecb](https://github.com/dcc-mcp/agent-buddy/commit/1b0aecb88a1957ca728b5e86e962b5b9bd3bc619))
+* negotiate actor ownership before emitting ([9f9d81f](https://github.com/dcc-mcp/agent-buddy/commit/9f9d81f486b9a072f6255964060557590ed5a4dc))
+* **overlay:** preserve queued clears across capture yield ([361a168](https://github.com/dcc-mcp/agent-buddy/commit/361a168bb1ec45ef67d75412c1692235fb8646e2))
+* present painted Buddy regions in compact native windows ([4179c8d](https://github.com/dcc-mcp/agent-buddy/commit/4179c8db6699d8e61046663c60bada3e3eb19da3))
+* prioritize active input over idle presentation ([69969c5](https://github.com/dcc-mcp/agent-buddy/commit/69969c50e6089647651a68e83171c42fd91f646e))
+* release the Unix desktop lease before closing its handle ([afa6563](https://github.com/dcc-mcp/agent-buddy/commit/afa6563104ca7b8714c0fe96ec14845d1b82d664))
+* **release:** publish canonical dcc-buddy component contract ([#44](https://github.com/dcc-mcp/agent-buddy/issues/44)) ([cc24ce8](https://github.com/dcc-mcp/agent-buddy/commit/cc24ce80d9e450919f6faa48c1891e79df2de0c3))
+* **renderer:** expire arrival notices and preserve companion lifecycle ([5714245](https://github.com/dcc-mcp/agent-buddy/commit/57142458fe7f9221b3c6b8d223cdff8344c614cd))
+* **renderer:** replan on child reveal and preserve terminal ops in compaction ([5460376](https://github.com/dcc-mcp/agent-buddy/commit/546037625e2b624ffebf014badd06c01d8a7e71e))
+* **renderer:** resolve main window HWND from bound PID when HWND is absent or stale ([#25](https://github.com/dcc-mcp/agent-buddy/issues/25)) ([de9b1aa](https://github.com/dcc-mcp/agent-buddy/commit/de9b1aa68173bb30e799546e1c6f39f4cde30553))
+* resolve confirmed re-review findings for cue aim, cues and render state ([60f90ab](https://github.com/dcc-mcp/agent-buddy/commit/60f90ab97b05bc58205e5df84005b843ae247930))
+* retain leased specialists at stable window rim stations ([4e77db7](https://github.com/dcc-mcp/agent-buddy/commit/4e77db71667289b7a8e9bdfab8d2f10a802b42ee))
+* retain window companions and clarify native feedback ([bfa8a18](https://github.com/dcc-mcp/agent-buddy/commit/bfa8a185e401a9e4b6e61ff9badf2f9b49202b24))
+* share one desktop companion and perch on the window rim ([f479d37](https://github.com/dcc-mcp/agent-buddy/commit/f479d37c3e86af28a52fef8ddf0834ccdf97ff7e))
+* simplify cue-only session retention predicate for clippy ([8bdd591](https://github.com/dcc-mcp/agent-buddy/commit/8bdd5912497a351c792f8a8bff4e75648537045a))
+* stabilize discovery test and finalize cue aim space contract ([f4ae291](https://github.com/dcc-mcp/agent-buddy/commit/f4ae2919d569883d3879cfb11da34e285f18e409))
+* use aim-window DPI and gate love eyes on pet gestures ([9526350](https://github.com/dcc-mcp/agent-buddy/commit/9526350ac5b3ccacff0489c6d92e816e3a8cdf97))
+
+
+### Performance Improvements
+
+* **renderer:** adaptive FPS pacing, hot-path rendering speedup, and smart Dynamic Island placement ([0faf4df](https://github.com/dcc-mcp/agent-buddy/commit/0faf4df2b6f7a9703ef44327dfd762c67610354f))
+* **renderer:** adaptive FPS pacing, hot-path rendering speedup, and smart Dynamic Island placement ([7f2eb79](https://github.com/dcc-mcp/agent-buddy/commit/7f2eb79ce372e632ac2ac21e64bd828b22109340))
+
+
+### Documentation
+
+* make official dccmcp CLI the standard install path ([#42](https://github.com/dcc-mcp/agent-buddy/issues/42)) ([c11aa53](https://github.com/dcc-mcp/agent-buddy/commit/c11aa53e03233406eb1a1744a0c071428dc0e8ac))
+* **rfc:** add RFC-0003 virtual stage animations aligned with Studio 0.2.0-rc.1 ([#27](https://github.com/dcc-mcp/agent-buddy/issues/27)) ([6f25f30](https://github.com/dcc-mcp/agent-buddy/commit/6f25f3006ef2de21e79326d2cd8ee70322de2a0b))
+
 ## [0.3.4](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.3...v0.3.4) (2026-12-14)
 
 
