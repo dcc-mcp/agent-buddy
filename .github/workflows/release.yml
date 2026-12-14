@@ -9,15 +9,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag (e.g. v0.3.0)"
+        description: "Existing release draft or tag, repair from main (e.g. v0.3.3)"
         required: true
 
 permissions:
   contents: write
   pull-requests: write
 
+# Main pushes, tag events and repair dispatches must not publish in parallel.
 concurrency:
-  group: release-${{ inputs.tag || github.ref }}
+  group: agent-buddy-release
   cancel-in-progress: false
 
 jobs:
@@ -28,7 +29,7 @@ jobs:
     outputs:
       release_created: ${{ steps.rp.outputs.release_created }}
       tag_name: ${{ steps.rp.outputs.tag_name }}
-      version: ${{ steps.rp.outputs.version }}
+      sha: ${{ steps.rp.outputs.sha }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: rp
@@ -39,46 +40,35 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   resolve:
-    name: Resolve release tag
+    name: Resolve immutable release source
     needs: [release-please]
-    if: always()
+    if: ${{ !cancelled() && (needs.release-please.result == 'success' || needs.release-please.result == 'skipped') }}
     runs-on: ubuntu-latest
+    # Listing unpublished drafts requires push-level repository access.
+    permissions:
+      contents: write
     outputs:
       should_release: ${{ steps.plan.outputs.should_release }}
       tag: ${{ steps.plan.outputs.tag }}
+      sha: ${{ steps.plan.outputs.sha }}
+      release_id: ${{ steps.plan.outputs.release_id }}
       from_release_please: ${{ steps.plan.outputs.from_release_please }}
     steps:
-      - name: Determine release target
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Confirm release draft or tag and resolve the commit
         id: plan
-        shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
           RP_CREATED: ${{ needs.release-please.outputs.release_created }}
           RP_TAG: ${{ needs.release-please.outputs.tag_name }}
-        run: |
-          set -euo pipefail
-          should_release="false"
-          tag=""
-          from_release_please="false"
-
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            should_release="true"
-            tag="${INPUT_TAG}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            should_release="true"
-            tag="${GITHUB_REF_NAME}"
-          elif [ "${RP_CREATED}" = "true" ] && [ -n "${RP_TAG}" ]; then
-            should_release="true"
-            tag="${RP_TAG}"
-            from_release_please="true"
-          fi
-
-          {
-            echo "should_release=${should_release}"
-            echo "tag=${tag}"
-            echo "from_release_please=${from_release_please}"
-          } >> "${GITHUB_OUTPUT}"
-          echo "Release plan: should_release=${should_release} tag=${tag} from_release_please=${from_release_please}"
+          RP_SHA: ${{ needs.release-please.outputs.sha }}
+        run: python scripts/release_flow.py resolve
 
   verify:
     needs: [resolve]
@@ -87,7 +77,7 @@ jobs:
     permissions:
       contents: read
     with:
-      ref: refs/tags/${{ needs.resolve.outputs.tag }}
+      ref: ${{ needs.resolve.outputs.sha }}
 
   portable-sdks:
     name: Package installable Python and Node SDKs
@@ -97,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+          ref: ${{ needs.resolve.outputs.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -163,7 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+          ref: ${{ needs.resolve.outputs.sha }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -191,6 +181,7 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
+          if-no-files-found: error
 
   macos-universal2:
     name: Build macOS universal2 sidecar
@@ -219,10 +210,11 @@ jobs:
         with:
           name: dist-macos-universal2
           path: dist-universal2/*
+          if-no-files-found: error
 
   crates-publish:
     name: Publish SDK & Daemon to crates.io
-    needs: [resolve, verify, macos-universal2, portable-sdks]
+    needs: [resolve, verify, release-artifacts]
     if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     env:
@@ -230,7 +222,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+          ref: ${{ needs.resolve.outputs.sha }}
       - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
         with:
           version: "0.9.38"
@@ -299,28 +291,62 @@ jobs:
         with:
           packages-dir: python-dist/
 
-  publish:
-    name: Checksums, Minisign & GitHub Release
-    needs: [resolve, crates-publish]
+  release-artifacts:
+    name: Verify the complete draft artifact set
+    needs: [resolve, macos-universal2, portable-sdks]
     if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
+          pattern: dist-*
           path: artifacts
           merge-multiple: true
-
       - name: Generate SHA256SUMS.txt and .sha256 sidecars
         shell: bash
         run: |
           cd artifacts
-          rm -f SHA256SUMS.txt *.sha256
+          rm -f SHA256SUMS.txt ./*.sha256
           for f in *; do
             [ -f "$f" ] || continue
             sha256sum "$f" > "${f}.sha256"
           done
-          sha256sum * > SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
 
+      - name: Verify required binaries, manifests, and SDK packages
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: python scripts/release_flow.py verify-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release-assets
+          path: artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Checksums, Minisign & GitHub Release
+    needs: [resolve, crates-publish, release-artifacts]
+    if: needs.resolve.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release-assets
+          path: artifacts
       - name: Sign release artifacts with minisign (if configured)
         env:
           MINISIGN_PRIVATE_KEY: ${{ secrets.MINISIGN_PRIVATE_KEY }}
@@ -345,7 +371,23 @@ jobs:
             rm -f /tmp/minisign.key
           fi
 
-      - name: Upload GitHub Release assets
+      - name: Upload and verify assets before publishing the selected draft
+        if: needs.resolve.outputs.release_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+          RELEASE_ID: ${{ needs.resolve.outputs.release_id }}
+        run: python scripts/release_flow.py publish-draft
+      - name: Recheck standalone tag before writing GitHub Release
+        if: needs.resolve.outputs.release_id == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+        run: python scripts/release_flow.py verify-tag
+      - name: Upload GitHub Release assets for a standalone tag
+        if: needs.resolve.outputs.release_id == ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
@@ -353,7 +395,7 @@ jobs:
           files: artifacts/*
           fail_on_unmatched_files: true
           draft: false
-          append_body: ${{ needs.resolve.outputs.from_release_please == 'true' }}
+          target_commitish: ${{ needs.resolve.outputs.sha }}
           body: |
             DCC Buddy speaks protocol v2. Download the archive for your OS, verify its SHA-256, then run `agent-buddy daemon --headless` and `agent-buddy status --json` from a second terminal.
 
