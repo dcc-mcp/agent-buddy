@@ -9,6 +9,35 @@ DCC Buddy is a desktop pet overlay and local status service. A worker sends sess
 
 The executable, packages, repository and IPC service keep their existing `agent-buddy` identifiers. The Studio features below require this source revision or a build that includes them. Check `agent-buddy manifest` for `enums.tool_kind`.
 
+## Install
+
+The official `dccmcp` CLI is the standard way to install and enable DCC Buddy on all platforms. The legacy `dcc-mcp-cli` command remains as a compatibility alias. Install the CLI from the [dcc-mcp-cli repository](https://github.com/dcc-mcp/dcc-mcp-cli), then ensure the companion component:
+
+Linux and macOS:
+
+```bash
+curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
+cat install-cli.sh
+sh ./install-cli.sh
+```
+
+Windows PowerShell:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
+Get-Content -Raw .\install-cli.ps1
+& .\install-cli.ps1
+```
+
+The installer places `dccmcp` on `PATH` and creates the `dcc-mcp-cli` compatibility alias beside it. Ensure the companion daemon on demand, then confirm it is running:
+
+```bash
+dccmcp components ensure agent-buddy
+dccmcp components status agent-buddy --output json
+```
+
+Run `dccmcp update` to keep the CLI on the current release. The component flow is described in [RFC-0002](docs/RFC-0002-product-distribution-and-cli.md). The manual archive download and source build below remain available as a fallback for environments without the CLI.
+
 ## Daemon update status
 
 Run `agent-buddy status --json` to compare the running daemon's `version` with
@@ -27,7 +56,7 @@ authorizing `dccmcp components ensure agent-buddy --yes`.
 
 ## Start here
 
-1. Download the archive for your platform from the [v0.3.0 release](https://github.com/dcc-mcp/agent-buddy/releases/tag/v0.3.0), check its SHA-256, and put the extracted binaries on `PATH`. Alternatively, from a source checkout, `cargo install --path crates/agent-buddy-daemon --locked` installs both `agent-buddy` and `agent-buddy-daemon`.
+1. Install the official `dccmcp` CLI and ensure the companion component as described in [Install](#install). This is the standard setup path on every platform. If the CLI is unavailable, download the archive for your platform from the [v0.3.0 release](https://github.com/dcc-mcp/agent-buddy/releases/tag/v0.3.0), check its SHA-256, and put the extracted binaries on `PATH`. From a source checkout, `cargo install --path crates/agent-buddy-daemon --locked` installs both `agent-buddy` and `agent-buddy-daemon`.
 2. Start the daemon. Use `--headless` to test the same API without opening an overlay:
 
    ```sh
