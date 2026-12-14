@@ -34,7 +34,7 @@ jobs:
       - uses: googleapis/release-please-action@v4
         id: rp
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
           target-branch: main
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
@@ -333,7 +333,7 @@ jobs:
 
   publish:
     name: Checksums, Minisign & GitHub Release
-    needs: [resolve, crates-publish, release-artifacts]
+    needs: [resolve, release-artifacts]
     if: needs.resolve.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -371,7 +371,7 @@ jobs:
             rm -f /tmp/minisign.key
           fi
 
-      - name: Upload and verify assets before publishing the selected draft
+      - name: Upload and verify release assets on GitHub Release
         if: needs.resolve.outputs.release_id != ''
         env:
           GH_TOKEN: ${{ github.token }}

@@ -12,6 +12,9 @@ authors.workspace = true
 description = "DCC Buddy local telemetry daemon and CLI for desktop companions, streaming observers and headless tools"
 build = "build.rs"
 default-run = "agent-buddy-daemon"
+exclude = [
+    "studio/portraits/motion/**/*.webp",
+]
 
 [[bin]]
 name = "agent-buddy-daemon"
