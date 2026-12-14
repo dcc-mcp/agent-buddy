@@ -3,7 +3,7 @@ name: agent-buddy-driver
 description: Attribute DCC Buddy companion status, actions and readbacks during explicitly dispatched MCP or CUA work. Use for real task feedback or a requested recording of such a dispatch.
 metadata:
   dcc-mcp:
-    version: 0.3.3 # x-release-please-version
+    version: 0.3.4 # x-release-please-version
   openclaw:
     homepage: https://github.com/dcc-mcp/agent-buddy/blob/main/skills/agent-buddy-driver/SKILL.md
 ---
