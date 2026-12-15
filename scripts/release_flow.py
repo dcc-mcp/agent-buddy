@@ -82,14 +82,26 @@ class GitHub:
         return self.api(f"releases/{release_id}", fields=("-F", "draft=false"))
 
 
-def draft_source(release, tag_sha):
-    sha = valid_sha(release["target_commitish"])
-    require(tag_sha in (None, sha), "Existing tag does not match the draft commit")
-    return sha
+def release_source(release, tag_sha):
+    target = release.get("target_commitish", "")
+    if SHA_RE.fullmatch(target or ""):
+        sha = valid_sha(target)
+        require(tag_sha in (None, sha), "Existing tag does not match the release commit")
+        return sha
+    require(not release.get("draft"), "Expected a full release commit SHA")
+    require(tag_sha is not None, f"Published release {release['tag_name']} has no tag")
+    return valid_sha(tag_sha)
+
+
+def release_assets_complete(github, release_id, tag):
+    names = required_assets(tag)
+    expected = names | {f"{name}.sha256" for name in names} | {"SHA256SUMS.txt"}
+    remote = {asset["name"] for asset in github.assets(release_id) if asset.get("state") == "uploaded"}
+    return expected <= remote
 
 
 def resolve(github, event, ref, event_sha, input_tag="", rp_created=False, rp_tag="", rp_sha=""):
-    """Only merge-generated drafts, preexisting tags, or explicit main repairs may release."""
+    """Only merge-generated releases, preexisting tags, or explicit main repairs may release."""
     if event == "workflow_dispatch":
         require(ref == "refs/heads/main", "Run a release repair from main")
         tag = valid_tag(input_tag)
@@ -108,19 +120,32 @@ def resolve(github, event, ref, event_sha, input_tag="", rp_created=False, rp_ta
         require(tag_sha is not None, f"Published release {tag} has no tag")
         if event == "push" and ref.startswith("refs/tags/"):
             require(tag_sha == valid_sha(event_sha), "Release tag changed after the triggering push")
-        return None  # Publishing the draft can trigger a tag push; never republish a public release.
+        if release_assets_complete(github, release["id"], tag):
+            return None  # All verified assets are already uploaded; never republish a completed release.
+        if event == "push" and ref.startswith("refs/tags/"):
+            # Tag push created by release-please will be handled by the main release run unless assets are missing.
+            sha = valid_sha(tag_sha)
+            return tag, sha, release["id"], False
+        if event == "push" and ref == "refs/heads/main":
+            require(release_source(release, tag_sha) == sha,
+                    "Release Please did not create a release at its reported commit")
+            return tag, sha, release["id"], True
+        # workflow_dispatch repair on an incomplete published release
+        sha = release_source(release, tag_sha)
+        github.ensure_main_ancestor(sha)
+        return tag, sha, release["id"], False
 
     if event == "push" and ref == "refs/heads/main":
-        require(release is not None and draft_source(release, tag_sha) == sha,
+        require(release is not None and release_source(release, tag_sha) == sha,
                 "Release Please did not create a draft at its reported commit")
     elif event == "push":
         require(tag_sha is not None and tag_sha == valid_sha(event_sha),
                 "Release tag changed after the triggering push")
         sha = tag_sha
         if release:
-            draft_source(release, tag_sha)
+            release_source(release, tag_sha)
     elif release:
-        sha = draft_source(release, tag_sha)
+        sha = release_source(release, tag_sha)
         github.ensure_main_ancestor(sha)
     else:
         require(tag_sha is not None, "No existing tag or Release Please draft for this version")
@@ -163,18 +188,19 @@ def verify_local_assets(path, tag):
 
 
 def publish_draft(github, tag, sha, release_id, path):
-    require(release_id.isdecimal(), "Invalid draft release id")
+    require(release_id.isdecimal(), "Invalid release id")
 
-    def verify_draft():
+    def verify_release():
         release = github.releases(tag)
-        require(release and str(release["id"]) == release_id and release["draft"],
-                "Release is no longer the selected draft")
-        require(draft_source(release, github.tag_sha(tag)) == sha, "Draft release target changed")
+        require(release and str(release["id"]) == release_id,
+                "Release is no longer the selected release")
+        require(release_source(release, github.tag_sha(tag)) == sha, "Release target changed")
+        return release
 
-    verify_draft()
+    verify_release()
     expected = verify_local_assets(path, tag)
     remote = {asset["name"]: asset for asset in github.assets(release_id)}
-    require(not (remote.keys() - expected.keys()), "Unexpected remote assets on draft")
+    require(not (remote.keys() - expected.keys()), "Unexpected remote assets on release")
     for name, file_digest in expected.items():
         asset = remote.get(name)
         if not asset or asset["state"] != "uploaded" or asset.get("digest") != file_digest:
@@ -183,11 +209,15 @@ def publish_draft(github, tag, sha, release_id, path):
     require(len(uploaded) == len(expected)
             and all(a["state"] == "uploaded" for a in uploaded)
             and {a["name"]: a.get("digest") for a in uploaded} == expected,
-            "GitHub draft asset digests do not match the verified files")
-    verify_draft()
-    released = github.publish(release_id)
-    require(released["tag_name"] == tag and not released["draft"] and github.tag_sha(tag) == sha,
-            "Published tag did not resolve to the verified commit")
+            "GitHub release asset digests do not match the verified files")
+    current = verify_release()
+    if current["draft"]:
+        released = github.publish(release_id)
+        require(released["tag_name"] == tag and not released["draft"] and github.tag_sha(tag) == sha,
+                "Published tag did not resolve to the verified commit")
+    else:
+        require(github.tag_sha(tag) == sha,
+                "Published tag did not resolve to the verified commit")
 
 
 def main():

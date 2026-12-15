@@ -109,9 +109,20 @@ class ResolveTest(unittest.TestCase):
 
     def test_existing_public_release_is_not_republished(self):
         gh = Fixture(tag_sha=A, draft=False)
+        names = flow.required_assets(TAG)
+        expected = names | {f"{name}.sha256" for name in names} | {"SHA256SUMS.txt"}
+        for name in expected:
+            gh.remote[name] = {"name": name, "state": "uploaded", "digest": "sha256:ok"}
         self.assertIsNone(flow.resolve(gh, "push", f"refs/tags/{TAG}", A))
         self.assertIsNone(flow.resolve(gh, "workflow_dispatch", MAIN, B, TAG))
         self.assertEqual(gh.writes, [])
+
+    def test_release_please_published_release_uploads_missing_assets(self):
+        gh = Fixture(tag_sha=A, draft=False)
+        self.assertEqual(flow.resolve(gh, "push", MAIN, A, rp_created=True,
+                                      rp_tag=TAG, rp_sha=A), (TAG, A, 10, True))
+        self.assertEqual(flow.resolve(gh, "workflow_dispatch", MAIN, B, TAG),
+                         (TAG, A, 10, False))
 
 
 class DraftTest(unittest.TestCase):
@@ -157,9 +168,15 @@ class DraftTest(unittest.TestCase):
             flow.publish_draft(self.gh, TAG, A, "10", self.path)
         self.assertEqual(self.gh.writes, [])
 
+    def test_published_release_uploads_assets_without_republishing(self):
+        self.gh.release["draft"] = False
+        self.gh.tag = A
+        flow.publish_draft(self.gh, TAG, A, "10", self.path)
+        self.assertEqual(self.gh.writes, ["upload"] * self.gh.expected)
+
     def test_selected_draft_id_must_not_change(self):
         self.gh.release["id"] = 11
-        with self.assertRaisesRegex(ValueError, "no longer the selected draft"):
+        with self.assertRaisesRegex(ValueError, "no longer the selected release"):
             flow.publish_draft(self.gh, TAG, A, "10", self.path)
         self.assertEqual(self.gh.writes, [])
 
