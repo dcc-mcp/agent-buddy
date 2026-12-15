@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.6"
+version = "0.3.7"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/dcc-mcp/agent-buddy"
@@ -32,6 +32,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ipckit = "0.1.14"
 sidecarkit = "0.3"
-agent-buddy-protocol = { version = "0.3.6", path = "crates/agent-buddy-protocol" }
-agent-buddy-client = { version = "0.3.6", path = "crates/agent-buddy-client" }
+agent-buddy-protocol = { version = "0.3.7", path = "crates/agent-buddy-protocol" }
+agent-buddy-client = { version = "0.3.7", path = "crates/agent-buddy-client" }
 
