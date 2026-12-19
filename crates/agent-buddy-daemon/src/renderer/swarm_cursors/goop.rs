@@ -2949,8 +2949,9 @@ fn format_signal_suffix(c: &ActiveSwarmCursor, skin: &SwarmSkinSpec) -> Option<S
     }
     // The host gesture already has a human-readable verb. Internal signal
     // names such as Extract or Sculpt are not a second user-facing action.
-    if c.verb.is_some() && (c.pointer_cue.is_some()
-        || matches!(sig.modifier.as_deref(), Some("wheel" | "pen"))) {
+    if c.verb.is_some()
+        && (c.pointer_cue.is_some() || matches!(sig.modifier.as_deref(), Some("wheel" | "pen")))
+    {
         return None;
     }
     if let Some(ov_badge) = skin
