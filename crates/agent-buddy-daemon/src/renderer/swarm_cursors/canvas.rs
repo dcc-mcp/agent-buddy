@@ -2111,7 +2111,7 @@ mod tests {
                         2.0,
                     );
                     let mut painted = 0;
-                    for (i, px) in pixels.chunks_exact(4).enumerate() {
+                    for (i, px) in pixels.as_chunks::<4>().0.iter().enumerate() {
                         if px[3] == 0 {
                             continue;
                         }

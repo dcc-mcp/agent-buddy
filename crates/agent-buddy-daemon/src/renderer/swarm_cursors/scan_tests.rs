@@ -189,7 +189,7 @@ fn scan_horizontal_spans_match_capsule_coverage() {
         let mut pixels = vec![0; 128 * 16 * 4];
         let mut canvas = Canvas::new(128, 16, &mut pixels);
         canvas.draw_line(right, 7.25, left, 7.25, 7.0, Rgba::new(22, 185, 230, 236));
-        for (i, px) in pixels.chunks_exact(4).enumerate() {
+        for (i, px) in pixels.as_chunks::<4>().0.iter().enumerate() {
             let x = (i % 128) as f32 + 0.5;
             let dy = (i / 128) as f32 + 0.5 - 7.25;
             let dx = x - x.clamp(left, right);
