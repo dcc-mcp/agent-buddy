@@ -176,7 +176,9 @@ fn scan_keeps_host_clear_outside_the_moving_strip() {
         }
         assert!(
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .zip(covered)
                 .all(|(px, hit)| px[3] == 0 || hit)
         );

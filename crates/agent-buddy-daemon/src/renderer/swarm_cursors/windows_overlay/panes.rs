@@ -341,6 +341,7 @@ impl Panes {
         self.inner.trim_hidden(Instant::now());
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn present(
         &mut self,
         surface: &DibSurface,
