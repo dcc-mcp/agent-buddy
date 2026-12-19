@@ -9,6 +9,131 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
+const YIELD: &str = r#"{"cmd":"yield_overlay","token":7,"ttl_ms":60000}"#;
+const RESTORE: &str = r#"{"cmd":"restore_overlay","token":7}"#;
+
+#[test]
+fn only_the_last_matching_restore_releases_the_renderer() {
+    let renderer = Arc::new(HeadlessRenderer::new());
+    let core = DaemonCore::new(renderer.clone());
+    let mut first = super::IpcConnection::new(&core);
+    let mut second = super::IpcConnection::new(&core);
+    let mut updates = core.subscribe();
+    for pipe in [&mut first, &mut second] {
+        let response = pipe.handle(YIELD).unwrap().unwrap();
+        let ack: agent_buddy_protocol::YieldOverlayAck = serde_json::from_str(&response).unwrap();
+        assert_eq!(ack.token, 7);
+        assert!(ack.yielded);
+    }
+    core.handle_jsonl(RESTORE).unwrap();
+    assert!(updates.try_recv().is_err());
+    first.handle(RESTORE).unwrap();
+    let super::StreamMessage::Snapshot { seq, snapshot } = updates.try_recv().unwrap() else {
+        panic!("expected first release")
+    };
+    assert!(snapshot.yielded && renderer.is_yielded());
+    first.handle(RESTORE).unwrap();
+    drop(first);
+    assert!(updates.try_recv().is_err());
+    assert!(renderer.is_yielded());
+    second.handle(RESTORE).unwrap();
+    let super::StreamMessage::Snapshot {
+        seq: last,
+        snapshot,
+    } = updates.try_recv().unwrap()
+    else {
+        panic!("expected final release")
+    };
+    assert_eq!(last, seq + 1);
+    assert!(!snapshot.yielded && !renderer.is_yielded());
+    second.handle(RESTORE).unwrap();
+    assert!(updates.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn eof_and_cancellation_release_only_the_disconnected_stream() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let renderer = Arc::new(HeadlessRenderer::new());
+    let core = DaemonCore::new(renderer.clone());
+    let connect = || async {
+        let (client, server) = tokio::io::duplex(512);
+        let task = tokio::spawn(super::handle_client_stream(server, core.clone()));
+        let mut client = BufReader::new(client);
+        client
+            .write_all(format!("{YIELD}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut ack = String::new();
+        client.read_line(&mut ack).await.unwrap();
+        assert!(
+            serde_json::from_str::<agent_buddy_protocol::YieldOverlayAck>(&ack)
+                .unwrap()
+                .yielded
+        );
+        (client, task)
+    };
+    let (first, first_task) = connect().await;
+    let (_second, second_task) = connect().await;
+    drop(first);
+    first_task.await.unwrap();
+    assert!(core.snapshot(None).yielded && renderer.is_yielded());
+    second_task.abort();
+    assert!(second_task.await.unwrap_err().is_cancelled());
+    assert!(!core.snapshot(None).yielded && !renderer.is_yielded());
+    assert_eq!(renderer.snapshot_updates(), 2);
+}
+
+#[test]
+fn stream_yield_does_not_claim_detached_events_or_http_leases() {
+    let renderer = Arc::new(HeadlessRenderer::new());
+    let core = DaemonCore::new(renderer.clone());
+    core.handle_jsonl(YIELD).unwrap();
+    let mut stream = super::IpcConnection::new(&core);
+    stream.handle(YIELD).unwrap();
+    stream
+        .handle(r#"{"cmd":"emit","event":{"type":"status","session":"legacy","status":"busy"}}"#)
+        .unwrap();
+    drop(stream);
+    assert_eq!(core.snapshot(None).sessions.len(), 1);
+    assert!(renderer.is_yielded());
+    core.handle_jsonl(RESTORE).unwrap();
+    assert!(!renderer.is_yielded());
+}
+
+#[test]
+fn expiry_observed_by_emit_or_query_restores_once() {
+    for query_first in [false, true] {
+        let renderer = Arc::new(HeadlessRenderer::new());
+        let core = DaemonCore::new(renderer.clone());
+        core.handle_jsonl(YIELD).unwrap();
+        // Move the deadline into the past without sleeping.
+        let mut guard = core.reducer.lock().unwrap();
+        guard.request_yield(
+            &agent_buddy_protocol::YieldOverlayRequest {
+                hwnd: None,
+                token: 7,
+                ttl_ms: 1,
+                timeout_ms: None,
+            },
+            0,
+        );
+        drop(guard);
+        if query_first {
+            assert!(!core.snapshot(None).yielded);
+            assert!(renderer.is_yielded());
+            core.tick_timers();
+        } else {
+            core.handle_jsonl(
+                r#"{"cmd":"emit","event":{"type":"status","session":"legacy","status":"busy"}}"#,
+            )
+            .unwrap();
+        }
+        assert!(!renderer.is_yielded());
+        core.tick_timers();
+        assert_eq!(renderer.snapshot_updates(), 1);
+    }
+}
+
 #[test]
 fn dispatch_is_private_and_lasts_only_for_the_emitting_claim() {
     use super::IpcConnection;
@@ -23,10 +148,7 @@ fn dispatch_is_private_and_lasts_only_for_the_emitting_claim() {
             .get("lead")
             .copied()
     };
-    let mut stream = IpcConnection {
-        core: &core,
-        owner: None,
-    };
+    let mut stream = IpcConnection::new(&core);
     let emit = |event, owned, kind| {
         PresentationFrame::emit(event, owned, kind)
             .to_jsonl()

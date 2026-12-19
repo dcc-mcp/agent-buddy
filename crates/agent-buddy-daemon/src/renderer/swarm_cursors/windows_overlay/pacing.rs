@@ -8,8 +8,9 @@ use super::WM_SWARM_WAKE;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
 use windows::Win32::System::Threading::{
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer,
-    TIMER_ALL_ACCESS,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThread,
+    GetThreadPriority, SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY_ABOVE_NORMAL,
+    THREAD_PRIORITY_NORMAL, TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetSystemMetrics, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
@@ -24,6 +25,32 @@ const INTERVAL_20_FPS: Duration = Duration::from_millis(50);
 const INTERVAL_12_FPS: Duration = Duration::from_millis(80);
 const INTERVAL_8_FPS: Duration = Duration::from_millis(125);
 const INTERVAL_HIDDEN: Duration = Duration::from_millis(125);
+
+// Keep the preference through the timer wait, when a saturated CPU can
+// otherwise delay the next sample by more than the entire frame budget.
+// Only promote a normal worker. Leave explicit thread policies untouched.
+pub(super) struct ScanPriority(std::marker::PhantomData<*mut ()>);
+
+impl ScanPriority {
+    pub(super) fn acquire() -> Option<Self> {
+        unsafe {
+            let thread = GetCurrentThread();
+            if GetThreadPriority(thread) != THREAD_PRIORITY_NORMAL.0 {
+                return None;
+            }
+            SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL).ok()?;
+        }
+        Some(Self(std::marker::PhantomData))
+    }
+}
+
+impl Drop for ScanPriority {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PerfMode {
@@ -107,7 +134,7 @@ impl EnvironmentProfile {
             .or_else(|| agent_buddy_protocol::config_env("DCC_BUDDY_MAX_FPS"));
         let max_fps = max_fps_raw
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .map(|fps| fps.clamp(10, 60));
+            .map(|fps| fps.clamp(1, 60));
         Self {
             is_remote_session: remote_metric || remote_env,
             mode: PerfMode::parse(mode_raw.as_deref()),
@@ -134,6 +161,30 @@ impl EnvironmentProfile {
     }
 }
 
+// A sweep lasts only 900 ms. The general governor's four-second recovery
+// would otherwise pin it to 20 Hz even when its own submits fit in 33 ms.
+#[derive(Default)]
+struct ScanBudget {
+    recent_over: u8,
+    throttled: bool,
+    compact: bool,
+}
+
+impl ScanBudget {
+    fn record(&mut self, work: Duration) {
+        let over = work >= INTERVAL_30_FPS;
+        self.recent_over = (self.recent_over << 1) | u8::from(over);
+        // Avoid repeatedly retiring and recreating the wide effects during
+        // one sweep. Retain the moving target line and the companion.
+        self.compact |= over;
+        if self.recent_over.count_ones() >= 4 {
+            self.throttled = true;
+        } else if self.recent_over == 0 {
+            self.throttled = false;
+        }
+    }
+}
+
 pub(super) struct PerfGovernor {
     profile: EnvironmentProfile,
     tier: PerfTier,
@@ -142,6 +193,9 @@ pub(super) struct PerfGovernor {
     recent_over: u8,
     over_streak: u8,
     under_since: Option<Instant>,
+    local_activity_frames: u8,
+    last_heavy_frame: Option<Instant>,
+    scan: Option<ScanBudget>,
 }
 
 impl PerfGovernor {
@@ -155,6 +209,9 @@ impl PerfGovernor {
             recent_over: 0,
             over_streak: 0,
             under_since: None,
+            local_activity_frames: 0,
+            last_heavy_frame: None,
+            scan: None,
         }
     }
 
@@ -163,6 +220,8 @@ impl PerfGovernor {
         self.ceiling = new_ceiling;
         if reduced_motion {
             self.tier = PerfTier::Reduced;
+            self.last_heavy_frame = None;
+            self.scan = None;
         } else if self.tier == PerfTier::Reduced || self.tier < self.ceiling {
             self.tier = self.ceiling;
         }
@@ -173,7 +232,10 @@ impl PerfGovernor {
     }
 
     pub(super) fn min_burst_interval(&self) -> Duration {
-        let mut interval = self.tier.nominal_interval();
+        self.capped_interval(self.tier.nominal_interval())
+    }
+
+    fn capped_interval(&self, mut interval: Duration) -> Duration {
         if let Some(cap_fps) = self.profile.max_fps {
             let cap_interval = Duration::from_nanos(1_000_000_000 / u64::from(cap_fps.max(1)));
             interval = interval.max(cap_interval);
@@ -185,7 +247,10 @@ impl PerfGovernor {
         if self.tier == PerfTier::Reduced || self.ceiling == PerfTier::Reduced {
             return;
         }
-        if idle_for >= Duration::from_secs(4) && self.tier > self.ceiling {
+        if idle_for >= Duration::from_secs(4)
+            && (self.tier > self.ceiling || self.local_activity_frames != 0)
+        {
+            self.local_activity_frames = 0;
             self.tier = self.ceiling;
             self.over_streak = 0;
             self.recent_over = 0;
@@ -198,6 +263,18 @@ impl PerfGovernor {
         if self.tier == PerfTier::Reduced || self.ceiling == PerfTier::Reduced {
             return;
         }
+        // Leave headroom for the extra roots at scan entry. In particular
+        // avoid expanding a busy two-pane scene only to retire it next tick.
+        if work >= INTERVAL_30_FPS * 3 / 4 {
+            self.last_heavy_frame = Some(now);
+        }
+        // Even one stalled submit can consume most of a 900 ms sweep.
+        // Wait for a run of healthy submits before restoring wide effects.
+        self.local_activity_frames = if work >= self.tier.nominal_interval() * 2 {
+            8
+        } else {
+            self.local_activity_frames.saturating_sub(1)
+        };
         let work_ms = work.as_secs_f32() * 1000.0;
         self.ewma_work_ms = self.ewma_work_ms * 0.80 + work_ms * 0.20;
         if is_burst {
@@ -241,13 +318,53 @@ impl PerfGovernor {
         }
     }
 
+    pub(super) fn end_scan(&mut self) {
+        self.scan = None;
+    }
+
+    pub(super) fn scan_active(&self) -> bool {
+        self.scan.is_some()
+    }
+
+    pub(super) fn prioritize_scan(&self) -> bool {
+        self.scan.as_ref().is_some_and(|scan| scan.compact)
+            && self.ceiling < PerfTier::Lean20
+            && !self.profile.is_remote_session
+            && self.profile.mode != PerfMode::Remote
+            && self.scan_interval() == INTERVAL_30_FPS
+    }
+
+    pub(super) fn prepare_scan(&mut self, now: Instant, quality: &mut RenderQuality) {
+        let pressure = self
+            .last_heavy_frame
+            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(250));
+        let budget = self.scan.get_or_insert_default();
+        budget.compact |= quality.local_activity || pressure;
+        quality.local_activity = budget.compact;
+    }
+
+    pub(super) fn record_scan(&mut self, work: Duration) {
+        if let Some(scan) = &mut self.scan {
+            scan.record(work);
+        }
+    }
+
+    pub(super) fn scan_interval(&self) -> Duration {
+        let budget = if self.scan.as_ref().is_some_and(|s| s.throttled) {
+            INTERVAL_20_FPS
+        } else {
+            INTERVAL_30_FPS
+        };
+        self.capped_interval(self.ceiling.nominal_interval().max(budget))
+    }
+
     pub(super) fn target_interval(
         &self,
         demand: MotionDemand,
         foreground: bool,
         reduced_motion: bool,
     ) -> Duration {
-        let mut interval = if reduced_motion || self.tier == PerfTier::Reduced {
+        let interval = if reduced_motion || self.tier == PerfTier::Reduced {
             match demand {
                 MotionDemand::Burst => Duration::from_millis(100),
                 MotionDemand::Ambient | MotionDemand::Quiescent => Duration::from_millis(160),
@@ -272,30 +389,30 @@ impl PerfGovernor {
                 (PerfTier::Reduced, _) => Duration::from_millis(160),
             }
         };
-        if let Some(cap_fps) = self.profile.max_fps {
-            let cap_interval = Duration::from_nanos(1_000_000_000 / u64::from(cap_fps.max(1)));
-            interval = interval.max(cap_interval);
-        }
-        interval
+        self.capped_interval(interval)
     }
 
     pub(super) fn render_quality(&self, active_count: usize) -> RenderQuality {
         let is_remote = self.profile.is_remote_session || self.profile.mode == PerfMode::Remote;
-        match self.tier {
+        let mut quality = match self.tier {
             PerfTier::Full60 if !is_remote && active_count <= 8 => RenderQuality::full(),
             PerfTier::Full60 | PerfTier::Smooth30 => RenderQuality {
+                local_activity: false,
                 particles_scale: if is_remote { 0.35 } else { 0.55 },
                 motion_blur_enabled: !is_remote && active_count <= 6,
                 breathing_border_hz: if is_remote { 0 } else { 12 },
                 ambient_glow: !is_remote,
             },
             PerfTier::Lean20 | PerfTier::Reduced => RenderQuality {
+                local_activity: true,
                 particles_scale: 0.0,
                 motion_blur_enabled: false,
                 breathing_border_hz: 0,
                 ambient_glow: false,
             },
-        }
+        };
+        quality.local_activity |= self.local_activity_frames > 0;
+        quality
     }
 }
 
@@ -362,6 +479,24 @@ impl Clock {
     pub(super) fn schedule_interval(&mut self, interval: Duration, now: Instant) {
         self.deadline = next_interval_deadline(self.deadline, now, self.interval, interval);
         self.interval = interval;
+    }
+
+    pub(super) fn wake_for_scan(&mut self, governor: &PerfGovernor, last_present: Instant) {
+        // An event arriving just after an idle submit can be too early to
+        // paint immediately. Don't leave it waiting for the whole idle tick.
+        let interval = governor.scan_interval();
+        self.deadline = self.deadline.min(last_present + interval);
+        // Also arm the precise timer when waking from a coarse idle cadence.
+        self.interval = interval;
+    }
+
+    pub(super) fn schedule_scan(&mut self, governor: &PerfGovernor, now: Instant) {
+        let interval = governor.scan_interval();
+        self.schedule_interval(interval, now);
+        // Keep phase through ordinary wake jitter. After a large stall,
+        // don't schedule a second sample only a few milliseconds later.
+        let floor = governor.capped_interval(governor.ceiling.nominal_interval());
+        self.deadline = self.deadline.max(now + floor.max(interval * 3 / 4));
     }
 
     pub(super) fn schedule_hidden(&mut self, now: Instant) {
@@ -504,6 +639,167 @@ mod tests {
         assert_eq!(gov.tier(), PerfTier::Smooth30);
         gov.note_idle_pause(Duration::from_secs(5));
         assert_eq!(gov.tier(), PerfTier::Full60);
+    }
+
+    #[test]
+    fn scan_priority_only_applies_to_local_compact_sweeps_at_thirty_hz() {
+        let now = Instant::now();
+        let profile = EnvironmentProfile {
+            is_remote_session: false,
+            mode: PerfMode::Auto,
+            max_fps: None,
+        };
+        let mut gov = PerfGovernor::new(profile, false);
+        gov.prepare_scan(now, &mut RenderQuality::full());
+        assert!(!gov.prioritize_scan());
+        gov.record_scan(Duration::from_millis(80));
+        assert!(gov.prioritize_scan());
+        gov.profile.max_fps = Some(24);
+        assert!(!gov.prioritize_scan());
+        gov.profile.max_fps = None;
+        gov.profile.is_remote_session = true;
+        assert!(!gov.prioritize_scan());
+        gov.profile.is_remote_session = false;
+        gov.end_scan();
+        assert!(!gov.prioritize_scan());
+        gov.set_reduced_motion(true);
+        assert!(!gov.prioritize_scan());
+    }
+
+    #[test]
+    fn scan_deadlines_bound_catch_up_and_respect_explicit_spacing() {
+        let start = Instant::now();
+        let mut clock = Clock {
+            timer: None,
+            deadline: start + INTERVAL_HIDDEN,
+            interval: INTERVAL_HIDDEN,
+        };
+        let mut gov = PerfGovernor::new(
+            EnvironmentProfile {
+                is_remote_session: false,
+                mode: PerfMode::Auto,
+                max_fps: None,
+            },
+            false,
+        );
+        clock.wake_for_scan(&gov, start);
+        assert_eq!(clock.interval, INTERVAL_30_FPS);
+        assert_eq!(clock.deadline, start + INTERVAL_30_FPS);
+        clock.schedule_scan(&gov, clock.deadline + Duration::from_millis(4));
+        assert_eq!(clock.deadline, start + INTERVAL_30_FPS * 2);
+        let late = start + Duration::from_millis(98);
+        clock.schedule_scan(&gov, late);
+        assert_eq!(clock.deadline, late + INTERVAL_30_FPS * 3 / 4);
+        gov.profile.max_fps = Some(16);
+        let late = clock.deadline + Duration::from_millis(10);
+        clock.schedule_scan(&gov, late);
+        clock.schedule_scan(&gov, late + Duration::from_millis(70));
+        assert_eq!(clock.deadline, late + Duration::from_micros(132500));
+    }
+
+    #[test]
+    fn scan_uses_its_own_budget_and_keeps_compact_roots_until_handoff() {
+        let profile = EnvironmentProfile {
+            is_remote_session: false,
+            mode: PerfMode::Auto,
+            max_fps: None,
+        };
+        let mut gov = PerfGovernor::new(profile, false);
+        let now = Instant::now();
+        // Actual work in microseconds immediately before minuteF's 11 -> 1
+        // pane transition. Start compact before paying for the extra roots.
+        for us in [31052, 21940, 13653, 7560, 10129] {
+            gov.record_frame(Duration::from_micros(us), now, true);
+        }
+        let mut quality = gov.render_quality(1);
+        assert!(!quality.local_activity);
+        gov.prepare_scan(now + PERIOD, &mut quality);
+        assert!(quality.local_activity);
+        gov.tier = PerfTier::Lean20;
+        assert_eq!(gov.min_burst_interval(), INTERVAL_20_FPS);
+        for us in [81468, 105428, 19147, 10449, 17969, 11137, 7376, 6889, 12185] {
+            gov.record_scan(Duration::from_micros(us));
+            assert_eq!(gov.scan_interval(), INTERVAL_30_FPS);
+        }
+        for _ in 0..4 {
+            gov.record_scan(Duration::from_millis(40));
+        }
+        assert_eq!(gov.scan_interval(), INTERVAL_20_FPS);
+        for _ in 0..7 {
+            gov.record_scan(Duration::from_millis(10));
+            assert_eq!(gov.scan_interval(), INTERVAL_20_FPS);
+        }
+        gov.record_scan(Duration::from_millis(10));
+        assert_eq!(gov.scan_interval(), INTERVAL_30_FPS);
+        gov.tier = PerfTier::Full60;
+        let mut quality = gov.render_quality(1);
+        gov.prepare_scan(now + Duration::from_millis(600), &mut quality);
+        assert!(quality.local_activity);
+        gov.end_scan();
+        let mut quality = gov.render_quality(1);
+        gov.prepare_scan(now + Duration::from_secs(1), &mut quality);
+        assert!(!quality.local_activity);
+        gov.set_reduced_motion(true);
+        assert!(!gov.scan_active());
+        assert_eq!(gov.scan_interval(), Duration::from_millis(100));
+    }
+
+    #[test]
+    fn scan_budget_honors_remote_caps_and_reduced_motion() {
+        let mut profile = EnvironmentProfile {
+            is_remote_session: false,
+            mode: PerfMode::Auto,
+            max_fps: None,
+        };
+        assert_eq!(
+            PerfGovernor::new(profile, false).scan_interval(),
+            INTERVAL_30_FPS
+        );
+        profile.is_remote_session = true;
+        let mut gov = PerfGovernor::new(profile, true);
+        gov.set_reduced_motion(false);
+        assert_eq!(gov.scan_interval(), INTERVAL_30_FPS);
+        assert!(!gov.prioritize_scan());
+        profile.max_fps = Some(5);
+        assert_eq!(
+            PerfGovernor::new(profile, false).scan_interval(),
+            Duration::from_millis(200)
+        );
+        profile.max_fps = None;
+        profile.mode = PerfMode::Low;
+        assert_eq!(
+            PerfGovernor::new(profile, false).scan_interval(),
+            INTERVAL_20_FPS
+        );
+        profile.max_fps = Some(16);
+        assert_eq!(
+            PerfGovernor::new(profile, false).scan_interval(),
+            Duration::from_micros(62500)
+        );
+        assert_eq!(
+            PerfGovernor::new(profile, true).scan_interval(),
+            Duration::from_millis(100)
+        );
+    }
+
+    #[test]
+    fn scan_budget_reacts_to_one_stall_and_requires_sustained_recovery() {
+        let mut gov = PerfGovernor::new(
+            EnvironmentProfile {
+                is_remote_session: false,
+                mode: PerfMode::Auto,
+                max_fps: None,
+            },
+            false,
+        );
+        let now = Instant::now();
+        assert!(!gov.render_quality(1).local_activity);
+        gov.record_frame(Duration::from_millis(120), now, true);
+        for i in 1..=8 {
+            assert!(gov.render_quality(1).local_activity);
+            gov.record_frame(Duration::from_millis(3), now + PERIOD * i, true);
+        }
+        assert!(!gov.render_quality(1).local_activity);
     }
 
     #[test]

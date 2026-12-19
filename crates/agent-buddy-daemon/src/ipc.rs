@@ -18,8 +18,9 @@ use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, watch};
 
-use crate::reducer::{BuddyReducer, PresentationContext};
+use crate::reducer::BuddyReducer;
 use crate::renderer::OverlayRenderer;
+mod presentation;
 
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -52,6 +53,21 @@ pub struct DaemonCore {
 }
 
 impl DaemonCore {
+    /// Native daemons acknowledge accepted state without waiting for the
+    /// Windows compositor. Keep headless and synchronous embedders unchanged.
+    pub fn for_desktop(renderer: Arc<dyn OverlayRenderer>) -> Arc<Self> {
+        if renderer.is_headless() {
+            return Self::new(renderer);
+        }
+        match presentation::PresentationWorker::start(Arc::clone(&renderer)) {
+            Ok(worker) => Self::new(Arc::new(worker)),
+            Err(error) => {
+                tracing::warn!("presentation worker unavailable, using inline renderer: {error}");
+                Self::new(renderer)
+            }
+        }
+    }
+
     pub fn new(renderer: Arc<dyn OverlayRenderer>) -> Arc<Self> {
         let (stream_tx, _) = broadcast::channel(256);
         Arc::new(Self {
@@ -90,34 +106,45 @@ impl DaemonCore {
     }
 
     pub fn tick_timers(&self) {
-        let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
-        let now = now_ms();
-
-        let mut guard = self
-            .reducer
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let before_yield = guard.take_expired_yield() || guard.is_yielded();
-        let changed = guard.tick(now);
-        let after_yield = guard.is_yielded();
-        // An arrival notice expiring or a delayed child being revealed must
-        // republish a fresh snapshot even when no session field changed, so
-        // the renderer can drop/add the transient presentation on time. The
-        // sticky flag survives a read-only snapshot() observing the crossing.
-        let replan_due = guard.take_replan_due();
-        let snap = if changed || replan_due {
-            Some(guard.snapshot(now, None))
-        } else {
+        self.update_and_publish(|guard, now| {
+            guard.tick(now);
             None
-        };
-        let context = snap.as_ref().map(|_| guard.presentation_context());
+        });
+    }
+
+    // Emits and restores also sweep TTLs. Whichever operation observes the
+    // last lease ending must restore once, in the same order as publication.
+    fn update_and_publish(
+        &self,
+        update: impl FnOnce(&mut BuddyReducer, u64) -> Option<TimestampedBuddyEvent>,
+    ) {
+        let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+        let now = now_ms();
+        let seq = guard.seq();
+        let before_yield = guard.take_expired_yield() || guard.is_yielded();
+        let event = update(&mut guard, now);
+        // A read-only query may have observed expiry before this update.
+        if !guard.take_replan_due() && guard.seq() == seq {
+            return;
+        }
+        let snapshot = guard.snapshot(now, None);
+        let context = guard.presentation_context();
         drop(guard);
-        if before_yield && !after_yield {
+        if before_yield && !snapshot.yielded {
             self.renderer.restore_overlay();
         }
-        if let Some((snap, context)) = snap.zip(context) {
-            self.publish_snapshot(snap, &context);
-        }
+        self.renderer.on_presentation(&snapshot, &context);
+        let seq = snapshot.seq;
+        let message = match event {
+            Some(event) => StreamMessage::Event {
+                seq,
+                event,
+                snapshot,
+            },
+            None => StreamMessage::Snapshot { seq, snapshot },
+        };
+        let _ = self.stream_tx.send(message);
     }
 
     /// Process a single JSONL frame and return `Some(response_jsonl)` for
@@ -126,54 +153,33 @@ impl DaemonCore {
         self.handle_command(serde_json::from_str(line)?, None, false)
     }
 
-    fn publish_snapshot(&self, snapshot: DaemonSnapshot, context: &PresentationContext) {
-        self.renderer.on_presentation(&snapshot, context);
-        let _ = self.stream_tx.send(StreamMessage::Snapshot {
-            seq: snapshot.seq,
-            snapshot,
-        });
-    }
-
     fn handle_command(
         &self,
         envelope: PresentationFrame,
         owner: Option<u64>,
         owner_transport: bool,
     ) -> Result<Option<String>, serde_json::Error> {
-        let now = now_ms();
         let tool_kind = envelope.active_tool();
         match envelope.frame.command {
             BuddyCommand::Emit { event, .. } => {
-                let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
-                let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
-                let (event, publish_event) = guard.reduce_presented(event, owner, now, tool_kind);
-                let snapshot = guard.snapshot(now, None);
-                let context = guard.presentation_context();
-                drop(guard);
-                if publish_event {
-                    self.renderer.on_presentation(&snapshot, &context);
-                    let _ = self.stream_tx.send(StreamMessage::Event {
-                        seq: snapshot.seq,
-                        event,
-                        snapshot,
-                    });
-                } else {
-                    self.publish_snapshot(snapshot, &context);
-                }
+                self.update_and_publish(|guard, now| {
+                    let (event, publish) = guard.reduce_presented(event, owner, now, tool_kind);
+                    publish.then_some(event)
+                });
                 Ok(None)
             }
             BuddyCommand::YieldOverlay { request, .. } => {
                 let start = Instant::now();
+                let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
                 {
-                    let mut guard = self
-                        .reducer
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard.request_yield(&request, now);
+                    let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.request_yield_for(owner, &request, now_ms());
                 }
                 let budget =
                     Duration::from_millis(request.timeout_ms.unwrap_or(25).clamp(1, 5_000));
-                let yielded = self.renderer.yield_overlay(request.hwnd, budget);
+                let yielded = self
+                    .renderer
+                    .yield_overlay(request.hwnd, budget.saturating_sub(start.elapsed()));
                 let ack = YieldOverlayAck {
                     token: request.token,
                     yielded,
@@ -184,27 +190,10 @@ impl DaemonCore {
                 Ok(Some(json))
             }
             BuddyCommand::RestoreOverlay { token, .. } => {
-                let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
-                let mut guard = self
-                    .reducer
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let changed = guard.restore_yield(token, now);
-                let still_yielded = guard.is_yielded();
-                let snap = guard.snapshot(now, None);
-
-                let context = guard.presentation_context();
-                drop(guard);
-                if !still_yielded {
-                    self.renderer.restore_overlay();
-                }
-                if changed {
-                    self.renderer.on_presentation(&snap, &context);
-                    let _ = self.stream_tx.send(StreamMessage::Snapshot {
-                        seq: snap.seq,
-                        snapshot: snap,
-                    });
-                }
+                self.update_and_publish(|guard, now| {
+                    guard.restore_yield_for(owner, token, now);
+                    None
+                });
                 Ok(None)
             }
             BuddyCommand::Query { token, session, .. } => {
@@ -428,14 +417,23 @@ pub fn acquire_or_adopt(endpoint: &str) -> io::Result<LockAcquisition> {
     }
 }
 
-/// A stream opts in on its first marked start. EOF, I/O failure and task
-/// cancellation all take the same release path.
+/// Yield leases always belong to the stream. Session events opt in separately
+/// on the first marked start. EOF, I/O failure and cancellation all run Drop.
 struct IpcConnection<'a> {
     core: &'a DaemonCore,
     owner: Option<u64>,
+    owns_sessions: bool,
 }
 
-impl IpcConnection<'_> {
+impl<'a> IpcConnection<'a> {
+    fn new(core: &'a DaemonCore) -> Self {
+        Self {
+            core,
+            owner: None,
+            owns_sessions: false,
+        }
+    }
+
     fn handle(&mut self, line: &str) -> Result<Option<String>, serde_json::Error> {
         let envelope: PresentationFrame = serde_json::from_str(line)?;
         if envelope.frame.connection_owned
@@ -447,29 +445,29 @@ impl IpcConnection<'_> {
                 }
             )
         {
-            self.owner
-                .get_or_insert_with(|| self.core.next_owner.fetch_add(1, Ordering::Relaxed));
+            self.owns_sessions = true;
         }
-        self.core.handle_command(envelope, self.owner, true)
+        let owned = self.owns_sessions
+            || matches!(
+                envelope.frame.command,
+                BuddyCommand::YieldOverlay { .. } | BuddyCommand::RestoreOverlay { .. }
+            );
+        let owner = owned.then(|| {
+            *self
+                .owner
+                .get_or_insert_with(|| self.core.next_owner.fetch_add(1, Ordering::Relaxed))
+        });
+        self.core.handle_command(envelope, owner, true)
     }
 }
 
 impl Drop for IpcConnection<'_> {
     fn drop(&mut self) {
         if let Some(owner) = self.owner {
-            let _publication = self
-                .core
-                .publication
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let now = now_ms();
-            let mut guard = self.core.reducer.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.abandon(owner, now) {
-                let snapshot = guard.snapshot(now, None);
-                let context = guard.presentation_context();
-                drop(guard);
-                self.core.publish_snapshot(snapshot, &context);
-            }
+            self.core.update_and_publish(|guard, now| {
+                guard.abandon(owner, now);
+                None
+            });
         }
     }
 }
@@ -478,10 +476,7 @@ async fn handle_client_stream<S>(stream: S, core: Arc<DaemonCore>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let mut connection = IpcConnection {
-        core: &core,
-        owner: None,
-    };
+    let mut connection = IpcConnection::new(&core);
     let (reader, mut writer) = tokio::io::split(stream);
     let mut buf_reader = BufReader::new(reader);
     let mut line_buf = Vec::with_capacity(512);

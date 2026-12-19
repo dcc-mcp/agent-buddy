@@ -15,7 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use agent_buddy_protocol::skin::{
-    SwarmBodyShape, SwarmCursorEvent, SwarmCursorLod, SwarmDockMode, SwarmOverlaySettings,
+    SwarmBodyShape, SwarmCursorEffect, SwarmCursorEvent, SwarmCursorLod, SwarmDockMode,
+    SwarmOverlaySettings,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -59,7 +60,8 @@ use super::state::{MotionDemand, SwarmSceneState, exp_smooth, resolve_pill_repul
 mod footprint_tests;
 mod pacing;
 mod panes;
-use super::BodyForm;
+mod scan;
+use super::{BodyForm, WindowReview};
 use pacing::{EnvironmentProfile, PerfGovernor, PerfTier};
 
 const OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
@@ -132,6 +134,18 @@ fn compact_queue_preserving_terminal_ops(ops: &mut Vec<PendingOp>, keep: usize) 
 }
 
 impl PendingOp {
+    // Only collapse adjacent, identical planner projections. Never jump over a
+    // lifecycle boundary or conflate two explicit user gestures.
+    fn repeats_status(&self, event: &SwarmCursorEvent, form: Option<BodyForm>) -> bool {
+        matches!(self, Self::Event(prev, Some(old_form))
+            if Some(*old_form) == form
+                && !event.remove
+                && matches!(event.effect, SwarmCursorEffect::Scan | SwarmCursorEffect::Assemble)
+                && event.gesture.is_none()
+                && event.bubble.is_none()
+                && prev.as_ref() == event)
+    }
+
     fn is_terminal(&self) -> bool {
         match self {
             PendingOp::Clear => true,
@@ -148,7 +162,10 @@ pub(super) struct WindowsSwarmOverlay {
 }
 
 impl WindowsSwarmOverlay {
-    pub(super) fn start(config: SwarmOverlayConfig) -> Result<Self, String> {
+    pub(super) fn start(
+        config: SwarmOverlayConfig,
+        review: Option<WindowReview>,
+    ) -> Result<Self, String> {
         let queue = Arc::new(SharedQueue {
             ops: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
@@ -158,12 +175,17 @@ impl WindowsSwarmOverlay {
 
         let thread = thread::Builder::new()
             .name("agent-buddy-overlay".into())
-            .spawn(move || run_overlay_thread(config, queue_for_thread, ready_tx))
+            .spawn(move || run_overlay_thread(config, review, queue_for_thread, ready_tx))
             .map_err(|error| format!("spawn swarm cursor thread: {error}"))?;
 
         let hwnd_raw = ready_rx
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "swarm cursor overlay failed to start in time".to_owned())??;
+            .map_err(|_| {
+                // A delayed worker can finish creating its HWND after the
+                // caller has given up. Do not leave it polling indefinitely.
+                queue.stop.store(true, Ordering::Release);
+                "swarm cursor overlay failed to start in time".to_owned()
+            })??;
 
         Ok(Self {
             hwnd_raw,
@@ -196,6 +218,12 @@ impl WindowsSwarmOverlay {
 
     fn enqueue_event(&self, event: SwarmCursorEvent, planned: Option<BodyForm>) {
         if let Ok(mut guard) = self.queue.ops.lock() {
+            if guard
+                .last()
+                .is_some_and(|op| op.repeats_status(&event, planned))
+            {
+                return;
+            }
             // Preserve queued removals/clears across compaction; only coalesce
             // ordinary updates. Removing a terminal op here would strand an
             // ended companion on screen because the planner cannot replay it.
@@ -694,9 +722,7 @@ fn is_maximized_target_unoccluded(
         if prev == overlay_hwnd || is_window_topmost(prev) {
             continue;
         }
-        if unsafe { !IsWindowVisible(prev).as_bool() || IsIconic(prev).as_bool() }
-            || is_window_cloaked(prev)
-        {
+        if unsafe { !IsWindowVisible(prev).as_bool() || IsIconic(prev).as_bool() } {
             continue;
         }
         let prev_pid = window_pid(prev);
@@ -707,6 +733,7 @@ fn is_maximized_target_unoccluded(
         if unsafe { GetWindowRect(prev, &mut r) }.is_ok()
             && (r.right - r.left) > 16
             && (r.bottom - r.top) > 16
+            && !is_window_cloaked(prev)
         {
             return false;
         }
@@ -1168,8 +1195,33 @@ fn mouse_affects_scene(
     false
 }
 
+// The scan already identifies its target with four corners. Drawing a second
+// breathing frame partitions the moving strip into many more layered windows.
+// Keep the frame for other agents, explicit interactions and reduced motion.
+fn scan_owns_frame(scene: &SwarmSceneState) -> bool {
+    (!scene.reduced_motion || scene.review_scan)
+        && !scene.cursors.is_empty()
+        && scene.cursors.values().all(|c| {
+            c.lifecycle_bound && c.activity == SwarmCursorEffect::Scan && c.scan_progress.is_some()
+        })
+}
+
+fn local_status_entry(scene: &SwarmSceneState) -> bool {
+    !scene.reduced_motion
+        && !scene.cursors.is_empty()
+        && scene.cursors.values().all(|c| {
+            c.lifecycle_bound
+                && c.highlight_rect.is_none()
+                && matches!(
+                    c.activity,
+                    SwarmCursorEffect::Scan | SwarmCursorEffect::Assemble
+                )
+        })
+}
+
 fn run_overlay_thread(
     config: SwarmOverlayConfig,
+    review: Option<WindowReview>,
     queue: Arc<SharedQueue>,
     ready_tx: mpsc::Sender<Result<usize, String>>,
 ) {
@@ -1229,16 +1281,24 @@ fn run_overlay_thread(
         }
     };
 
-    let mut panes = match panes::Panes::new(hwnd, target_hwnd, ex_style, config.capture_visible) {
-        Ok(p) => p,
-        Err(error) => {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-            let _ = ready_tx.send(Err(error));
-            return;
+    if queue.stop.load(Ordering::Acquire) {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
-    };
+        return;
+    }
+    let review_scan = review.is_some_and(|mode| mode.scan);
+    let mut panes =
+        match panes::Panes::new(hwnd, target_hwnd, ex_style, config.capture_visible, review) {
+            Ok(p) => p,
+            Err(error) => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                let _ = ready_tx.send(Err(error));
+                return;
+            }
+        };
 
     let mut surface = match DibSurface::new(init_w, init_h) {
         Ok(surface) => surface,
@@ -1250,12 +1310,29 @@ fn run_overlay_thread(
             return;
         }
     };
-    surface.pixels_mut().fill(0);
     // Start hidden and commit a physical rectangle only for painted pixels.
     let mut clock = pacing::Clock::new();
+    let user_reduced = super::config::reduced_motion_requested();
+    let system_animation = crate::renderer::platform::system_animation_preference();
+    let profile = EnvironmentProfile::detect();
+    let review_enabled = cfg!(feature = "window-review")
+        && review_scan
+        && !is_desktop_stage
+        && !user_reduced
+        && panes.tracing();
+    if review_scan && !panes.tracing() {
+        eprintln!(
+            "window-review: scan override disabled, no trace for {}",
+            config.target_window_handle
+        );
+    }
+    panes.set_review_scan(review_enabled);
+    panes.scan_log(format_args!(
+        "policy system_animation={system_animation:?} user_reduced={user_reduced} review_requested={review_scan} review_enabled={review_enabled} profile={profile:?}"
+    ));
     let mut scene = SwarmSceneState {
-        reduced_motion: super::config::reduced_motion_requested()
-            || crate::renderer::platform::system_animation_preference() == Some(false),
+        reduced_motion: user_reduced || system_animation == Some(false),
+        review_scan: review_enabled,
         is_desktop_stage,
         ..Default::default()
     };
@@ -1294,12 +1371,13 @@ fn run_overlay_thread(
     let mut was_non_empty = false;
     let mut prev_dirty: Vec<[i32; 4]> = Vec::new();
     let mut need_full_clear = true;
-    let mut governor = PerfGovernor::new(EnvironmentProfile::detect(), scene.reduced_motion);
+    let mut governor = PerfGovernor::new(profile, scene.reduced_motion);
     let mut cached_dpi = init_dpi;
     let mut last_dpi_check = Instant::now();
     let mut prev_bounds = bounds;
     let mut prev_mouse: Option<[f32; 2]> = None;
     let mut presented_once = false;
+    let mut cold_start = true;
     let mut pending_state_change = false;
     let mut prev_demand = MotionDemand::Burst;
     let mut last_present = Instant::now() - Duration::from_secs(1);
@@ -1311,7 +1389,15 @@ fn run_overlay_thread(
 
     let _ = ready_tx.send(Ok(hwnd.0 as usize));
 
-    while clock.wait() {
+    let mut scan_priority = None;
+    let mut previous_scan: Option<scan::ScanSample> = None;
+    loop {
+        if !governor.prioritize_scan() {
+            scan_priority = None;
+        }
+        if !clock.wait() {
+            break;
+        }
         if queue.stop.load(Ordering::Acquire) {
             break;
         }
@@ -1344,6 +1430,7 @@ fn run_overlay_thread(
             match op {
                 PendingOp::Clear => {
                     scene.clear();
+                    governor.end_scan();
                     had_mutation = true;
                 }
                 PendingOp::Configure(settings) => {
@@ -1354,6 +1441,12 @@ fn run_overlay_thread(
                     had_mutation = true;
                 }
                 PendingOp::Event(event, Some(form)) => {
+                    if event.effect == SwarmCursorEffect::Scan && !event.remove {
+                        let suppressed = scene.reduced_motion && !scene.review_scan;
+                        panes.scan_log(format_args!(
+                            "request suppressed={suppressed} yielded={yielded}"
+                        ));
+                    }
                     scene.apply_presented_event(*event, bounds, now, form);
                     had_mutation = true;
                 }
@@ -1362,6 +1455,7 @@ fn run_overlay_thread(
                     had_mutation = true;
                 }
                 PendingOp::Yield(ack_tx) => {
+                    governor.end_scan();
                     // Hide only the window visibility flag while preserving `scene` springs,
                     // velocities, moods, and `surface` pixels in memory so `Restore` never
                     // triggers a spawn pop-in or redraw flash!
@@ -1383,6 +1477,7 @@ fn run_overlay_thread(
         }
 
         if yielded || bounds[2] <= 0 || bounds[3] <= 0 {
+            governor.end_scan();
             clock.schedule_hidden(now);
             last_tick = now;
             let q_start = quiescent_since.get_or_insert(now);
@@ -1394,15 +1489,15 @@ fn run_overlay_thread(
 
         let active_count = scene.cursors.len();
         if active_count == 0 {
+            governor.end_scan();
             clock.schedule_hidden(now);
             last_tick = now;
             let q_start = quiescent_since.get_or_insert(now);
             governor.note_idle_pause(now.saturating_duration_since(*q_start));
             pending_state_change = false;
             if was_non_empty {
-                surface.pixels_mut().fill(0);
-                need_full_clear = true;
-                prev_dirty.clear();
+                // Hidden panes sample nothing. Keep the dirty list so the next
+                // visible frame clears just the old ink, even after a long idle.
                 was_non_empty = false;
                 presented_once = false;
                 panes.hide();
@@ -1412,7 +1507,18 @@ fn run_overlay_thread(
         // Present immediately on a fresh mutation/decoded clip if at least one burst
         // frame interval has elapsed since the previous present — eliminates up to
         // 160ms of idle-sleep latency while still pacing 200Hz event bursts cleanly.
-        let mutation_ready_to_present = (had_mutation || motion_just_ready)
+        // A wake in the middle of a scan must not insert an extra submit
+        // just before its deadline. A different activity can still take over.
+        let changed = had_mutation || motion_just_ready;
+        let scan_wake = changed && scan_owns_frame(&scene);
+        if scan_wake && scene.review_scan {
+            governor.set_reduced_motion(false);
+        }
+        if scan_wake && !governor.scan_active() {
+            clock.wake_for_scan(&governor, last_present);
+        }
+        let mutation_ready_to_present = changed
+            && !(governor.scan_active() && scan_wake)
             && now.saturating_duration_since(last_present) >= governor.min_burst_interval();
         let need_immediate_present =
             !was_non_empty || had_restore || !presented_once || mutation_ready_to_present;
@@ -1447,12 +1553,10 @@ fn run_overlay_thread(
 
         let active_count = scene.cursors.len();
         if active_count == 0 {
+            governor.end_scan();
             clock.schedule_hidden(now);
             pending_state_change = false;
             if was_non_empty {
-                surface.pixels_mut().fill(0);
-                need_full_clear = true;
-                prev_dirty.clear();
                 was_non_empty = false;
                 presented_once = false;
                 panes.hide();
@@ -1462,8 +1566,23 @@ fn run_overlay_thread(
         was_non_empty = true;
         let personal = scene.cursors.values().any(|c| c.form != BodyForm::Skin);
         let foreground = is_desktop_stage || unsafe { GetForegroundWindow() } == target_hwnd;
-        governor.set_reduced_motion(scene.reduced_motion);
-        let quality = governor.render_quality(active_count);
+        let scanning = scan_owns_frame(&scene);
+        governor.set_reduced_motion(scene.reduced_motion && !scanning);
+        let mut quality = governor.render_quality(active_count);
+        if scanning {
+            quality.local_activity |= scene.review_scan;
+            governor.prepare_scan(now, &mut quality);
+            if governor.prioritize_scan() && scan_priority.is_none() {
+                scan_priority = pacing::ScanPriority::acquire();
+            }
+        } else {
+            scan_priority = None;
+            governor.end_scan();
+        }
+        // A cold status can use the existing leader pane immediately. Defer
+        // decorative edges until the first timely submit or a different task.
+        let status_entry = cold_start && local_status_entry(&scene);
+        quality.local_activity |= status_entry;
         let motion_sheet_active =
             personal && foreground && !scene.reduced_motion && governor.tier() != PerfTier::Reduced;
         scene.sprite_cache.motion_enabled = motion_sheet_active;
@@ -1471,13 +1590,22 @@ fn run_overlay_thread(
             .cursors
             .values()
             .any(|c| c.mood != agent_buddy_protocol::skin::SwarmGoopMood::Idle);
-        let show_frame = !is_desktop_stage && has_non_idle && scene.dock_mode != SwarmDockMode::Off;
+        let show_frame = !status_entry
+            && !scanning
+            && !is_desktop_stage
+            && has_non_idle
+            && scene.dock_mode != SwarmDockMode::Off;
         let animated_border = show_frame && quality.breathing_border_hz > 0;
         let demand = scene.motion_demand(now, animated_border, motion_sheet_active);
-        let next_interval = governor.target_interval(demand, foreground, scene.reduced_motion);
-        clock.schedule_interval(next_interval, now);
+        if scanning {
+            clock.schedule_scan(&governor, now);
+        } else {
+            let interval = governor.target_interval(demand, foreground, scene.reduced_motion);
+            clock.schedule_interval(interval, now);
+        }
 
-        if demand == MotionDemand::Quiescent
+        if !scanning
+            && demand == MotionDemand::Quiescent
             && prev_demand == MotionDemand::Quiescent
             && !pending_state_change
             && !motion_just_ready
@@ -1495,6 +1623,9 @@ fn run_overlay_thread(
         prev_demand = demand;
         let frame_work_start = Instant::now();
         let mut structural_rebuild = false;
+        let prior_scan = previous_scan
+            .take()
+            .filter(|_| presented_once && !pending_state_change && bounds == prev_bounds);
         prev_bounds = bounds;
         prev_mouse = local_mouse;
 
@@ -1547,22 +1678,25 @@ fn run_overlay_thread(
             0
         };
 
-        // Focal promotion: in Compact/Hive mode, promote the 4 most recently active agents to Full
-        let focal_ids = match eff_lod {
-            SwarmCursorLod::Full => None,
-            SwarmCursorLod::Compact | SwarmCursorLod::Hive | SwarmCursorLod::Auto => {
-                Some(scene.focal_agent_ids(4))
-            }
+        // Companion labels are measured by draw_goop_scene_with_context.
+        // Avoid cold GDI rasterization of unused classic cursor titles.
+        let companion = scene.cursor_style.uses_sdf_companion()
+            && scene.skin.body_shape != SwarmBodyShape::ClassicPointer;
+        let cursors_vec: Vec<_> = scene.cursors.values().collect();
+        let classic = if companion {
+            &[][..]
+        } else {
+            cursors_vec.as_slice()
         };
+        let focal_ids =
+            (!companion && eff_lod != SwarmCursorLod::Full).then(|| scene.focal_agent_ids(4));
+        let mut cursor_styles = Vec::with_capacity(classic.len());
+        let mut cursor_titles = Vec::with_capacity(classic.len());
+        let mut desired_rects = Vec::with_capacity(classic.len());
+        let mut pill_dims = Vec::with_capacity(classic.len());
+        let mut detail_widths = Vec::with_capacity(classic.len());
 
-        // Resolve per-cursor LOD style, formatted strings, and cached text measurements
-        let mut cursor_styles = Vec::with_capacity(active_count);
-        let mut cursor_titles = Vec::with_capacity(active_count);
-        let mut desired_rects = Vec::with_capacity(active_count);
-        let mut pill_dims = Vec::with_capacity(active_count);
-        let mut detail_widths = Vec::with_capacity(active_count);
-
-        for cursor in scene.cursors.values() {
+        for &cursor in classic {
             let is_focal = focal_ids
                 .as_ref()
                 .is_none_or(|set| set.contains(&cursor.agent_id));
@@ -1647,12 +1781,28 @@ fn run_overlay_thread(
             .as_deref()
             .map_or(0, |label| text.measure_width(FONT_BADGE, label));
 
-        // Begin high-speed dirty-rect frame draw
+        // Between full companion repaints, submit the live laser position
+        // through the same patch, visibility and retry path as any other frame.
+        let sample = if scanning
+            && quality.local_activity
+            && governor.scan_interval() < Duration::from_millis(50)
+            && companion
+            && cursors_vec.len() == 1
+            && !show_hud
+            && !structural_rebuild
+        {
+            scan::ScanSample::new(cursors_vec[0], height, cursor_scale, now)
+        } else {
+            None
+        };
+        let translated = prior_scan.zip(sample).is_some_and(|(prev, next)| {
+            prev.translate(next, surface.pixels_mut(), width, &mut prev_dirty)
+        });
         let mut canvas = Canvas::new(width, height, surface.pixels_mut());
         if need_full_clear {
             canvas.clear();
             need_full_clear = false;
-        } else {
+        } else if !translated {
             canvas.clear_rects(&prev_dirty);
         }
 
@@ -1914,10 +2064,7 @@ fn run_overlay_thread(
 
         // 3. Draw cursors: skin-driven SDF companion mode (default: Voxy) OR classic pointer mode
         let mut layouts = Vec::with_capacity(active_count);
-        let cursors_vec: Vec<_> = scene.cursors.values().collect();
-        if scene.cursor_style.uses_sdf_companion()
-            && scene.skin.body_shape != SwarmBodyShape::ClassicPointer
-        {
+        if companion && !translated {
             layouts = draw_goop_scene_with_context(
                 &mut canvas,
                 &cursors_vec,
@@ -1934,9 +2081,9 @@ fn run_overlay_thread(
                 },
                 &mut |label| text.measure_width(FONT_COMPACT, label),
             );
-        } else {
+        } else if !companion {
             for pass_focal in [false, true] {
-                for idx in 0..cursors_vec.len() {
+                for idx in 0..classic.len() {
                     let style = cursor_styles[idx];
                     let is_top = style == CursorLodStyle::Full;
                     if is_top != pass_focal {
@@ -1947,7 +2094,7 @@ fn run_overlay_thread(
                     let title = std::mem::take(&mut cursor_titles[idx]);
                     layouts.push(draw_swarm_cursor_chrome(
                         &mut canvas,
-                        cursors_vec[idx],
+                        classic[idx],
                         style,
                         scale,
                         title,
@@ -2037,11 +2184,14 @@ fn run_overlay_thread(
             }
         }
 
-        prev_dirty = canvas.take_dirty();
+        if !translated {
+            prev_dirty = canvas.take_dirty();
+        }
 
         if !presentation.ready(now) {
             continue;
         }
+        let scan = scene.cursors.values().find(|c| c.scan_progress.is_some());
         if let Err(error) = panes.present(
             &surface,
             bounds,
@@ -2049,15 +2199,37 @@ fn run_overlay_thread(
             &prev_dirty,
             now,
             need_immediate_present,
+            scan.is_some(),
         ) {
+            if scan.is_some() {
+                panes.scan_log(format_args!("laser visible=false reason=present_failed"));
+            }
             tracing::warn!("present companion pixels: {error}");
             if !presentation.failed(now) {
                 break;
             }
             continue;
         }
+        let submit_work = frame_work_start.elapsed();
+        if !translated {
+            previous_scan = sample;
+        }
+        // A review requests fixed compact scan pacing. Keep the profile ceiling
+        // and explicit FPS cap. Never backfill frames missed under load.
+        if !scene.review_scan {
+            governor.record_scan(submit_work);
+        }
+        let laser = scan.filter(|_| panes.tracing()).and_then(|c| {
+            let sample = scan::ScanSample::new(c, height, cursor_scale, now);
+            if sample.is_none() {
+                panes.scan_log(format_args!("laser visible=false reason=invalid_geometry"));
+            }
+            sample
+        });
+        panes.trace_presentation(&surface, bounds, active_count, laser, submit_work);
         presented_once = true;
-        pending_state_change = false;
+        cold_start = status_entry && submit_work >= governor.min_burst_interval() * 2;
+        pending_state_change = status_entry;
         last_motion_gen = motion_gen;
         last_present = Instant::now();
         presentation = PresentationRetry::default();
@@ -2131,6 +2303,50 @@ mod tests {
         let mut ev: SwarmCursorEvent = serde_json::from_str(r#"{"agent_id":"ended"}"#).unwrap();
         ev.remove = remove;
         PendingOp::Event(Box::new(ev), Some(BodyForm::Skin))
+    }
+
+    #[test]
+    fn scan_startup_only_defers_edges_for_planned_status() {
+        let bounds = [0, 0, 1280, 720];
+        let now = Instant::now();
+        let mut scene = SwarmSceneState::default();
+        let mut ev: SwarmCursorEvent =
+            serde_json::from_str(r#"{"agent_id":"lead","effect":"assemble"}"#).unwrap();
+        scene.apply_planned_event(ev.clone(), bounds, now);
+        assert!(local_status_entry(&scene));
+        ev.effect = SwarmCursorEffect::Scan;
+        scene.apply_planned_event(ev.clone(), bounds, now);
+        assert!(local_status_entry(&scene));
+        scene.step(0.016, now);
+        assert!(scan_owns_frame(&scene));
+        scene.reduced_motion = true;
+        assert!(!scan_owns_frame(&scene));
+        assert!(!local_status_entry(&scene));
+        scene.reduced_motion = false;
+        ev.agent_id = "other".into();
+        ev.effect = SwarmCursorEffect::Pulse;
+        scene.apply_planned_event(ev, bounds, now);
+        assert!(!scan_owns_frame(&scene));
+        assert!(!local_status_entry(&scene));
+    }
+
+    #[test]
+    fn scan_status_coalescing_preserves_changes_and_boundaries() {
+        let mut scan: SwarmCursorEvent =
+            serde_json::from_str(r#"{"agent_id":"lead","effect":"scan"}"#).unwrap();
+        let planned = Some(BodyForm::Skin);
+        let queued = PendingOp::Event(Box::new(scan.clone()), planned);
+        assert!(queued.repeats_status(&scan, planned));
+        assert!(!queued.repeats_status(&scan, None));
+        assert!(!PendingOp::Clear.repeats_status(&scan, planned));
+        assert!(!PendingOp::Restore.repeats_status(&scan, planned));
+        scan.verb = Some("New capture".into());
+        assert!(!queued.repeats_status(&scan, planned));
+        scan.effect = SwarmCursorEffect::Assemble;
+        let start = PendingOp::Event(Box::new(scan.clone()), planned);
+        assert!(start.repeats_status(&scan, planned));
+        scan.remove = true;
+        assert!(!start.repeats_status(&scan, planned));
     }
 
     #[test]

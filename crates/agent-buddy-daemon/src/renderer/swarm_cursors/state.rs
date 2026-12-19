@@ -14,7 +14,7 @@ use agent_buddy_protocol::skin::{
 };
 
 use super::BodyForm;
-use super::behavior::{RestContext, RestMotion, ScanSweep};
+use super::behavior::{CLICK_SECS, ENTER_SECS, PointerCue, RestContext, RestMotion, ScanSweep};
 use super::persona::Pose;
 use super::sprites::SpriteCache;
 
@@ -34,8 +34,6 @@ pub(crate) enum MotionDemand {
 }
 
 const MAX_TRAIL_POINTS: usize = 14;
-const MAX_PULSES: usize = 4;
-const PULSE_DURATION_SECS: f32 = 0.52;
 const HANDOFF_DURATION_SECS: f32 = 1.65;
 const MERGE_DURATION_SECS: f32 = 0.55;
 const FADE_OUT_SECS: f32 = 0.45;
@@ -61,9 +59,21 @@ pub(crate) struct TrailSample {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PulseWave {
-    pub x: f32,
-    pub y: f32,
+    pub point: [f32; 2],
+    pub rect: Option<[f32; 4]>,
+    pub cue: Option<PointerCue>,
     pub age_secs: f32,
+    started: Instant,
+}
+
+impl PulseWave {
+    pub fn beat_age(self) -> f32 {
+        if self.cue == Some(PointerCue::Double) && self.age_secs >= ENTER_SECS {
+            self.age_secs - ENTER_SECS
+        } else {
+            self.age_secs
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +125,10 @@ pub(crate) struct ActiveSwarmCursor {
     pub handoff_age_secs: f32,
 
     pub trail: VecDeque<TrailSample>,
-    pub pulses: Vec<PulseWave>,
+    pub pulse: Option<PulseWave>,
+    pub pointer_cue: Option<PointerCue>,
+    // Keep the edge latched after the visual expires, until the snapshot changes.
+    pulse_requested: bool,
     pub last_event_at: Instant,
     pub detail_updated_at: Instant,
     pub ttl: Duration,
@@ -193,6 +206,8 @@ pub(crate) struct ActiveSwarmCursor {
 #[derive(Debug)]
 pub(crate) struct SwarmSceneState {
     pub reduced_motion: bool,
+    /// Scoped review may exercise a planned laser while bodies stay still.
+    pub review_scan: bool,
     pub is_desktop_stage: bool,
     pub foreground_rect_local: Option<[i32; 4]>,
     pub target_bounds: Option<[i32; 4]>,
@@ -216,6 +231,7 @@ impl Default for SwarmSceneState {
     fn default() -> Self {
         Self {
             reduced_motion: false,
+            review_scan: false,
             is_desktop_stage: false,
             foreground_rect_local: None,
             target_bounds: None,
@@ -585,7 +601,7 @@ impl SwarmSceneState {
         overlay_rect: [i32; 4],
         now: Instant,
     ) {
-        self.update_body(event, overlay_rect, now, BodyForm::Skin);
+        self.update_body(event, overlay_rect, now, BodyForm::Skin, false);
     }
 
     fn update_body(
@@ -594,9 +610,10 @@ impl SwarmSceneState {
         overlay_rect: [i32; 4],
         now: Instant,
         form: BodyForm,
+        planned: bool,
     ) {
-        let reduced_motion = self.reduced_motion
-            && self.skin.body_shape == agent_buddy_protocol::skin::SwarmBodyShape::CustomSprite;
+        let reduced_motion = self.reduced_motion;
+        let suppress_scan = reduced_motion && !(planned && self.review_scan);
         if event.remove {
             let can_merge = !reduced_motion
                 && !event.agent_id.starts_with("dispatch-travel-")
@@ -811,10 +828,28 @@ impl SwarmSceneState {
         let path_duration = event
             .path_duration_ms
             .map_or(0.0, |ms| (ms as f32) / 1000.0);
-        let trigger_pulse = matches!(
-            event.effect,
-            SwarmCursorEffect::Pulse | SwarmCursorEffect::KeyCombo
+        let pointer_cue = PointerCue::resolve(
+            event.tool,
+            event.signal.as_ref().and_then(|s| s.modifier.as_deref()),
+            event.signal.as_ref().map(|s| s.impression),
         );
+        let pulse_requested = !reduced_motion
+            && (event.tool == SwarmCursorTool::Click
+                || matches!(
+                    event.effect,
+                    SwarmCursorEffect::Pulse | SwarmCursorEffect::KeyCombo
+                ));
+        let new_pulse = |x: f64, y: f64| PulseWave {
+            point: look_at.unwrap_or([x as f32, y as f32]),
+            rect: highlight_rect,
+            cue: pointer_cue,
+            age_secs: 0.0,
+            started: now,
+        };
+        let cue_age = event.gesture_age_secs.unwrap_or(0.0).max(0.0);
+        event.gesture = event
+            .gesture
+            .filter(|g| g.is_sustained() || cue_age < GESTURE_DURATION_SECS);
         let progress_ramp_duration = event
             .progress_duration_ms
             .map_or(0.0, |ms| (ms as f32) / 1000.0);
@@ -822,6 +857,18 @@ impl SwarmSceneState {
         if let Some(cursor) = self.cursors.get_mut(&event.agent_id) {
             // Snapshot the pre-mutation activity state so an unchanged planned projection can
             // be told apart from a real new cue / work update without waking a sleeping body.
+            let trigger_pulse = pulse_requested
+                && (!planned
+                    || !cursor.pulse_requested
+                    || cursor.pointer_cue != pointer_cue
+                    || cursor.tool != event.tool
+                    || cursor.highlight_rect != highlight_rect
+                    || cursor.look_at != look_at
+                    || (look_at.is_none()
+                        && highlight_rect.is_none()
+                        && (cursor.target_x != tx || cursor.target_y != ty)));
+            cursor.pulse_requested = pulse_requested;
+            cursor.pointer_cue = pointer_cue;
             let prev_gesture = cursor.gesture;
             let prev_tool = cursor.tool;
             let prev_verb = cursor.verb.clone();
@@ -843,9 +890,10 @@ impl SwarmSceneState {
             }
             cursor.scan.update(
                 event.effect == SwarmCursorEffect::Scan,
-                event.effect != SwarmCursorEffect::Scan
-                    && (event.tool != SwarmCursorTool::Pointer
-                        || event.effect != SwarmCursorEffect::None),
+                suppress_scan
+                    || event.effect != SwarmCursorEffect::Scan
+                        && (event.tool != SwarmCursorTool::Pointer
+                            || event.effect != SwarmCursorEffect::None),
                 now,
             );
             cursor.scan_progress = cursor.scan.progress(now);
@@ -901,14 +949,11 @@ impl SwarmSceneState {
                 // The planner sends the cue's current age on every replan. Preserve it so an
                 // unrelated snapshot refresh does not restart a gesture from zero; a fresh cue
                 // (or a deliberate repeat of the same gesture) arrives with age ~0.
-                cursor.gesture_age = event.gesture_age_secs.unwrap_or(0.0).max(0.0);
+                cursor.gesture_age = cue_age;
                 cursor.asleep = gesture == BuddyGesture::Sleep;
                 // Restart the entrance pop only for a fresh Wake cue (age ~0). A replan
                 // carries the original cue with a later age and must not replay the pop.
-                let cue_age = event.gesture_age_secs.unwrap_or(0.0).max(0.0);
-                if gesture == BuddyGesture::Wake
-                    && (cursor.gesture != Some(BuddyGesture::Wake) || cue_age < 0.05)
-                {
+                if !reduced_motion && gesture == BuddyGesture::Wake && cue_age < 0.05 {
                     cursor.wake_pop_age = 0.0;
                 }
             } else if cursor.gesture.is_some_and(|g| !g.is_sustained())
@@ -1002,7 +1047,7 @@ impl SwarmSceneState {
             cursor.dock_slot = dock_slot;
             cursor.perch_y = None;
             cursor.latch_anchor = latch_anchor;
-            if look_at.is_some() || dock_slot.is_some() {
+            if planned || look_at.is_some() || dock_slot.is_some() {
                 cursor.look_at = look_at;
             }
             if let Some(radius) = event.radius {
@@ -1037,20 +1082,22 @@ impl SwarmSceneState {
                 cursor.form_started = now;
                 cursor.form = form;
             }
+            if reduced_motion {
+                cursor.wake_pop_age = 10.0;
+                cursor.celebrate_age = 12.0;
+            }
             cursor.reduced_motion = reduced_motion;
             cursor.opacity = 1.0;
             if trigger_pulse {
-                if cursor.pulses.len() >= MAX_PULSES {
-                    cursor.pulses.remove(0);
-                }
-                cursor.pulses.push(PulseWave {
-                    x: cursor.target_x as f32,
-                    y: cursor.target_y as f32,
-                    age_secs: 0.0,
-                });
+                cursor.pulse = Some(new_pulse(cursor.target_x, cursor.target_y));
+            } else if reduced_motion
+                || cursor
+                    .highlight_rect
+                    .is_some_and(|rect| cursor.pulse.is_some_and(|p| p.rect != Some(rect)))
+            {
+                cursor.pulse = None;
             }
         } else {
-            let mut pulses = Vec::new();
             // When splitting out of a Mother companion (`parent_id`), spawn at Mother's
             // live position so spring + pairwise `smin` physically peels the sub-agent off!
             let parent_origin = event
@@ -1077,13 +1124,6 @@ impl SwarmSceneState {
             } else {
                 (tx, ty, tx, ty)
             };
-            if trigger_pulse {
-                pulses.push(PulseWave {
-                    x: goal_x as f32,
-                    y: goal_y as f32,
-                    age_secs: 0.0,
-                });
-            }
             let init_progress = event.progress.unwrap_or(0.0);
             let target_progress = event.progress_target.or(event.progress);
             let ramp_dur = if event.progress_target.is_some() {
@@ -1121,7 +1161,7 @@ impl SwarmSceneState {
                 base_radius
             };
             let mut scan = ScanSweep::default();
-            scan.update(event.effect == SwarmCursorEffect::Scan, false, now);
+            scan.update(event.effect == SwarmCursorEffect::Scan, suppress_scan, now);
             self.cursors.insert(
                 event.agent_id.clone(),
                 ActiveSwarmCursor {
@@ -1143,7 +1183,7 @@ impl SwarmSceneState {
                     display_progress: init_progress,
                     keys: event.keys,
                     gesture: event.gesture,
-                    gesture_age: 0.0,
+                    gesture_age: cue_age,
                     bubble: event.bubble.clone(),
                     bubble_age: 0.0,
                     idle_secs: 0.0,
@@ -1175,7 +1215,9 @@ impl SwarmSceneState {
                     handoff_from,
                     handoff_age_secs: 0.0,
                     trail: VecDeque::with_capacity(MAX_TRAIL_POINTS),
-                    pulses,
+                    pulse: pulse_requested.then(|| new_pulse(goal_x, goal_y)),
+                    pointer_cue,
+                    pulse_requested,
                     last_event_at: now,
                     detail_updated_at: now,
                     ttl,
@@ -1196,8 +1238,8 @@ impl SwarmSceneState {
                     look_dx: 0.0,
                     look_dy: 0.15,
                     blink_timer: 0.0,
-                    celebrate_age: 0.0,
-                    wake_pop_age: 0.0,
+                    celebrate_age: if reduced_motion { 12.0 } else { 0.0 },
+                    wake_pop_age: if reduced_motion { 10.0 } else { 0.0 },
                     peak_dash_speed: 0.0,
                     landing_squash_age: 10.0,
                     was_tethered: latch_anchor.is_some(),
@@ -1245,7 +1287,7 @@ impl SwarmSceneState {
         let clear_signal = event.signal.is_none();
         let clear_gesture = event.gesture.is_none();
         let clear_bubble = event.bubble.is_none();
-        self.update_body(event, bounds, now, form);
+        self.update_body(event, bounds, now, form, true);
         if let Some(cursor) = self.cursors.get_mut(&id) {
             cursor.lifecycle_bound = true;
             if clear_signal {
@@ -1320,9 +1362,15 @@ impl SwarmSceneState {
                 ),
                 sim_dt,
             );
-            cursor.anim_phase = (cursor.anim_phase + sim_dt * 3.0) % std::f32::consts::TAU;
-            cursor.elapsed_secs += sim_dt;
-            cursor.wake_pop_age = (cursor.wake_pop_age + sim_dt).min(10.0);
+            if !cursor.reduced_motion {
+                cursor.anim_phase = (cursor.anim_phase + sim_dt * 3.0) % std::f32::consts::TAU;
+                cursor.elapsed_secs += sim_dt;
+            }
+            cursor.wake_pop_age = if cursor.reduced_motion {
+                10.0
+            } else {
+                (cursor.wake_pop_age + sim_dt).min(10.0)
+            };
 
             // Desktop-pet clocks: gesture, speech bubble, idle / sleep, petting.
             cursor.gesture_age = (cursor.gesture_age + sim_dt).min(60.0);
@@ -1570,7 +1618,10 @@ impl SwarmSceneState {
             let cur_spd = (cursor.vx as f32)
                 .hypot(cursor.vy as f32)
                 .max(step_spd * 0.5);
-            if cur_spd > 130.0 {
+            if cursor.reduced_motion {
+                cursor.peak_dash_speed = 0.0;
+                cursor.landing_squash_age = 10.0;
+            } else if cur_spd > 130.0 {
                 cursor.peak_dash_speed = cursor.peak_dash_speed.max(cur_spd);
                 cursor.landing_squash_age = 10.0;
             } else if cursor.peak_dash_speed > 130.0 && cur_spd < 85.0 {
@@ -1633,13 +1684,17 @@ impl SwarmSceneState {
             cursor.subd_ratio += (goal_subd - cursor.subd_ratio) * subd_blend;
             cursor.goop_radius += (cursor.target_radius - cursor.goop_radius) * subd_blend;
             if cursor.mood == SwarmGoopMood::Happy {
-                cursor.celebrate_age = (cursor.celebrate_age + sim_dt).min(12.0);
+                cursor.celebrate_age = if cursor.reduced_motion {
+                    12.0
+                } else {
+                    (cursor.celebrate_age + sim_dt).min(12.0)
+                };
             } else {
                 cursor.celebrate_age = 0.0;
             }
 
             // Advance organic companion eye gaze, natural blink, and edge-peel snap droplet
-            if blink_interval > 0.25 {
+            if !cursor.reduced_motion && blink_interval > 0.25 {
                 cursor.blink_timer = (cursor.blink_timer + sim_dt) % blink_interval;
             } else {
                 cursor.blink_timer = 0.0;
@@ -1691,7 +1746,10 @@ impl SwarmSceneState {
                     } else {
                         (0.0, 0.08)
                     }
-                } else if pet.idle_look_around && cursor.idle_secs > LOOK_AROUND_AFTER_SECS {
+                } else if !cursor.reduced_motion
+                    && pet.idle_look_around
+                    && cursor.idle_secs > LOOK_AROUND_AFTER_SECS
+                {
                     // Bored idle: glance left and right instead of staring ahead.
                     let glance = (cursor.idle_secs * 0.9).sin();
                     let lift = (cursor.idle_secs * 0.37).cos() * 0.18;
@@ -1700,7 +1758,11 @@ impl SwarmSceneState {
                     ((cursor.anim_phase * 0.45).sin() * 0.24, 0.12)
                 }
             };
-            let gaze_blend = exp_smooth(14.0, sim_dt);
+            let gaze_blend = if cursor.reduced_motion {
+                1.0
+            } else {
+                exp_smooth(14.0, sim_dt)
+            };
             cursor.look_dx += (goal_lx - cursor.look_dx) * gaze_blend;
             cursor.look_dy += (goal_ly - cursor.look_dy) * gaze_blend;
 
@@ -1727,11 +1789,13 @@ impl SwarmSceneState {
                 }
             }
 
-            // Advance click pulse ripples
-            for pulse in &mut cursor.pulses {
-                pulse.age_secs += sim_dt;
+            // Wall time prevents suspended windows from replaying a stale impact.
+            if let Some(pulse) = &mut cursor.pulse {
+                pulse.age_secs = now.saturating_duration_since(pulse.started).as_secs_f32();
+                if cursor.reduced_motion || pulse.beat_age() >= CLICK_SECS {
+                    cursor.pulse = None;
+                }
             }
-            cursor.pulses.retain(|p| p.age_secs < PULSE_DURATION_SECS);
 
             // Advance handoff arc fade
             if cursor.handoff_from.is_some() {
@@ -1836,19 +1900,23 @@ impl SwarmSceneState {
                 || c.vx.abs() > 3.0
                 || c.vy.abs() > 3.0;
             let path_active = c.path_points.len() >= 2 && c.path_elapsed < c.path_duration;
+            let decorative_fx = !c.reduced_motion
+                && (c.pulse.is_some()
+                    || !c.trail.is_empty()
+                    || c.handoff_from.is_some()
+                    || c.snap_droplet.is_some()
+                    || c.wake_pop_age < 0.85
+                    || c.landing_squash_age < 0.55
+                    || c.petted_age < PETTING_DURATION_SECS
+                    || (c.highlight_rect.is_some() && c.highlight_age_secs < ENTER_SECS)
+                    || (self.skin.pet.gestures && c.gesture.is_some_and(|g| !g.is_sustained()))
+                    || (c.mood == SwarmGoopMood::Happy && c.celebrate_age < 2.2));
+            // A review laser can be the only moving element. Keep burst
+            // demand until its final row has been cleared on the next tick.
             let fx_active = c.merge_age.is_some()
-                || !c.pulses.is_empty()
-                || !c.trail.is_empty()
-                || c.handoff_from.is_some()
-                || c.snap_droplet.is_some()
                 || c.scan_progress.is_some()
-                || c.wake_pop_age < 0.85
-                || c.landing_squash_age < 0.55
-                || c.petted_age < PETTING_DURATION_SECS
-                || (c.highlight_rect.is_some() && c.highlight_age_secs < 0.35)
-                || c.gesture.is_some_and(|g| !g.is_sustained())
+                || decorative_fx
                 || c.bubble.is_some()
-                || (c.mood == SwarmGoopMood::Happy && c.celebrate_age < 2.2)
                 || (c.goop_radius - c.target_radius).abs() > 0.25
                 || c.target_progress
                     .is_some_and(|p| (p - c.display_progress).abs() > 0.005)
@@ -1859,7 +1927,9 @@ impl SwarmSceneState {
                 && !c.reduced_motion
                 && !one_shot_done
                 && matches!(c.form, BodyForm::Portrait(_) | BodyForm::Partner(_));
-            let active_tool = c.mood != SwarmGoopMood::Idle && c.tool != SwarmCursorTool::Pointer;
+            let active_tool = !c.reduced_motion
+                && c.mood != SwarmGoopMood::Idle
+                && !matches!(c.tool, SwarmCursorTool::Pointer | SwarmCursorTool::Click);
 
             if spring_moving || path_active || fx_active || sheet_animating || active_tool {
                 return MotionDemand::Burst;
@@ -2098,6 +2168,56 @@ mod tests {
     }
 
     #[test]
+    fn click_uses_independent_aim_and_replans_do_not_replay_it() {
+        let mut scene = SwarmSceneState::default();
+        let start = Instant::now();
+        let bounds = [100, 80, 800, 600];
+        let mut event = base_event("hit", 0.75, 0.25);
+        event.tool = SwarmCursorTool::Click;
+        event.look_at_space = Some(SwarmCursorSpace::ScreenPx);
+        event.look_at = Some([220.0, 140.0]);
+        event.signal = Some(agent_buddy_protocol::skin::SwarmSignalSlot {
+            impression: SwarmCursorImpression::Click,
+            modifier: Some("click.double".into()),
+            ..Default::default()
+        });
+        scene.apply_planned_event(event.clone(), bounds, start);
+        let later = start + Duration::from_millis(280);
+        scene.apply_planned_event(event.clone(), bounds, later);
+        scene.step(0.016, later);
+        let pulse = scene.cursors["hit"].pulse.unwrap();
+        assert_eq!(pulse.point, [120.0, 60.0]);
+        assert_eq!(pulse.cue, Some(PointerCue::Double));
+        assert!((pulse.beat_age() - 0.1).abs() < 0.001);
+        let settled = start + Duration::from_secs(1);
+        scene.step(0.016, settled);
+        scene.apply_planned_event(event.clone(), bounds, settled);
+        assert!(scene.cursors["hit"].pulse.is_none());
+        // A direct input event is a distinct click even at the same point.
+        scene.apply_event(event, bounds, settled);
+        assert_eq!(scene.cursors["hit"].pulse.unwrap().age_secs, 0.0);
+    }
+
+    #[test]
+    fn reduced_motion_keeps_pointer_semantics_without_a_wave_or_stale_gesture() {
+        let mut scene = SwarmSceneState {
+            reduced_motion: true,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let mut event = base_event("hit", 0.5, 0.5);
+        event.tool = SwarmCursorTool::Click;
+        event.gesture = Some(BuddyGesture::Dash);
+        event.gesture_age_secs = Some(GESTURE_DURATION_SECS);
+        scene.apply_event(event, [0, 0, 400, 300], start);
+        scene.step(0.16, start + Duration::from_millis(160));
+        let c = &scene.cursors["hit"];
+        assert_eq!(c.pointer_cue, Some(PointerCue::Left));
+        assert!(c.pulse.is_none() && c.gesture.is_none());
+        assert_eq!(c.anim_phase, 0.0);
+    }
+
+    #[test]
     fn fast_capture_keeps_scan_visible_without_delaying_the_operation() {
         let mut scene = SwarmSceneState::default();
         let start = Instant::now();
@@ -2125,7 +2245,7 @@ mod tests {
         event.tool = SwarmCursorTool::Click;
         scene.apply_event(event, [0, 0, 800, 600], start + Duration::from_millis(10));
         assert_eq!(scene.cursors["scan"].activity, SwarmCursorEffect::None);
-        assert!(!scene.cursors["scan"].pulses.is_empty());
+        assert!(scene.cursors["scan"].pulse.is_some());
     }
 
     #[test]

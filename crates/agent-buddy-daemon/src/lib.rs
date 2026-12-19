@@ -970,7 +970,7 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
                             opts.capture_visible,
                         ))
                     };
-                if let Err(err) = run_stdio_loop(DaemonCore::new(renderer)) {
+                if let Err(err) = run_stdio_loop(DaemonCore::for_desktop(renderer)) {
                     eprintln!("{bin_name}: stdio loop error: {err}");
                     return 1;
                 }
@@ -2311,7 +2311,7 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                         opts.capture_visible,
                     ))
                 };
-                let core = DaemonCore::new(renderer);
+                let core = DaemonCore::for_desktop(renderer);
                 let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
                 let (http_listener, local_addr) = match bind_http(&opts.http_addr).await {

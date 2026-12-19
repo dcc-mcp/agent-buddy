@@ -1,8 +1,12 @@
 //! One render thread and one premultiplied canvas, with compact physical Win32 roots.
+mod trace;
 use super::*;
 use crate::renderer::swarm_cursors::footprint::{self, Patch};
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW, WINDOW_EX_STYLE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, GetPropW, SWP_HIDEWINDOW, SetPropW,
+    WINDOW_EX_STYLE,
+};
 use windows::core::w;
 
 const Z_SYNC_INTERVAL: Duration = Duration::from_millis(150);
@@ -14,6 +18,10 @@ struct PresentedPatch {
 }
 
 impl PresentedPatch {
+    fn same_bitmap(self, other: Self) -> bool {
+        self.hash == other.hash && self.screen_rect[2..] == other.screen_rect[2..]
+    }
+
     fn overlap_area(self, other: Self) -> i64 {
         let [ax, ay, aw, ah] = self.screen_rect;
         let [bx, by, bw, bh] = other.screen_rect;
@@ -90,6 +98,25 @@ fn plan_slot_assignment(
         swaps.push((dst_slot, old_slot));
         slot_to_in[dst_slot] = Some(p_idx);
         in_used[p_idx] = true;
+    }
+
+    // A sweep can advance farther than its own height in one frame. Reserve
+    // translated bitmaps before an unrelated patch can take their HWND.
+    for (idx, &cur) in incoming.iter().enumerate() {
+        if in_used[idx] {
+            continue;
+        }
+        if let Some(slot) = (0..n)
+            .filter(|&s| {
+                slot_to_in[s].is_none()
+                    && sim_vis[s]
+                    && sim_pres[s].is_some_and(|prev| prev.same_bitmap(cur))
+            })
+            .min_by_key(|&s| sim_pres[s].unwrap().center_l1(cur))
+        {
+            slot_to_in[slot] = Some(idx);
+            in_used[idx] = true;
+        }
     }
 
     // Pass 2: Match remaining incoming patches to remaining active slots in 0..n by
@@ -177,11 +204,36 @@ fn hash_patch_pixels(pixels: &[u8], surface_width: usize, p: Patch) -> u64 {
 }
 
 pub(super) struct Panes {
+    trace: Option<trace::Trace>,
     inner: PanesInner,
     scanner: footprint::PatchScanner,
 }
 
+// A sparse scan animation can momentarily create hundreds of HWNDs.
+// Retain a small warm pool and drain only unused secondary slots after
+// demand has stayed low, with a per-tick destruction budget.
+#[derive(Default)]
+struct SparePanes {
+    since: Option<Instant>,
+}
+impl SparePanes {
+    fn release_budget(&mut self, allocated: usize, active: usize, now: Instant) -> usize {
+        let warm = active.saturating_mul(2).max(12);
+        if allocated <= warm {
+            self.since = None;
+            return 0;
+        }
+        if now.saturating_duration_since(*self.since.get_or_insert(now))
+            < Duration::from_millis(800)
+        {
+            return 0;
+        }
+        (allocated - warm).min(8)
+    }
+}
+
 struct PanesInner {
+    spares: SparePanes,
     handles: Vec<HWND>,
     active: usize,
     style: WINDOW_EX_STYLE,
@@ -193,6 +245,8 @@ struct PanesInner {
     last_foreground: HWND,
     presented: Vec<Option<PresentedPatch>>,
     visible: Vec<bool>,
+    // Ephemeral slot indices after assignment, only for traced frames.
+    submitted: Option<Vec<(usize, Instant)>>,
 }
 
 impl Panes {
@@ -201,8 +255,10 @@ impl Panes {
         target: HWND,
         style: WINDOW_EX_STYLE,
         capture_visible: bool,
+        review: Option<WindowReview>,
     ) -> Result<Self, String> {
-        let inner = PanesInner {
+        let mut inner = PanesInner {
+            spares: SparePanes::default(),
             handles: vec![first],
             active: 0,
             style,
@@ -218,12 +274,46 @@ impl Panes {
             last_foreground: HWND(std::ptr::null_mut()),
             presented: vec![None],
             visible: vec![false],
+            submitted: None,
         };
         inner.tag(first)?;
+        // Never change display affinity to collect the renderer's own layers.
+        let trace = trace::Trace::open(review, target.0 as u64, |key| std::env::var_os(key));
+        inner.submitted = trace.as_ref().map(|_| Vec::new());
         Ok(Self {
+            trace,
             inner,
             scanner: footprint::PatchScanner::default(),
         })
+    }
+
+    pub(super) fn tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    pub(super) fn set_review_scan(&mut self, enabled: bool) {
+        if let Some(trace) = &mut self.trace {
+            trace.review_scan = enabled;
+        }
+    }
+
+    pub(super) fn scan_log(&mut self, event: std::fmt::Arguments<'_>) {
+        if let Some(trace) = &mut self.trace {
+            trace.scan_log(event);
+        }
+    }
+
+    pub(super) fn trace_presentation(
+        &mut self,
+        surface: &DibSurface,
+        bounds: [i32; 4],
+        count: usize,
+        scan: Option<scan::ScanSample>,
+        work: Duration,
+    ) {
+        if let Some(trace) = &mut self.trace {
+            trace.record(surface, bounds, count, &self.inner, scan, work);
+        }
     }
 
     pub(super) fn all_hidden(&self) -> bool {
@@ -241,10 +331,14 @@ impl Panes {
                 }
             }
         }
+        if let Some(trace) = &mut self.trace {
+            trace.hide();
+        }
         self.inner.active = 0;
         self.inner.last_z_sync = None;
         self.inner.presented.fill(None);
         self.inner.visible.fill(false);
+        self.inner.trim_hidden(Instant::now());
     }
 
     pub(super) fn present(
@@ -255,16 +349,43 @@ impl Panes {
         dirty: &[[i32; 4]],
         now: Instant,
         force_z_sync: bool,
+        scanning: bool,
     ) -> Result<(), String> {
-        let patches = self
-            .scanner
-            .scan_in_rects(surface.pixels(), surface.width as usize, dirty);
+        let pixels = surface.pixels();
+        let width = surface.width as usize;
+        let patches = if scanning {
+            self.scanner.scan_laser_in_rects(pixels, width, dirty)
+        } else {
+            self.scanner.scan_in_rects(pixels, width, dirty)
+        };
         self.inner
             .present_patches(surface, bounds, maximized, patches, now, force_z_sync)
     }
 }
 
 impl PanesInner {
+    fn trim_hidden(&mut self, now: Instant) {
+        let budget = self
+            .spares
+            .release_budget(self.handles.len(), self.active, now);
+        for _ in 0..budget {
+            let last = self.handles.len() - 1;
+            let hwnd = self.handles[last];
+            if last == 0
+                || last < self.active
+                || self.visible[last]
+                || self.presented[last].is_some()
+                || unsafe { IsWindowVisible(hwnd).as_bool() }
+                || unsafe { DestroyWindow(hwnd) }.is_err()
+            {
+                break;
+            }
+            self.handles.pop();
+            self.visible.pop();
+            self.presented.pop();
+        }
+    }
+
     fn tag(&self, hwnd: HWND) -> Result<(), String> {
         let group = self.handles[0];
         unsafe {
@@ -349,11 +470,37 @@ impl PanesInner {
             self.visible.swap(a, b);
         }
 
+        if let Some(submitted) = &mut self.submitted {
+            submitted.clear();
+        }
         for (slot, &in_idx) in order.iter().enumerate() {
             let hwnd = self.handles[slot];
             let p = patches[in_idx];
             let cur = incoming[in_idx];
-            if self.visible[slot] && self.presented[slot] == Some(cur) {
+            if self.visible[slot]
+                && let Some(prev) = self.presented[slot]
+                && prev.same_bitmap(cur)
+            {
+                // The layered HWND retains its bitmap. A translation needs no
+                // new source pixels, even if the host itself moved.
+                if prev != cur {
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            None,
+                            cur.screen_rect[0],
+                            cur.screen_rect[1],
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                        )
+                    }
+                    .map_err(|e| e.to_string())?;
+                    if let Some(submitted) = &mut self.submitted {
+                        submitted.push((slot, Instant::now()));
+                    }
+                    self.presented[slot] = Some(cur);
+                }
                 continue;
             }
             // UpdateLayeredWindow changes both the *physical HWND rectangle* and
@@ -381,16 +528,18 @@ impl PanesInner {
                 )
             }
             .map_err(|e| e.to_string())?;
+            if let Some(submitted) = &mut self.submitted {
+                submitted.push((slot, Instant::now()));
+            }
             self.presented[slot] = Some(cur);
         }
-        for idx in patches.len()..self.handles.len() {
-            if self.visible[idx] || idx < prev_active {
-                unsafe {
-                    let _ = ShowWindow(self.handles[idx], SW_HIDE);
-                }
-                self.visible[idx] = false;
-                self.presented[idx] = None;
-            }
+        // Slot assignment keeps all survivors in the prefix. Retire the
+        // old frame's remaining roots in one window-manager transaction.
+        if patches.len() < prev_active {
+            let retired = patches.len()..prev_active;
+            hide_retired(&self.handles[retired.clone()]);
+            self.visible[retired.clone()].fill(false);
+            self.presented[retired].fill(None);
         }
         self.active = patches.len();
         if self.active > 0 {
@@ -421,35 +570,61 @@ impl PanesInner {
                 self.last_bounds = bounds;
                 self.last_foreground = fg;
             }
-            for pair in self.handles[..self.active].windows(2) {
-                let (above, h) = (pair[0], pair[1]);
-                unsafe {
-                    if !IsWindowVisible(h).as_bool()
-                        || GetWindow(h, GW_HWNDPREV).ok() != Some(above)
-                    {
-                        SetWindowPos(
-                            h,
-                            Some(above),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE
-                                | SWP_NOSIZE
-                                | SWP_NOACTIVATE
-                                | SWP_NOOWNERZORDER
-                                | SWP_SHOWWINDOW,
-                        )
-                        .map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-            for slot in 0..self.active {
-                self.visible[slot] = true;
-            }
+            sync_followers(&self.handles[..self.active]).map_err(|e| e.to_string())?;
+            self.visible[..self.active].fill(true);
         }
+        self.trim_hidden(now);
         Ok(())
     }
+}
+
+fn hide_retired(handles: &[HWND]) {
+    let flags = SWP_NOMOVE
+        | SWP_NOSIZE
+        | SWP_NOACTIVATE
+        | SWP_NOOWNERZORDER
+        | SWP_NOZORDER
+        | SWP_HIDEWINDOW;
+    let batch = || unsafe {
+        let mut batch = BeginDeferWindowPos(handles.len() as i32)?;
+        for &hwnd in handles {
+            batch = DeferWindowPos(batch, hwnd, None, 0, 0, 0, 0, flags)?;
+        }
+        EndDeferWindowPos(batch)
+    };
+    if handles.len() == 1 || batch().is_err() {
+        for &hwnd in handles {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn sync_followers(handles: &[HWND]) -> windows::core::Result<()> {
+    // Moving one link also invalidates its successor's old predecessor check.
+    // Leave the correct prefix alone and commit the remaining chain together.
+    let Some(first) = handles.windows(2).position(|pair| unsafe {
+        !IsWindowVisible(pair[1]).as_bool() || GetWindow(pair[1], GW_HWNDPREV).ok() != Some(pair[0])
+    }) else {
+        return Ok(());
+    };
+    let chain = &handles[first..];
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
+    let batch = || unsafe {
+        let mut batch = BeginDeferWindowPos((chain.len() - 1) as i32)?;
+        for pair in chain.windows(2) {
+            batch = DeferWindowPos(batch, pair[1], Some(pair[0]), 0, 0, 0, 0, flags)?;
+        }
+        EndDeferWindowPos(batch)
+    };
+    if chain.len() == 2 || batch().is_err() {
+        // A failed DeferWindowPos invalidates its batch. Replay from the anchor.
+        for pair in chain.windows(2) {
+            unsafe { SetWindowPos(pair[1], Some(pair[0]), 0, 0, 0, 0, flags)? };
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn group(hwnd: HWND) -> HWND {
@@ -458,6 +633,9 @@ pub(super) fn group(hwnd: HWND) -> HWND {
 
 impl Drop for Panes {
     fn drop(&mut self) {
+        if let Some(trace) = &mut self.trace {
+            trace.hide();
+        }
         for &h in self.inner.handles.iter().skip(1) {
             unsafe {
                 let _ = DestroyWindow(h);
@@ -469,6 +647,51 @@ impl Drop for Panes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translated_laser_keeps_its_bitmap_even_when_a_hud_crosses_its_old_position() {
+        let laser = PresentedPatch {
+            screen_rect: [0, 320, 1920, 20],
+            hash: 1,
+        };
+        let hud = PresentedPatch {
+            screen_rect: [42, 50, 70, 40],
+            hash: 2,
+        };
+        let moved = PresentedPatch {
+            screen_rect: [0, 620, 1920, 20],
+            ..laser
+        };
+        let changed = PresentedPatch {
+            screen_rect: [42, 310, 70, 40],
+            hash: 3,
+        };
+        let (_, order) =
+            plan_slot_assignment(&[Some(laser), Some(hud)], &[true, true], &[changed, moved]);
+        assert_eq!(order, [1, 0]);
+        assert!(laser.same_bitmap(moved));
+        assert!(!laser.same_bitmap(PresentedPatch { hash: 3, ..moved }));
+        assert!(!laser.same_bitmap(PresentedPatch {
+            screen_rect: [0, 620, 1920, 21],
+            ..moved
+        }));
+    }
+
+    #[test]
+    fn spike_is_retired_in_bounded_batches_and_new_demand_resets_the_timer() {
+        let mut pool = SparePanes::default();
+        let t = Instant::now();
+        assert_eq!(pool.release_budget(171, 2, t), 0);
+        assert_eq!(
+            pool.release_budget(171, 2, t + Duration::from_millis(799)),
+            0
+        );
+        assert_eq!(pool.release_budget(171, 2, t + Duration::from_secs(1)), 8);
+        assert_eq!(pool.release_budget(163, 120, t + Duration::from_secs(1)), 0);
+        assert_eq!(pool.release_budget(163, 1, t + Duration::from_secs(2)), 0);
+        assert_eq!(pool.release_budget(13, 1, t + Duration::from_secs(3)), 1);
+        assert_eq!(pool.release_budget(12, 0, t + Duration::from_secs(4)), 0);
+    }
 
     #[test]
     fn hash_patch_pixels_is_deterministic_and_sensitive_to_single_pixel_change() {

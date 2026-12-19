@@ -23,7 +23,7 @@ use agent_buddy_protocol::skin::{
 };
 
 use super::BodyForm;
-use super::behavior::{RestContext, RestPose};
+use super::behavior::{CLICK_SECS, ENTER_SECS, PointerCue, RestPose, press_weight};
 use super::canvas::{Canvas, CursorTextLayout, Rgba};
 use super::sprites::SpriteCache;
 use super::state::{
@@ -98,6 +98,7 @@ fn step_dynamic_island_spring_width(target_w: f32) -> f32 {
 /// local desktop vs. remote session / high-density swarm / under-budget fallback).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RenderQuality {
+    pub local_activity: bool,
     pub particles_scale: f32,
     pub motion_blur_enabled: bool,
     pub breathing_border_hz: u8,
@@ -114,6 +115,7 @@ impl RenderQuality {
     #[must_use]
     pub(crate) const fn full() -> Self {
         Self {
+            local_activity: false,
             particles_scale: 1.0,
             motion_blur_enabled: true,
             breathing_border_hz: 60,
@@ -692,9 +694,11 @@ impl CompanionNode {
         let spd = vx.hypot(vy);
         let hover_amp = skin.motion.hover_amp;
         let hop_h = skin.motion.hop_height;
-        let mut rest_pose = c
-            .rest
-            .pose(skin.motion.idle_animation != SwarmIdleAnimation::Still && spd < 24.0);
+        let mut rest_pose = c.rest.pose(
+            !c.reduced_motion
+                && skin.motion.idle_animation != SwarmIdleAnimation::Still
+                && spd < 24.0,
+        );
         // The exterior top dock holds the window rim. Only actual travel leaves it.
         if let Some(edge) = c.perch_y
             && (c.y - c.target_y).abs() < f64::from(base_r * 0.35)
@@ -710,7 +714,7 @@ impl CompanionNode {
         // Declarative idle & celebration choreography driven by `skin.motion`!
         let mut hop_stretch = 1.0f32;
         let mut hop_squash = 1.0f32;
-        if !allow_ceiling_tab && rest_pose.ledge_y.is_none() {
+        if !c.reduced_motion && !allow_ceiling_tab && rest_pose.ledge_y.is_none() {
             if c.mood == SwarmGoopMood::Happy {
                 match skin.motion.celebrate_animation {
                     SwarmCelebrateAnimation::ConfettiHop => {
@@ -780,7 +784,8 @@ impl CompanionNode {
 
         // Comic / manga sudden pop-in elastic overshoot ("PON!" entrance & wake-up bounce)
         let mut pop_scale = 1.0f32;
-        if c.wake_pop_age < 0.42
+        if !c.reduced_motion
+            && c.wake_pop_age < 0.42
             && c.merge_age.is_none()
             && !is_latched
             && rest_pose.ledge_y.is_none()
@@ -799,13 +804,9 @@ impl CompanionNode {
         }
 
         // Tactile click/action pulse pop scale (configurable via `motion.pulse_pop_scale`)
-        let pop_amp = skin.motion.pulse_pop_scale;
-        let pulse_pop = c
-            .pulses
-            .iter()
-            .filter(|p| p.age_secs < 0.24)
-            .map(|p| ((p.age_secs / 0.24) * std::f32::consts::PI).sin() * pop_amp)
-            .fold(0.0f32, f32::max);
+        let pulse_pop = c.pulse.filter(|_| !c.reduced_motion).map_or(0.0, |p| {
+            press_weight(p.beat_age()) * skin.motion.pulse_pop_scale.min(0.12)
+        });
 
         let size_factor = if is_latched {
             0.86
@@ -824,9 +825,10 @@ impl CompanionNode {
         let mut gesture_squash = 1.0f32;
         // Facing: toward the thing being worked on (`look_at`), defaulting to the right.
         let face = facing_sign(c, cx);
-        let active_gesture = c.gesture.filter(|_| skin.pet.gestures);
+        let active_gesture = c.gesture.filter(|_| skin.pet.gestures && !c.reduced_motion);
         // Work in place without changing the spring, target or gesture clock.
         if let Some(pack) = studio
+            && !c.reduced_motion
             && c.mood == SwarmGoopMood::Work
             && active_gesture.is_none()
             && !c.asleep
@@ -934,12 +936,8 @@ impl CompanionNode {
                 gesture_stretch = 1.0 / gesture_squash;
             }
             Some(BuddyGesture::Click) => {
-                // Lean in (anticipation), poke, spring back.
-                let press = if gesture_t < 0.28 {
-                    gesture_t / 0.28
-                } else {
-                    (1.0 - (gesture_t - 0.28) / 0.72).max(0.0).powi(2) * -0.4
-                };
+                let press = press_weight(c.gesture_age);
+                gesture_dx = face * press * base_r * 0.10;
                 gesture_dy = press * base_r * 0.20;
                 gesture_squash = 1.0 + press * 0.14;
                 gesture_stretch = 1.0 / gesture_squash.max(0.5);
@@ -1000,13 +998,28 @@ impl CompanionNode {
             }
             None => {}
         }
+        // Settle every one-shot without a last-frame jump. Keep the gesture
+        // inside the local station, particularly when paws are on a ledge.
+        let settle =
+            ((super::state::GESTURE_DURATION_SECS - c.gesture_age) / ENTER_SECS).clamp(0.0, 1.0);
+        let weight = settle * settle * (3.0 - 2.0 * settle);
+        let travel = if rest_pose.ledge_y.is_some() {
+            0.10
+        } else {
+            0.44
+        };
+        let limit = (base_r * travel).min(12.0 * scale);
+        gesture_dx = gesture_dx.clamp(-limit, limit) * weight;
+        gesture_dy = gesture_dy.clamp(-limit, limit) * weight;
+        gesture_stretch = 1.0 + (gesture_stretch - 1.0).clamp(-0.16, 0.18) * weight;
+        gesture_squash = 1.0 + (gesture_squash - 1.0).clamp(-0.16, 0.18) * weight;
         // Sleeping breathes slowly and sinks a little; being petted leans into the hand.
-        if c.asleep {
+        if !c.reduced_motion && c.asleep {
             let slow = (c.elapsed_secs * 1.1).sin();
             gesture_stretch *= 1.0 + slow * 0.045;
             gesture_squash *= 1.0 - slow * 0.035;
             gesture_dy += base_r * 0.05;
-        } else if c.petted_age < super::state::PETTING_DURATION_SECS {
+        } else if !c.reduced_motion && c.petted_age < super::state::PETTING_DURATION_SECS {
             let purr = (c.petted_age * 12.0).sin();
             gesture_stretch *= 1.0 + purr * 0.07;
             gesture_squash *= 1.0 - purr * 0.05;
@@ -1551,7 +1564,21 @@ pub(crate) fn draw_goop_scene_with_context(
             );
         }
 
+        let body_skin = sprites
+            .studio
+            .map_or(skin, |p| &p.body_for(c.role.as_deref(), c.form).skin);
+        if !matches!(c.form, BodyForm::Portrait(_)) {
+            draw_pointer_feedback(canvas, c, node, body_skin, scale, use_fold, ctx.quality);
+            if !c.reduced_motion && ctx.quality.particles_scale > 0.01 {
+                // Paint props before every body pass, including transparent PNGs and atlases.
+                draw_gesture_fx(canvas, c, node, body_skin, scale);
+            }
+        }
         if c.reduced_motion {
+            // Only an explicitly opted-in review can start a reduced-mode sweep.
+            if c.lifecycle_bound && c.scan_progress.is_some() {
+                draw_activity_effect(canvas, c, node, scale, true);
+            }
             continue;
         }
         // Optional dashed dispatch tether from parent to active specialist sub-agent.
@@ -1735,21 +1762,8 @@ pub(crate) fn draw_goop_scene_with_context(
                 );
             }
         }
-        for pulse in &c.pulses {
-            draw_click_burst(
-                canvas,
-                pulse.x,
-                pulse.y,
-                pulse.age_secs,
-                c.goop_radius,
-                c.rgb,
-                op,
-                skin,
-                scale,
-            );
-        }
         // Background DCC/Browser signal-slot auras (respects `effects.aura_style`)
-        draw_signal_background_effects(canvas, c, node, skin, scale, ctx.quality.ambient_glow);
+        draw_signal_background_effects(canvas, c, node, skin, scale, ctx.quality);
     }
 
     // 2. Render latched window-edge housings seamlessly matched to toolbar chrome (zero dark halo!)
@@ -2034,7 +2048,7 @@ pub(crate) fn draw_goop_scene_with_context(
                     | SwarmCursorTool::Inspect
                     | SwarmCursorTool::Marquee
                     | SwarmCursorTool::Relay
-            ) || c.pulses.iter().any(|p| p.age_secs < 0.28);
+            ) || c.pulse.is_some();
             let dual_paw_wire_active = c.tool == SwarmCursorTool::NodeWire
                 && design_pack.family.node_wire.enabled
                 && c.rubber_band_from.is_some();
@@ -2044,31 +2058,31 @@ pub(crate) fn draw_goop_scene_with_context(
                     | agent_buddy_protocol::skin::SwarmCursorEffect::Scan
                     | agent_buddy_protocol::skin::SwarmCursorEffect::Assemble
             );
-            let is_mouse_mode = !is_typing
-                && !long_progress
-                && !dual_paw_wire_active
-                && !is_search_or_scan
-                && c.rest.context != RestContext::Observing
-                && c.dock_slot.is_none()
-                && c.mood != SwarmGoopMood::Idle
-                && matches!(
-                    c.tool,
-                    SwarmCursorTool::Click
-                        | SwarmCursorTool::Drag
-                        | SwarmCursorTool::Inspect
-                        | SwarmCursorTool::RigAxis
-                        | SwarmCursorTool::NodeWire
-                        | SwarmCursorTool::Gizmo
-                );
+            let mouse_action = match (c.tool, c.pointer_cue) {
+                (SwarmCursorTool::Click, Some(PointerCue::Left)) if c.pulse.is_some() => {
+                    Some((MouseActiveButton::Left, MouseActionCue::Click))
+                }
+                (SwarmCursorTool::Inspect, Some(PointerCue::Orbit)) => {
+                    Some((MouseActiveButton::Middle, MouseActionCue::OrbitRotate))
+                }
+                (SwarmCursorTool::RigAxis, _) => {
+                    Some((MouseActiveButton::Middle, MouseActionCue::TimelineScrub))
+                }
+                _ => None,
+            }
+            .filter(|_| {
+                !c.reduced_motion
+                    && !is_typing
+                    && !long_progress
+                    && !dual_paw_wire_active
+                    && !is_search_or_scan
+                    && c.dock_slot.is_none()
+                    && c.mood != SwarmGoopMood::Idle
+            });
             let natural_blink = blink_iv > 0.25
                 && c.blink_timer > (blink_iv - 0.16)
                 && c.blink_timer < (blink_iv - 0.04);
-            let pulse_impact = c
-                .pulses
-                .iter()
-                .filter(|p| p.age_secs < 0.24)
-                .map(|p| ((p.age_secs / 0.24) * std::f32::consts::PI).sin())
-                .fold(0.0f32, f32::max);
+            let pulse_impact = c.pulse.map_or(0.0, |p| press_weight(p.beat_age()));
             let reach_target = if c.tool == SwarmCursorTool::Relay
                 && !design_pack.family.relay_portal.show_long_arc
             {
@@ -2160,7 +2174,7 @@ pub(crate) fn draw_goop_scene_with_context(
 
             // Operator Desk Mouse Mode (enlarged mini-mouse with unmistakable Click / Orbit / Scrub cues)
             let mut desk_mouse_cue: Option<MouseActionCue> = None;
-            let desk_mouse_pos = if is_mouse_mode {
+            let desk_mouse_pos = if let Some((active_btn, cue)) = mouse_action {
                 let base_pos = compute_operator_desk_mouse_pos(
                     &design_pack,
                     node.cx,
@@ -2171,17 +2185,6 @@ pub(crate) fn draw_goop_scene_with_context(
                     scale,
                 );
                 if let Some([base_mx, base_my]) = base_pos {
-                    let (active_btn, cue) = match c.tool {
-                        SwarmCursorTool::Inspect
-                        | SwarmCursorTool::Drag
-                        | SwarmCursorTool::Gizmo => {
-                            (MouseActiveButton::Middle, MouseActionCue::OrbitRotate)
-                        }
-                        SwarmCursorTool::RigAxis => {
-                            (MouseActiveButton::Middle, MouseActionCue::TimelineScrub)
-                        }
-                        _ => (MouseActiveButton::Left, MouseActionCue::Click),
-                    };
                     desk_mouse_cue = Some(cue);
                     // Subtle mouse glide motion synchronized with the paw sitting atop it
                     let (glide_x, glide_y) = match cue {
@@ -2199,19 +2202,9 @@ pub(crate) fn draw_goop_scene_with_context(
                     let my = (base_my + glide_y)
                         .clamp(16.0 * scale, (canvas_h - 16.0 * scale).max(16.0 * scale));
 
-                    let click_ripple = c
-                        .pulses
-                        .iter()
-                        .filter(|p| p.age_secs < 0.42)
-                        .map(|p| (p.age_secs / 0.42).clamp(0.0, 1.0))
-                        .fold(0.0f32, f32::max);
-                    let ripple = if click_ripple > 0.01 {
-                        click_ripple
-                    } else if cue == MouseActionCue::Click {
-                        (c.elapsed_secs * 1.45).fract()
-                    } else {
-                        0.0
-                    };
+                    let ripple = c
+                        .pulse
+                        .map_or(0.0, |p| (p.beat_age() / CLICK_SECS).clamp(0.02, 1.0));
                     render_operator_desk_mouse(
                         canvas,
                         mx,
@@ -2291,7 +2284,7 @@ pub(crate) fn draw_goop_scene_with_context(
                     love: skin.pet.enabled
                         && skin.pet.gestures
                         && c.gesture == Some(BuddyGesture::Love),
-                    love_age_secs: c.gesture_age,
+                    love_age_secs: if c.reduced_motion { 0.0 } else { c.gesture_age },
                 },
                 node.rest_pose,
             );
@@ -2437,7 +2430,6 @@ pub(crate) fn draw_goop_scene_with_context(
             draw_comic_entrance_and_motion_fx(canvas, c, node, scale, skip_legacy_dash_lines);
             draw_signal_foreground_effects(canvas, c, node, skin, scale);
             draw_declarative_fx_layers(canvas, c, node, skin, scale);
-            draw_gesture_fx(canvas, c, node, skin, scale);
         }
         draw_pet_overlays(
             canvas,
@@ -2892,109 +2884,61 @@ fn select_atlas_cell(c: &ActiveSwarmCursor, atlas: &SwarmSpriteAtlas) -> (u8, u8
     (row, col, flip_x)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_click_burst(
+fn draw_pointer_feedback(
     canvas: &mut Canvas<'_>,
-    px: f32,
-    py: f32,
-    age_secs: f32,
-    goop_radius: f32,
-    rgb: (u8, u8, u8),
-    op: f32,
+    c: &ActiveSwarmCursor,
+    node: &CompanionNode,
     skin: &SwarmSkinSpec,
     scale: f32,
+    fold: bool,
+    quality: RenderQuality,
 ) {
-    let t = (age_secs / 0.52).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t).powi(3);
-    let (r, g, b) = rgb;
-    let alpha = ((1.0 - t) * 190.0 * op) as u8;
-    if alpha == 0 {
+    if node.opacity < 0.03 {
         return;
     }
-    match skin.effects.click_burst {
-        SwarmBurstKind::None => {}
-        SwarmBurstKind::Rings => {
-            let radius = (goop_radius * 0.72 + eased * 26.0) * scale;
-            canvas.stroke_circle(
-                px,
-                py,
-                radius,
-                (2.2 * (1.0 - t * 0.5)) * scale,
-                Rgba::new(r, g, b, alpha),
-            );
-            let inner = (goop_radius * 0.45 + eased * 15.0) * scale;
-            canvas.stroke_circle(
-                px,
-                py,
-                inner,
-                1.2 * scale,
-                Rgba::new(233, 246, 251, ((1.0 - t) * 120.0 * op) as u8),
-            );
+    let color = Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (235.0 * node.opacity) as u8);
+    let pulse = c.pulse.filter(|_| !c.reduced_motion);
+    if let Some(p) = pulse {
+        let kind = match skin.effects.click_burst {
+            SwarmBurstKind::None => SwarmBurstKind::None,
+            _ if quality.particles_scale < 0.5 => SwarmBurstKind::Rings,
+            kind => kind,
+        };
+        canvas.draw_contact(p.point, p.rect, p.beat_age(), kind, color, scale);
+    }
+
+    let Some(cue) = c.pointer_cue else { return };
+    if cue.is_click() && !c.reduced_motion && pulse.is_none() {
+        return;
+    }
+    // The vector desk already has its own left-button and orbit illustrations.
+    if fold
+        && !node.use_custom_sprite
+        && !c.reduced_motion
+        && c.dock_slot.is_none()
+        && c.mood != SwarmGoopMood::Idle
+        && !is_long_running_progress_task(c)
+        && (cue == PointerCue::Orbit || (cue == PointerCue::Left && pulse.is_some()))
+    {
+        return;
+    }
+    let press = pulse.map_or(0.0, |p| press_weight(p.beat_age()));
+    let gap = 12.0 * scale;
+    let side = -facing_sign(c, node.cx);
+    for sign in [side, -side] {
+        let x = node.cx + sign * (node.r * 1.22 + gap);
+        let y = node.cy - node.r * 0.36;
+        if x < gap || y < gap || x + gap > canvas.width as f32 || y + gap > canvas.height as f32 {
+            continue;
         }
-        SwarmBurstKind::Voxels => {
-            let radius = (goop_radius * 0.72 + eased * 22.0) * scale;
-            canvas.stroke_circle(
-                px,
-                py,
-                radius,
-                (1.8 * (1.0 - t * 0.5)) * scale,
-                Rgba::new(r, g, b, ((1.0 - t) * 145.0 * op) as u8),
-            );
-            let dist = (goop_radius * 0.55 + eased * 26.0) * scale;
-            let sz = ((5.2 * (1.0 - t * 0.45)) * scale).max(2.2 * scale);
-            let dirs = [
-                (-0.82f32, -0.78f32),
-                (0.82, -0.72),
-                (-0.74, 0.80),
-                (0.78, 0.74),
-            ];
-            for (dx, dy) in dirs {
-                canvas.fill_round_rect(
-                    px + dx * dist - sz * 0.5,
-                    py + dy * dist - sz * 0.5,
-                    sz,
-                    sz,
-                    sz * 0.28,
-                    Rgba::new(r, g, b, alpha),
-                );
-            }
+        let bounds = [x - gap, y - gap, 2.0 * gap, 2.0 * gap];
+        if c.highlight_rect
+            .is_some_and(|rect| rect_overlap_area(bounds, rect) > 0.0)
+        {
+            continue;
         }
-        SwarmBurstKind::Sparks => {
-            let r0 = (goop_radius * 0.50 + eased * 14.0) * scale;
-            let r1 = (goop_radius * 0.85 + eased * 28.0) * scale;
-            let th = (2.0 * (1.0 - t * 0.4)) * scale;
-            for i in 0..6 {
-                let ang = (i as f32) * (std::f32::consts::TAU / 6.0) + 0.25;
-                canvas.draw_line(
-                    px + ang.cos() * r0,
-                    py + ang.sin() * r0,
-                    px + ang.cos() * r1,
-                    py + ang.sin() * r1,
-                    th,
-                    Rgba::new(r, g, b, alpha),
-                );
-            }
-        }
-        SwarmBurstKind::Stars => {
-            let dist = (goop_radius * 0.52 + eased * 25.0) * scale;
-            let sr = (5.4 * (1.0 - t * 0.35)) * scale;
-            let acc = skin.accent_rgb();
-            for i in 0..4 {
-                let ang = (i as f32) * (std::f32::consts::FRAC_PI_2) + 0.78;
-                let col = if i % 2 == 0 {
-                    Rgba::new(r, g, b, alpha)
-                } else {
-                    Rgba::new(acc.0, acc.1, acc.2, alpha)
-                };
-                canvas.draw_four_point_star(
-                    px + ang.cos() * dist,
-                    py + ang.sin() * dist,
-                    sr,
-                    1.4 * scale,
-                    col,
-                );
-            }
-        }
+        canvas.draw_pointer_cue(cue, [x, y], scale, color, press);
+        break;
     }
 }
 
@@ -3003,13 +2947,21 @@ fn format_signal_suffix(c: &ActiveSwarmCursor, skin: &SwarmSkinSpec) -> Option<S
     if let Some(badge) = sig.badge.as_deref() {
         return Some(badge.to_owned());
     }
+    // The host gesture already has a human-readable verb. Internal signal
+    // names such as Extract or Sculpt are not a second user-facing action.
+    if c.verb.is_some() && (c.pointer_cue.is_some()
+        || matches!(sig.modifier.as_deref(), Some("wheel" | "pen"))) {
+        return None;
+    }
     if let Some(ov_badge) = skin
         .resolve_impression_override(Some(sig))
         .and_then(|ov| ov.badge.as_deref())
     {
         return Some(ov_badge.to_owned());
     }
-    if let Some(mod_name) = sig.modifier.as_deref() {
+    if let Some(mod_name) = sig.modifier.as_deref()
+        && c.pointer_cue.is_none()
+    {
         if let Some(lvl) = sig.subd_level {
             return Some(format!("{mod_name} L{lvl}"));
         }
@@ -3462,21 +3414,27 @@ fn draw_signal_background_effects(
     node: &CompanionNode,
     skin: &SwarmSkinSpec,
     scale: f32,
-    ambient_glow: bool,
+    quality: RenderQuality,
 ) {
-    draw_activity_effect(canvas, c, node, scale);
-    if ambient_glow {
+    draw_activity_effect(canvas, c, node, scale, quality.local_activity);
+    if quality.ambient_glow {
         draw_signal_aura(canvas, c, node, skin, scale);
     }
 }
 
-/// Sustained activity visuals. Each draws only a few primitives per frame (no full-window
-/// fills), so cost stays well under 0.2 ms even with many agents.
+pub(super) fn scan_row(top: f32, height: f32, progress: f32, scale: f32) -> i32 {
+    let inset = (24.0 * scale).min(height * 0.08);
+    let lock = (progress * 6.0).min(1.0);
+    (top + height * progress + inset * (1.0 - lock)).round() as i32
+}
+
+/// Sustained activity visuals stay sparse so the host remains accessible.
 fn draw_activity_effect(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
     node: &CompanionNode,
     scale: f32,
+    local_activity: bool,
 ) {
     use agent_buddy_protocol::skin::SwarmCursorEffect;
     let op = node.opacity;
@@ -3496,11 +3454,17 @@ fn draw_activity_effect(
             let Some(progress) = c.scan_progress else {
                 return;
             };
-            let beat = (progress * std::f32::consts::PI).sin();
             let op = op * ((1.0 - progress) * 6.0).min(1.0);
 
-            let gap = (6.0 + (1.0 - beat) * 5.0) * scale;
-            let arm = (18.0 + beat * 8.0) * scale;
+            // Lock after the initial snap. Stable corner hashes let the presenter
+            // reuse the same four layered windows without repainting them.
+            let lock = (progress * 6.0).min(1.0);
+            let gap = (11.0 - lock * 5.0) * scale;
+            let arm = if local_activity {
+                (8.0 * scale).min(node.r * 0.5)
+            } else {
+                (18.0 + lock * 8.0) * scale
+            };
             let th = (2.6 * scale).max(2.0);
             let cyan = Rgba::new(22, 185, 230, (246.0 * op) as u8);
             // Clamp the rect to canvas bounds before any edge reaches draw_line:
@@ -3529,7 +3493,23 @@ fn draw_activity_effect(
             let far_y = raw_y + raw_h;
             let x1 = clamp_edge(far_x, safe_w - 1.0).max(x0);
             let y1 = clamp_edge(far_y, safe_h - 1.0).max(y0);
-            let (x, y, width, height) = (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0));
+            // Under pressure keep the viewfinder with the companion and
+            // its live label. Planned captures still mark the actual target.
+            let target_width = (x1 - x0).max(1.0);
+            let target_height = (y1 - y0).max(1.0);
+            let scan_y = scan_row(y0, target_height, progress, scale) as f32;
+            let (x, y, width, height) = if local_activity {
+                let half_w = node.r * 1.2;
+                let half_h = node.r * 0.9;
+                (
+                    node.cx - half_w,
+                    node.cy - half_h,
+                    half_w * 2.0,
+                    half_h * 2.0,
+                )
+            } else {
+                (x0, y0, target_width, target_height)
+            };
             let corners = [
                 (x, y, 1.0f32, 1.0f32),
                 (x + width, y, -1.0, 1.0),
@@ -3542,18 +3522,44 @@ fn draw_activity_effect(
                 canvas.draw_line(x0, y0, x0 + sx * arm, y0, th, cyan);
                 canvas.draw_line(x0, y0, x0, y0 + sy * arm, th, cyan);
             }
-            let scan_y = y + height * progress;
-            // Short segments keep raster work proportional to ray length on large monitors.
-            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            if local_activity {
+                // One thin, whole-pixel translation can reuse its layered
+                // bitmap. Skip the fan and trails, never the sweep itself.
+                if c.lifecycle_bound {
+                    // Keep the two central rows legible until handoff, even
+                    // when a late wake lands in the viewfinder's fade-out.
+                    // Stable coverage also keeps the layered bitmap reusable.
+                    canvas.draw_line(
+                        x0,
+                        scan_y,
+                        x0 + target_width,
+                        scan_y,
+                        (1.5 * scale).clamp(2.0, 4.0),
+                        Rgba::new(22, 185, 230, (246.0 * node.opacity) as u8),
+                    );
+                } else {
+                    let row = (y + height * progress).round();
+                    canvas.draw_line(x, row, x + width, row, (1.5 * scale).max(1.0), cyan);
+                }
+                return;
+            }
+            // Keep the emitter fan local. Each isolated diagonal crossing a
+            // 24 px band can otherwise require another layered window.
+            let reach = (84.0 * scale).min(112.0);
+            for fraction in [0.0, 0.5, 1.0] {
+                let dx = x + width * fraction - node.cx;
+                let dy = scan_y - node.cy;
+                let length = dx.hypot(dy);
+                let portion = (reach / length.max(1.0)).min(1.0);
                 canvas.draw_dashed_line(
                     node.cx,
                     node.cy,
-                    x + width * fraction,
-                    scan_y,
+                    node.cx + dx * portion,
+                    node.cy + dy * portion,
                     (0.8 * scale).max(0.7),
                     12.0 * scale,
                     2.0 * scale,
-                    Rgba::new(34, 204, 246, (38.0 * op) as u8),
+                    Rgba::new(34, 204, 246, (86.0 * op) as u8),
                 );
             }
             for index in 1..=3 {
@@ -3640,6 +3646,9 @@ fn draw_activity_effect(
             );
         }
         SwarmCursorEffect::Assemble => {
+            if local_activity {
+                return;
+            }
             // Spec §5 `connecting`: curved cord (`#996333`) + cream 2-prong plug hovering
             // playfully near a cream wall socket as Voxy probes/connects to the host.
             let beat = 0.5 + 0.5 * (t * 2.8).sin();
@@ -4239,7 +4248,11 @@ fn draw_companion_face_and_crown(
                 let ex = gaze_x + side * eye_spacing;
                 let ey = gaze_y - r * 0.02;
                 let hs = r * 0.17;
-                let beat = 1.0 + 0.14 * (c.gesture_age * 10.0).sin().abs();
+                let beat = if c.reduced_motion {
+                    1.0
+                } else {
+                    1.0 + 0.14 * (c.gesture_age * 10.0).sin().abs()
+                };
                 let col = Rgba::new(251, 113, 133, (252.0 * op) as u8);
                 canvas.fill_circle(ex - hs * 0.5 * beat, ey, hs * 0.55 * beat, col);
                 canvas.fill_circle(ex + hs * 0.5 * beat, ey, hs * 0.55 * beat, col);
@@ -4829,7 +4842,11 @@ fn draw_agent_selection_and_edit_fx(
         // ZERO thick double-bracket `selection-corners`, ZERO heavy L-bars!):
         // 4 delicate rounded short corner pins + 2 tiny exterior registration dots (TL & BR),
         // exterior `draw_dcc_role_pill` intent badge, and whisper-thin dashed leader line to Dango!
-        let lock_t = (c.highlight_age_secs / 0.18).clamp(0.0, 1.0);
+        let lock_t = if c.reduced_motion {
+            1.0
+        } else {
+            (c.highlight_age_secs / ENTER_SECS).clamp(0.0, 1.0)
+        };
         let lock_ease = 1.0 - (1.0 - lock_t).powi(3);
         let lock_expand = (1.0 - lock_ease) * (12.0 * scale);
         let lx = (x - lock_expand).max(4.0);
@@ -4846,7 +4863,10 @@ fn draw_agent_selection_and_edit_fx(
         let dist = dx.hypot(dy);
         let dango_standoff = node.r * 1.42;
         let pill_standoff = 18.0 * fscale;
-        let leader_line = if dist > dango_standoff + pill_standoff + 8.0 * scale {
+        let leader_line = if dist > dango_standoff + pill_standoff + 8.0 * scale
+            && dist < 112.0 * scale
+            && dy <= 0.0
+        {
             let ux = dx / dist;
             let uy = dy / dist;
             Some((
@@ -4995,7 +5015,11 @@ fn draw_agent_selection_and_edit_fx(
     );
 
     // 2. Crisp `#13243B`-backed 4-corner selection brackets with 0..180ms lock-in ease
-    let lock_t = (c.highlight_age_secs / 0.18).clamp(0.0, 1.0);
+    let lock_t = if c.reduced_motion {
+        1.0
+    } else {
+        (c.highlight_age_secs / ENTER_SECS).clamp(0.0, 1.0)
+    };
     let lock_ease = 1.0 - (1.0 - lock_t).powi(3);
     let lock_expand = if c.tool == SwarmCursorTool::Click {
         (1.0 - lock_ease) * (12.0 * scale)
@@ -5026,17 +5050,6 @@ fn draw_agent_selection_and_edit_fx(
         canvas.draw_line(cx0, cy0, cx0 + sx * brk, cy0, brk_th, hi);
         canvas.draw_line(cx0, cy0, cx0, cy0 + sy * brk, brk_th, hi);
     }
-    if c.tool == SwarmCursorTool::Click {
-        draw_comic_impact_ticks(
-            canvas,
-            lx + lw + 2.5 * scale,
-            ly - 2.5 * scale,
-            (r, g, b),
-            op * (0.72 + 0.28 * (1.0 - lock_t)).clamp(0.0, 1.0),
-            scale,
-        );
-    }
-
     // 3. Property / slider edit effect: live role-hued scrub track + glowing thumb bead + role pill above
     if is_prop_edit {
         let track_x = rx + 6.0 * scale;
@@ -5455,7 +5468,7 @@ fn draw_voxy_paws(
             | SwarmCursorTool::Gizmo
             | SwarmCursorTool::Marquee
             | SwarmCursorTool::Relay
-    ) || c.pulses.iter().any(|p| p.age_secs < 0.28);
+    ) || c.pulse.is_some();
 
     // Spec §B `statusKey`: 2 tactile cream mechanical keycaps (`#FFF8E8` + `#A3AFB3` 3D skirt +
     // `#13243B` ink) positioned cleanly beneath Voxy's alternating typing paws!
@@ -5870,37 +5883,6 @@ fn is_save_chord(c: &ActiveSwarmCursor) -> bool {
         }
     }
     false
-}
-
-/// Draw 3 subtle outer comic impact ticks (`comicImpact`) strictly outside the top-right corner.
-fn draw_comic_impact_ticks(
-    canvas: &mut Canvas<'_>,
-    origin_x: f32,
-    origin_y: f32,
-    rgb: (u8, u8, u8),
-    op: f32,
-    scale: f32,
-) {
-    if op <= 0.04 {
-        return;
-    }
-    let ink = Rgba::new(19, 36, 59, (220.0 * op) as u8);
-    let col = Rgba::new(rgb.0, rgb.1, rgb.2, (240.0 * op) as u8);
-    let th = (1.75 * scale).max(1.3);
-    // 3 radiating outer ticks pointing up-right (`-70°`, `-44°`, `-18°` in screen space)
-    let ticks: [(f32, f32, f32); 3] = [
-        (-70.0f32.to_radians(), 4.0 * scale, 12.5 * scale),
-        (-44.0f32.to_radians(), 4.5 * scale, 15.0 * scale),
-        (-18.0f32.to_radians(), 4.0 * scale, 12.0 * scale),
-    ];
-    for (ang, r0, r1) in ticks {
-        let x0 = origin_x + ang.cos() * r0;
-        let y0 = origin_y + ang.sin() * r0;
-        let x1 = origin_x + ang.cos() * r1;
-        let y1 = origin_y + ang.sin() * r1;
-        canvas.draw_line(x0, y0, x1, y1, th + 1.4 * scale, ink);
-        canvas.draw_line(x0, y0, x1, y1, th, col);
-    }
 }
 
 /// Draw a small crisp arrowhead at `(tx, ty)` pointing along unit vector `(ux, uy)`.
@@ -6740,102 +6722,6 @@ fn facing_sign(c: &ActiveSwarmCursor, cx: f32) -> f32 {
     }
 }
 
-/// Attention beam: a marching dotted line from the body to what it is working on
-/// (`look_at`), ending in a reticle. Answers "where is the agent acting, and facing?".
-fn draw_attention_beam(
-    canvas: &mut Canvas<'_>,
-    c: &ActiveSwarmCursor,
-    node: &CompanionNode,
-    g: BuddyGesture,
-    scale: f32,
-    fade: f32,
-) {
-    use BuddyGesture as G;
-    if !matches!(
-        g,
-        G::Search
-            | G::Read
-            | G::Click
-            | G::Code
-            | G::Delete
-            | G::Clean
-            | G::Tweak
-            | G::Keyframe
-            | G::Build
-            | G::Dash
-    ) {
-        return;
-    }
-    let Some([tx, ty]) = c.look_at else { return };
-    let (cx, cy, r) = (node.cx, node.cy, node.r);
-    let (dx, dy) = (tx - cx, ty - cy);
-    let dist = dx.hypot(dy);
-    if dist < r * 2.2 {
-        return;
-    }
-    let (ux, uy) = (dx / dist, dy / dist);
-    let start = r * 1.25;
-    let end = dist - r * 0.45;
-    let step = (r * 0.55).max(7.0 * scale);
-    let march = (c.gesture_age * 2.4).fract() * step;
-    let op = node.opacity * fade;
-    let col = Rgba::new(
-        c.rgb.0,
-        c.rgb.1,
-        c.rgb.2,
-        (210.0 * op).clamp(0.0, 255.0) as u8,
-    );
-    // Clip the beam to the drawable canvas before iterating: a finite offscreen aim can
-    // otherwise march thousands of invisible dots, and a very distant aim can stall when
-    // adding `step` stops advancing the float.
-    let margin = r * 0.5 + 2.0 * scale;
-    let min_x = -margin;
-    let min_y = -margin;
-    let max_x = canvas.width as f32 + margin;
-    let max_y = canvas.height as f32 + margin;
-    let clipped_end = {
-        // Only edges ahead of the body matter; a behind-the-body crossing is negative
-        // and must not truncate a beam whose target lies forward of the companion.
-        let forward = |d: f32, origin: f32, direction: f32| -> f32 {
-            let t = if direction.abs() < 1e-6 {
-                f32::INFINITY
-            } else {
-                (d - origin) / direction
-            };
-            if t > 0.0 { t } else { f32::INFINITY }
-        };
-        let x_edge = forward(max_x, cx, ux).min(forward(min_x, cx, ux));
-        let y_edge = forward(max_y, cy, uy).min(forward(min_y, cy, uy));
-        end.min(x_edge).min(y_edge).min(dist)
-    };
-    let count_cap = 256usize;
-    let mut d = start + march;
-    let mut drawn = 0usize;
-    while d < clipped_end && drawn < count_cap {
-        let (px, py) = (cx + ux * d, cy + uy * d);
-        let near = (d / dist).clamp(0.0, 1.0);
-        // Skip reticles outside the drawable bounds rather than relying on the canvas to discard.
-        if px >= min_x && px <= max_x && py >= min_y && py <= max_y {
-            canvas.fill_circle(px, py, (r * 0.07 + r * 0.05 * near).max(1.3 * scale), col);
-        }
-        let next = d + step;
-        if next <= d {
-            break;
-        }
-        d = next;
-        drawn += 1;
-    }
-    let ring = Rgba::new(
-        c.rgb.0,
-        c.rgb.1,
-        c.rgb.2,
-        (235.0 * op).clamp(0.0, 255.0) as u8,
-    );
-    let pulse = 1.0 + 0.18 * (c.gesture_age * 9.0).sin();
-    canvas.stroke_circle(tx, ty, r * 0.42 * pulse, (r * 0.08).max(1.4 * scale), ring);
-    canvas.fill_circle(tx, ty, (r * 0.08).max(1.6 * scale), ring);
-}
-
 /// Work-semantic gesture props (speed lines, magnifier, sparks, ripples...).
 /// Presentation-only and gated by `skin.pet.enabled`.
 fn draw_gesture_fx(
@@ -6848,20 +6734,31 @@ fn draw_gesture_fx(
     let Some(g) = c.gesture.filter(|_| skin.pet.gestures) else {
         return;
     };
-    if !skin.pet.enabled || node.opacity <= 0.03 {
+    if c.reduced_motion || !skin.pet.enabled || node.opacity <= 0.03 {
         return;
     }
     let t = (c.gesture_age / super::state::GESTURE_DURATION_SECS).clamp(0.0, 1.0);
     let fade = (1.0 - t).clamp(0.0, 1.0).sqrt();
     // Props are drawn larger than the body radius so they stay legible at desktop scale.
-    let (cx, cy, r, op) = (node.cx, node.cy, node.r * 1.45, node.opacity);
+    let (cx, cy, r, op) = (
+        node.cx,
+        node.cy,
+        (node.r * 1.32).min(42.0 * scale),
+        node.opacity,
+    );
+    if g != BuddyGesture::Click
+        && let Some(rect) = c.highlight_rect
+        && rect_overlap_area([cx - 2.6 * r, cy - 2.1 * r, 5.2 * r, 4.2 * r], rect) > 0.0
+    {
+        return;
+    }
     let a = |v: f32| (v * op * fade).clamp(0.0, 255.0) as u8;
     let th = (r * 0.07).max(1.2 * scale);
     let age = c.gesture_age;
     let white = |al: f32| Rgba::new(240, 246, 255, a(al));
     let accent = |al: f32| Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, a(al));
     let face = facing_sign(c, cx);
-    draw_attention_beam(canvas, c, node, g, scale, fade);
+
     match g {
         BuddyGesture::Run | BuddyGesture::Dash => {
             // Horizontal speed lines trailing behind.
@@ -6922,10 +6819,18 @@ fn draw_gesture_fx(
                 }
             }
         }
-        BuddyGesture::Click => {
-            let k = t;
-            canvas.stroke_circle(cx, cy + r * 1.05, r * (0.25 + k * 0.9), th, accent(220.0));
-            canvas.stroke_circle(cx, cy + r * 1.05, r * (0.10 + k * 0.5), th, white(200.0));
+        BuddyGesture::Click if c.pointer_cue.is_none() && c.pulse.is_none() => {
+            let point = c
+                .look_at
+                .unwrap_or([cx + face * (node.r + 14.0 * scale), cy]);
+            canvas.draw_contact(
+                point,
+                c.highlight_rect,
+                age,
+                skin.effects.click_burst,
+                accent(235.0),
+                scale,
+            );
         }
         BuddyGesture::Delete => {
             // Debris flying outward + a red cross flash.
@@ -7197,6 +7102,10 @@ fn draw_pet_overlays(
 #[cfg(test)]
 #[path = "studio_demo.rs"]
 mod studio_demo;
+
+#[cfg(test)]
+#[path = "scan_tests.rs"]
+mod scan_tests;
 
 #[cfg(test)]
 mod tests {
@@ -8265,7 +8174,7 @@ mod tests {
             pixels.fill(0);
             let mut desk_scene = SwarmSceneState::default();
             let ev_json = format!(
-                r##"{{"agent_id":"op","name":"Anim","role":"anim","x":380,"y":200,"space":"window_px","tool":"{tool_str}","mood":"work","color":"#F43F5E","signal":{{"impression":"scroll","badge":"{badge}"}}}}"##
+                r##"{{"agent_id":"op","name":"Anim","role":"anim","x":380,"y":200,"space":"window_px","tool":"{tool_str}","mood":"work","color":"#F43F5E","signal":{{"impression":"scroll","modifier":"orbit","badge":"{badge}"}}}}"##
             );
             let ev: SwarmCursorEvent = serde_json::from_str(&ev_json).unwrap();
             desk_scene.apply_event(ev.normalized().unwrap(), bounds, now);
@@ -8464,6 +8373,50 @@ mod work_gesture_tests {
             &mut |_| 40,
         );
         pixels
+    }
+
+    #[test]
+    fn gestures_stay_local_and_reduced_motion_keeps_the_body_still() {
+        let mut scene = SwarmSceneState::default();
+        let event: SwarmCursorEvent = serde_json::from_str(
+            r#"{"agent_id":"a","x":200,"y":150,"space":"window_px","mood":"work"}"#,
+        )
+        .unwrap();
+        scene.apply_event(
+            event.normalized().unwrap(),
+            [0, 0, 400, 300],
+            Instant::now(),
+        );
+        let c = scene.cursors.get_mut("a").unwrap();
+        c.wake_pop_age = 10.0;
+        for skin in [
+            SwarmSkinSpec::voxy_default(),
+            SwarmSkinSpec::hexie_preset(),
+            SwarmSkinSpec::nody_preset(),
+            SwarmSkinSpec::goop_preset(),
+        ] {
+            for reduced in [false, true] {
+                c.reduced_motion = reduced;
+                c.gesture = None;
+                let sample = |cursor: &ActiveSwarmCursor| {
+                    CompanionNode::from_cursor(cursor, &skin, 1.0, false, false, None, None)
+                };
+                let base = sample(c);
+                for g in BuddyGesture::ALL {
+                    c.gesture = Some(g);
+                    for age in [0.0, 0.1, 0.65, 1.25, 1.6] {
+                        c.gesture_age = age;
+                        let pose = sample(c);
+                        let limit = if reduced || age == 1.6 { 0.0 } else { 12.0 };
+                        assert!((pose.cx - base.cx).abs() <= limit);
+                        assert!((pose.cy - base.cy).abs() <= limit);
+                        if reduced {
+                            assert_eq!((pose.stretch, pose.squash), (base.stretch, base.squash));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

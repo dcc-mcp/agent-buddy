@@ -41,6 +41,57 @@ pub(super) struct PatchScanner {
 }
 
 impl PatchScanner {
+    pub(super) fn scan_laser_in_rects(
+        &mut self,
+        pixels: &[u8],
+        width: usize,
+        rects: &[[i32; 4]],
+    ) -> &[Patch] {
+        self.scan_in_rects(pixels, width, rects);
+        // Band boundaries split the emitter fan and the parallel laser trails
+        // differently as they move. Keep the physical roots local or very thin.
+        // Bound the extra search on exceptionally fragmented canvases.
+        if self.patches.len() <= 96 {
+            self.compact_scan(width as i32);
+        }
+        &self.patches
+    }
+
+    fn compact_scan(&mut self, surface_width: i32) {
+        let mut i = 0;
+        while i < self.patches.len() {
+            let mut j = i + 1;
+            while j < self.patches.len() {
+                let a = self.patches[i];
+                let b = self.patches[j];
+                let hull = a.union(b);
+                let trail = a.left == b.left
+                    && a.right == b.right
+                    && hull.height() <= 36
+                    && hull.height() - a.height() - b.height() <= 8;
+                let local = hull.width() <= 224.min(surface_width / 3)
+                    && hull.height() <= 160
+                    && hull.width() - a.width() - b.width() <= 16
+                    && hull.height() - a.height() - b.height() <= 16
+                    && hull.area() - a.area() - b.area() <= 8192;
+                if !(trail || local)
+                    || self.patches.iter().enumerate().any(|(k, &p)| {
+                        k != i && k != j && hull.intersects(p) && (k < i || hull.union(p) != hull)
+                    })
+                {
+                    j += 1;
+                    continue;
+                }
+                self.patches[i] = hull;
+                // A breathing frame leaves tiny side strips between trail
+                // rows. Their pixels are already sampled by the new hull.
+                self.patches.retain(|&p| p == hull || !hull.intersects(p));
+                j = i + 1;
+            }
+            i += 1;
+        }
+    }
+
     /// Extract disjoint painted patches by scanning only `rects`, reusing internal
     /// scratch buffers for zero per-frame heap allocations in steady state.
     pub(super) fn scan_in_rects(
@@ -322,6 +373,36 @@ fn flush_columns_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_trails_absorb_only_the_frame_segments_inside_the_sweep() {
+        let (w, h) = (1024usize, 768usize);
+        let mut pixels = vec![0u8; w * h * 4];
+        let mut scanner = PatchScanner::default();
+        for y in 330..354 {
+            pixels.fill(0);
+            for row in 0..h {
+                let side = row * w * 4;
+                pixels[side + 3] = 1;
+                pixels[side + (w - 1) * 4 + 3] = 1;
+            }
+            for row in [y, y + 5, y + 10, y + 15] {
+                pixels[row * w * 4..(row + 1) * w * 4].fill(255);
+            }
+            let patches = scanner.scan_laser_in_rects(&pixels, w, &[[0, 0, w as i32, h as i32]]);
+            assert_eq!(patches.len(), 5, "{patches:?}");
+            for &p in patches {
+                if p.width() > 1 {
+                    assert_eq!((p.top, p.bottom), (y as i32, y as i32 + 16));
+                    assert_eq!(p.width(), w as i32);
+                }
+            }
+            assert_eq!(
+                patches.iter().map(|p| p.area()).sum::<i64>(),
+                (w * 16 + 2 * (h - 16)) as i64
+            );
+        }
+    }
 
     #[test]
     fn every_visible_pixel_is_presented_once_and_the_middle_stays_clear() {

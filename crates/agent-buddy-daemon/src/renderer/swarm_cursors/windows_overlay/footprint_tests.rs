@@ -57,6 +57,7 @@ fn native_worker(desktop: HDESK, target: u64) -> WindowsSwarmOverlay {
                 export_frame_path: None,
                 initial_settings: SwarmOverlaySettings::default(),
             },
+            None,
             thread_queue,
             tx,
         );

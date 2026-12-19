@@ -6,6 +6,90 @@ use agent_buddy_protocol::skin::{
     SwarmCursorEffect, SwarmCursorImpression, SwarmCursorTool, SwarmGoopMood,
 };
 
+// Artwork studio 0.2.0-rc.1 press and enter tokens. Use the same contact
+// instant for the body, the desk mouse and the pointer marks.
+pub const PRESS_SECS: f32 = 0.100;
+pub const ENTER_SECS: f32 = 0.180;
+pub const CLICK_SECS: f32 = PRESS_SECS + ENTER_SECS;
+
+pub fn press_weight(age: f32) -> f32 {
+    let t = if age < PRESS_SECS {
+        age / PRESS_SECS
+    } else {
+        (CLICK_SECS - age) / ENTER_SECS
+    }
+    .clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Only producer-declared operations get a pointer glyph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerCue {
+    Left,
+    Double,
+    Right,
+    Middle,
+    Orbit,
+    Pan,
+    Zoom,
+    Sculpt,
+}
+
+impl PointerCue {
+    pub fn resolve(
+        tool: SwarmCursorTool,
+        modifier: Option<&str>,
+        impression: Option<SwarmCursorImpression>,
+    ) -> Option<Self> {
+        use SwarmCursorTool::*;
+        match (tool, modifier) {
+            (Click, Some("click.double")) => Some(Self::Double),
+            (Click, Some("click.right")) => Some(Self::Right),
+            (Click, Some("click.middle")) => Some(Self::Middle),
+            (Click, _) => Some(Self::Left),
+            (Inspect, Some("orbit")) => Some(Self::Orbit),
+            (Inspect, Some("pan")) => Some(Self::Pan),
+            (Inspect, Some("zoom")) => Some(Self::Zoom),
+            (Brush, _) if impression == Some(SwarmCursorImpression::Sculpt) => Some(Self::Sculpt),
+            _ => None,
+        }
+    }
+
+    pub fn is_click(self) -> bool {
+        matches!(self, Self::Left | Self::Double | Self::Right | Self::Middle)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pointer_cues_require_the_matching_tool() {
+    use PointerCue as Cue;
+    use SwarmCursorTool as Tool;
+    for (modifier, expected) in [
+        ("click.double", Cue::Double),
+        ("click.right", Cue::Right),
+        ("click.middle", Cue::Middle),
+        ("orbit", Cue::Orbit),
+        ("pan", Cue::Pan),
+        ("zoom", Cue::Zoom),
+    ] {
+        let tool = if expected.is_click() {
+            Tool::Click
+        } else {
+            Tool::Inspect
+        };
+        assert_eq!(Cue::resolve(tool, Some(modifier), None), Some(expected));
+        assert_eq!(Cue::resolve(Tool::Drag, Some(modifier), None), None);
+    }
+    assert_eq!(
+        Cue::resolve(Tool::Brush, None, Some(SwarmCursorImpression::Sculpt)),
+        Some(Cue::Sculpt)
+    );
+    for tool in [Tool::Pointer, Tool::Inspect, Tool::Drag, Tool::Brush] {
+        assert_eq!(Cue::resolve(tool, None, None), None);
+    }
+}
+
 pub const SCAN_DURATION: Duration = Duration::from_millis(900);
 
 /// A capture edge starts one sweep. Repeated snapshots of the same status do not.
