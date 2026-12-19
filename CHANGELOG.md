@@ -18,6 +18,13 @@
 - **SDK coverage:** Node and C++ gained the previously missing typed helpers (`emitInteraction`, `focus`, `spotlight`, `express`, `say`); C++ also gained an `InteractionPhase` enum.
 - **Schemas:** [`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) and [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json) document both contracts. See [Build your own companion](docs/EXTENSIBILITY.md).
 
+## [0.3.8](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.7...v0.3.8) (2026-12-19)
+
+
+### Features
+
+* coordinate window companions and optimize scan rendering ([1b87c1f](https://github.com/dcc-mcp/agent-buddy/commit/1b87c1f3dcdf07ff62849f3ee4498d538749b1e8))
+
 ## [0.3.7](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.6...v0.3.7) (2026-12-15)
 
 
