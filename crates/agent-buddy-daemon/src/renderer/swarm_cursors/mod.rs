@@ -37,6 +37,7 @@ pub(super) use persona::BodyForm;
 
 #[derive(Clone, Copy)]
 pub(super) struct WindowReview {
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub scan: bool,
 }
 
