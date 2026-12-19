@@ -202,18 +202,21 @@ class _DemoRun:
     def close(self) -> None:
         # Children normally start after their parents. Never end an authored
         # ID or send an extra end for a session that already closed.
-        retry = []
+        deadline = time.monotonic() + 0.25
+        flush = getattr(self.client, "flush", None)
         for sid in reversed(list(self.active)):
+            if time.monotonic() >= deadline:
+                break
             end = {"type": "session_end", "session": sid}
             if self.client.emit(end) is not True:
-                retry.append(end)
-        if retry:
-            # One bounded drain for the entire run, never one wait per actor.
-            flush = getattr(self.client, "flush", None)
-            if callable(flush):
-                flush(timeout_s=0.25)
-            for end in retry:
-                self.client.emit(end)
+                # Share one deadline across all batches. Retry only the blocked
+                # end, and stop if a drain cannot make room for even that one.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not callable(flush) or not flush(timeout_s=remaining):
+                    break
+                if time.monotonic() >= deadline or self.client.emit(end) is not True:
+                    break
+            del self.active[sid]
 
 
 @dataclass(frozen=True)

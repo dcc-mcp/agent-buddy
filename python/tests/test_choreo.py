@@ -7,6 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List
+from unittest.mock import patch
 
 _PY_ROOT = str(Path(__file__).resolve().parents[1])
 if _PY_ROOT not in sys.path:
@@ -454,27 +455,83 @@ class TestDetachedPlayback(unittest.TestCase):
         self.assertEqual(client.events[-1], dict(type="session_end", session=client.events[0]["session"]))
 
     def test_backpressure_retries_cleanup_once_without_inflating_cue_count(self):
-        class FullQueue(_FakeClient):
-            def __init__(self):
-                super().__init__()
-                self.waits = []
-
-            def emit(self, event):
-                if event["type"] == "session_end" and not self.waits:
-                    return False
-                return super().emit(event)
-
-            def flush(self, timeout_s):
-                self.waits.append(timeout_s)
-                return True
-
         doc = Choreography.from_dict(_doc([
             {"at_ms": 0, "event": dict(type="session_start", session=s)} for s in ("a", "b")
         ]))
-        client = FullQueue()
-        self.assertEqual(doc.play(client, sleep=lambda _: None), 2)
+        client = _CleanupQueue(2, prefill=2)
+        with patch("agent_buddy.choreo.time.monotonic", side_effect=lambda: client.now):
+            self.assertEqual(doc.play(client, sleep=lambda _: None), 2)
         self.assertEqual(client.waits, [0.25])
         self.assertEqual([e["type"] for e in client.events], ["session_start"] * 2 + ["session_end"] * 2)
+
+    def test_cleanup_drains_repeatedly_without_replaying_successes_or_callbacks(self):
+        capacity = BuddyClient._QUEUE_CAPACITY
+        names = [str(index) for index in range(2 * capacity + 1)]
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(type="session_start", session=name)} for name in names
+        ]))
+        for prefill in (0, capacity):
+            client = _CleanupQueue(capacity, prefill)
+            seen = []
+            with patch("agent_buddy.choreo.time.monotonic", side_effect=lambda: client.now):
+                accepted = doc.play(
+                    client, clock=lambda: 0, sleep=lambda _: None,
+                    on_cue=lambda cue, ok: seen.append((cue.event["session"], ok)),
+                )
+            self.assertEqual(accepted, len(names))
+            self.assertEqual(seen, [(name, True) for name in names])
+            starts = [e["session"] for e in client.events if e["type"] == "session_start"]
+            ends = [e["session"] for e in client.events if e["type"] == "session_end"]
+            self.assertEqual(len(starts), len(names))
+            self.assertEqual(ends, starts[::-1])
+            self.assertEqual(client.waits, [0.25, 0.1875, 0.125] if prefill else [0.25, 0.1875])
+
+    def test_cleanup_stops_at_deadline_or_after_no_progress(self):
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(type="session_start", session=name)} for name in ("a", "b", "c")
+        ]))
+        for capacity, drain_time, waits, attempts in (
+            (1, 0.1875, [0.25, 0.0625], 4),
+            (1, 0.25, [0.25], 2),
+            (0, 0, [0.25], 2),
+        ):
+            client = _CleanupQueue(capacity, drain_time=drain_time)
+            with patch("agent_buddy.choreo.time.monotonic", side_effect=lambda: client.now):
+                self.assertEqual(doc.play(client, clock=lambda: 0, sleep=lambda _: None), 3)
+            self.assertEqual(client.waits, waits)
+            self.assertEqual(client.attempts, attempts)
+            self.assertLessEqual(client.now, 0.25)
+
+
+class _CleanupQueue(_FakeClient):
+    """Drain starts immediately, then simulate a bounded queue during cleanup."""
+
+    def __init__(self, capacity, prefill=0, drain_time=0.0625):
+        super().__init__()
+        self.capacity = capacity
+        self.pending = prefill
+        self.drain_time = drain_time
+        self.now = 0.0
+        self.waits = []
+        self.attempts = 0
+
+    def emit(self, event):
+        if event["type"] == "session_end":
+            self.attempts += 1
+            if self.pending >= self.capacity:
+                return False
+            self.pending += 1
+        return super().emit(event)
+
+    def flush(self, timeout_s):
+        self.waits.append(timeout_s)
+        if len(self.waits) > 3:
+            raise AssertionError("Unbounded cleanup retry")
+        self.now += min(self.drain_time, timeout_s)
+        if self.drain_time > timeout_s:
+            return False
+        self.pending = 0
+        return True
 
 
 class TestExpressAndSay(unittest.TestCase):
