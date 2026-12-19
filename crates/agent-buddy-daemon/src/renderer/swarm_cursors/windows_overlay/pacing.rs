@@ -355,7 +355,12 @@ impl PerfGovernor {
         } else {
             INTERVAL_30_FPS
         };
-        self.capped_interval(self.ceiling.nominal_interval().max(budget))
+        let interval = self.capped_interval(self.ceiling.nominal_interval().max(budget));
+        if self.ceiling == PerfTier::Reduced || !self.profile.max_fps.is_some_and(|fps| fps <= 2) {
+            interval
+        } else {
+            interval.min(Duration::from_millis(100))
+        }
     }
 
     pub(super) fn target_interval(

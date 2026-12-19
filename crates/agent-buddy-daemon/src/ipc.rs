@@ -170,8 +170,8 @@ impl DaemonCore {
             }
             BuddyCommand::YieldOverlay { request, .. } => {
                 let start = Instant::now();
-                let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
                 {
+                    let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
                     let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
                     guard.request_yield_for(owner, &request, now_ms());
                 }
@@ -180,6 +180,12 @@ impl DaemonCore {
                 let yielded = self
                     .renderer
                     .yield_overlay(request.hwnd, budget.saturating_sub(start.elapsed()));
+                if !yielded {
+                    self.update_and_publish(|guard, now| {
+                        guard.restore_yield_for(owner, request.token, now);
+                        None
+                    });
+                }
                 let ack = YieldOverlayAck {
                     token: request.token,
                     yielded,

@@ -23,6 +23,13 @@ impl<R: OverlayRenderer> OverlayRenderer for Scoped<R> {
     fn on_presentation(&self, s: &DaemonSnapshot, c: &PresentationContext) {
         if !c.matches_window_scope(s, &self.allowed) {
             eprintln!("{} refused out-of-scope snapshot", now_ms());
+            self.inner.on_presentation(
+                &DaemonSnapshot {
+                    sessions: Vec::new(),
+                    ..s.clone()
+                },
+                &PresentationContext::default(),
+            );
             return;
         }
         println!(

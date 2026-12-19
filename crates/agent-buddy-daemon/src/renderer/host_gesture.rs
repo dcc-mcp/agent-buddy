@@ -141,10 +141,16 @@ pub(super) fn apply(
             let dx = to.x - from.x;
             let dy = to.y - from.y;
             let reach = 96.0 * dpi.clamp(1.0, 2.5);
-            let factor = reach / dx.hypot(dy).max(1.0);
+            let distance = dx.hypot(dy);
+            let factor = reach / distance.max(1.0);
             let margin = reach.min(w.width * 0.18).min(w.height * 0.18);
-            event.x = (to.x - dy * factor).clamp(w.x + margin, w.x + w.width - margin);
-            event.y = (to.y + dx * factor).clamp(w.y + margin, w.y + w.height - margin);
+            let (normal_x, normal_y) = if distance < f64::EPSILON {
+                (0.0, -reach)
+            } else {
+                (-dy * factor, dx * factor)
+            };
+            event.x = (to.x + normal_x).clamp(w.x + margin, w.x + w.width - margin);
+            event.y = (to.y + normal_y).clamp(w.y + margin, w.y + w.height - margin);
         }
     } else if gesture == Wheel {
         event.effect = SwarmCursorEffect::None;

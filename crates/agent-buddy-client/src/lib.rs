@@ -874,7 +874,13 @@ impl BuddyClient {
         .to_jsonl() else {
             return false;
         };
-        inner.tx.try_send(frame).is_ok()
+        let Ok(mut sync) = inner.sync.lock() else {
+            return false;
+        };
+        let Some(transport) = sync.transport.as_mut() else {
+            return false;
+        };
+        transport.write_frame(&frame).is_ok()
     }
 
     /// Queries the live reduced daemon state snapshot within `timeout`.

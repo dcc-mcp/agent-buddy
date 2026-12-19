@@ -99,8 +99,10 @@ read-only DCC-CUA recording task for the frontend and disable feedback on
 that recorder so that it cannot add a duplicate companion.
 
 Only the Windows `window-review` subcommand and `window_review` example built
-with `--features window-review` can trace presentations. Set an absolute
-`DCC_BUDDY_TRACE_DIR` to opt in. This leaves display affinity unchanged.
+with `--features window-review` can trace presentations. Create a writable
+directory and set its absolute path in `DCC_BUDDY_TRACE_DIR` to opt in; the
+trace writer does not create the directory and tracing will not start when it
+is absent. This leaves display affinity unchanged.
 If `DCC_BUDDY_TRACE_START` names a marker file, pixel patches, timing samples
 and probe events start when the file appears. Each per-window gzip stream contains only presented
 companion pixels and hide markers. It may include UI labels. Store traces
