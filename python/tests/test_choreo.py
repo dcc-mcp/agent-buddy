@@ -133,7 +133,8 @@ class TestChoreographyPlayback(unittest.TestCase):
         client = _FakeClient()
         self.assertEqual(doc.play(client), 3)
         self.assertEqual(len({event["session"] for event in client.events}), 1)
-        for event in client.events:
+        self.assertEqual(client.events[0]["label"], "Demo")
+        for event in client.events[1:]:
             self.assertNotEqual(event["session"], "shared")
             self.assertEqual(event["target"], {"pid": 33, "hwnd": 44})
             self.assertNotIn("ok", event)
@@ -164,10 +165,13 @@ class TestChoreographyPlayback(unittest.TestCase):
             slept.append(seconds)
             clock["t"] += seconds
 
-        delivered = choreo.play(client, clock=fake_clock, sleep=fake_sleep)
+        beats = []
+        delivered = choreo.play(client, clock=fake_clock, sleep=fake_sleep,
+                                on_cue=lambda cue, ok: beats.append((cue, ok, fake_clock())))
         self.assertEqual(delivered, 3)
-        self.assertEqual([e["type"] for e in client.events], ["session_start", "status", "express"])
-        self.assertAlmostEqual(sum(slept), 0.08, places=6)
+        self.assertEqual([e["type"] for e in client.events], ["session_start", "status", "express", "session_end"])
+        self.assertEqual(beats, [(cue, True, cue.at_ms / 1000) for cue in choreo.cues])
+        self.assertAlmostEqual(sum(slept), 0.08 + 2.4, places=6)
 
     def test_speed_compresses_the_timeline(self) -> None:
         choreo = Choreography.from_dict(
@@ -180,7 +184,7 @@ class TestChoreographyPlayback(unittest.TestCase):
             slept.append(seconds)
             clock["t"] += seconds
 
-        choreo.play(_FakeClient(), speed=4.0, clock=lambda: clock["t"], sleep=fake_sleep)
+        choreo.play(_FakeClient(), speed=4.0, clock=lambda: clock["t"], sleep=fake_sleep, stop_after_ms=1000)
         self.assertAlmostEqual(sum(slept), 0.25, places=6)
 
     def test_stop_after_ms_skips_later_cues(self) -> None:
@@ -197,7 +201,8 @@ class TestChoreographyPlayback(unittest.TestCase):
             client, clock=lambda: 0.0, sleep=lambda _s: None, stop_after_ms=500
         )
         self.assertEqual(delivered, 1)
-        self.assertEqual(client.events[0]["status"], "busy")
+        self.assertEqual([e["type"] for e in client.events], ["session_start", "status", "session_end"])
+        self.assertEqual(client.events[1]["status"], "busy")
 
     def test_on_cue_reports_local_handoff_only(self) -> None:
         choreo = Choreography.from_dict(
@@ -232,16 +237,19 @@ class TestChoreographyPlayback(unittest.TestCase):
         ]
         doc = Choreography.from_dict(_doc([{"at_ms": 0, "event": e} for e in events]))
         client = _FakeClient()
-        self.assertEqual(doc.play(client), len(events))
-        busy, positive, negative, done, failed, bubble = client.events
+        self.assertEqual(doc.play(client, sleep=lambda _: None), len(events))
+        start, busy, positive, negative, done, failed, bubble, end = client.events
+        self.assertEqual(end, {"type": "session_end", "session": start["session"]})
         self.assertNotIn("companion_handoff", busy)
         self.assertNotIn("tool_kind", busy)
         self.assertNotIn("ok", positive)
         self.assertNotIn("ok", negative)
         for terminal in (done, failed):
-            self.assertEqual(terminal["status"], "idle")
+            self.assertEqual(terminal, start)
+            self.assertEqual(terminal["type"], "session_start")
+            self.assertNotIn("status", terminal)
             self.assertNotIn("progress", terminal)
-            self.assertIn("Demo", terminal["detail"])
+            self.assertIn("Demo", terminal["label"])
         self.assertTrue(bubble["text"].startswith("Demo"))
         self.assertEqual(events[3]["status"], "done")
 
@@ -258,8 +266,9 @@ class TestChoreographyPlayback(unittest.TestCase):
                      "phase": "end", "kind": kind}
             doc = Choreography.from_dict(_doc([{"at_ms": 0, "event": event}]))
             client = _FakeClient()
-            doc.play(client)
-            self.assertEqual(client.events[0]["target"], {"pid": 77, "hwnd": 42})
+            doc.play(client, sleep=lambda _: None)
+            self.assertEqual(client.events[1]["type"], "interaction")
+            self.assertEqual(client.events[1]["target"], {"pid": 77, "hwnd": 42})
             self.assertEqual(target["anchor"], anchor)
 
     def test_playback_never_addresses_a_live_session_or_an_earlier_run(self) -> None:
@@ -270,9 +279,10 @@ class TestChoreographyPlayback(unittest.TestCase):
         ]
         doc = Choreography.from_dict(_doc([{"at_ms": 0, "event": e} for e in events]))
         client = _FakeClient()
-        doc.play(client)
-        doc.play(client)
-        first, child, end, second = client.events[:4]
+        doc.play(client, sleep=lambda _: None)
+        doc.play(client, sleep=lambda _: None)
+        first, child, end, cleanup, second = client.events[:5]
+        self.assertEqual(cleanup, {"type": "session_end", "session": child["session"]})
         self.assertNotEqual(first["session"], "voice")
         self.assertNotEqual(child["session"], "child")
         self.assertNotEqual(first["session"], second["session"])
@@ -300,6 +310,171 @@ class TestChoreographyPlayback(unittest.TestCase):
             )
         )
         self.assertEqual(list(choreo.frames(fps=30.0)), [0, 30])
+
+
+class TestDetachedPlayback(unittest.TestCase):
+    def test_reset_reuses_identity_without_rebinding_an_old_target(self):
+        for status in ("busy", "capture", "connecting", "search"):
+            for outcome in ("idle", "done", "failed"):
+                events = [
+                    dict(type="session_start", role="model", session="s", parent="p", label="Model",
+                         dcc_type="maya", target={"hwnd": 10}, connection_owned=True),
+                    dict(type="status", session="s", status=status, progress=0.5, target={"hwnd": 20}),
+                    dict(type="express", session="s", gesture="wave"),
+                    dict(type="status", session="s", status=outcome, progress=1.0, detail="Result"),
+                ]
+                doc = Choreography.from_dict(_doc([{"at_ms": 0, "event": e} for e in events]))
+                client = _FakeClient()
+                self.assertEqual(doc.play(client, sleep=lambda _: None), 4)
+                start, work, wave, reset, end = client.events
+                # Actor::start(None) resets the existing record, whereas a
+                # detached idle status would be refused by accepts_status.
+                self.assertEqual(reset, {k: v for k, v in start.items() if k != "target"})
+                self.assertEqual(reset["type"], "session_start")
+                self.assertEqual(reset["role"], "model")
+                self.assertTrue(reset["parent"].endswith(":p"))
+                self.assertEqual(work["target"], {"hwnd": 20})
+                self.assertEqual(wave["gesture"], "wave")
+                self.assertEqual(end, {"type": "session_end", "session": start["session"]})
+                self.assertFalse(any("connection_owned" in e for e in client.events))
+                self.assertEqual(events[3]["status"], outcome)
+
+    def test_label_and_detail_stay_inside_native_fallback_thresholds(self):
+        for name in ("A" * 25, "长" * 80, "🎬" * 80, " Maya.exe ", "tool.exe.exe", "maya.abcd.get_scene_info"):
+            events = [
+                {"type": "session_start", "label": name},
+                {"type": "status", "status": "busy", "detail": name},
+                {"type": "orav", "phase": "act", "detail": name},
+                {"type": "express", "text": name},
+                {"type": "status", "status": "done", "target": {"app": "maya.exe"}},
+            ]
+            doc = Choreography.from_dict(_doc([
+                {"at_ms": 0, "event": dict(e, session="s")} for e in events
+            ]))
+            client = _FakeClient()
+            doc.play(client, sleep=lambda _: None)
+            start, busy, act, bubble, reset, _ = client.events
+            for event in (start, reset):
+                self.assertTrue(event["label"].startswith("Demo"))
+                self.assertLessEqual(len(event["label"]), 32)
+                self.assertFalse(event["label"].strip().endswith(".exe"))
+            for detail in (busy["detail"], act["detail"]):
+                self.assertTrue(detail.startswith("Demo"))
+                self.assertLessEqual(len(detail), 34)
+                self.assertNotIn(".abcd.", detail)
+            self.assertTrue(bubble["text"].startswith("Demo"))
+            self.assertLessEqual(len(bubble["text"]), 96)
+            self.assertEqual(reset["target"], {"app": "maya.exe"})
+            self.assertEqual(doc.cues[0].event["label"], name)
+
+    def test_explicit_close_then_reopen_drops_the_old_role_and_parent(self):
+        events = [
+            dict(type="session_start", session="s", role="model", label="Old", parent="parent"),
+            dict(type="session_end", session="s"),
+            dict(type="status", session="s", status="done"),
+            dict(type="spotlight", active=False),
+        ]
+        doc = Choreography.from_dict(_doc([{"at_ms": 0, "event": e} for e in events]))
+        client = _FakeClient()
+        doc.play(client, sleep=lambda _: None)
+        start, end, reopened, spotlight, cleanup = client.events
+        self.assertEqual(end, cleanup)
+        self.assertEqual(reopened, dict(type="session_start", session=start["session"], label="Demo"))
+        self.assertEqual(spotlight, events[-1])
+
+    def test_last_frame_uses_absolute_duration_or_bounded_hold_and_stop(self):
+        for duration, stop, ttl, expected in (
+            (3200, None, None, 1.6), (3200, 800, None, 0.4),
+            (None, None, 600, 0.5), (None, None, None, 1.4),
+            (None, None, 90000, 7.7), (None, 400, None, 0.2),
+        ):
+            event = dict(type="express", gesture="sleep", session="s", ttl_ms=ttl)
+            doc = Choreography.from_dict(_doc([{"at_ms": 400, "event": event}], duration_ms=duration))
+            client = _FakeClient()
+            now = [0.0]
+            observed = []
+
+            def wait(seconds):
+                self.assertGreater(seconds, 0)
+                if client.events:
+                    self.assertEqual(client.events[-1]["type"], "express")
+                now[0] += seconds
+
+            def record(cue, accepted):
+                observed.append((cue, accepted, now[0]))
+
+            doc.play(client, speed=2, clock=lambda: now[0], sleep=wait, on_cue=record, stop_after_ms=stop)
+            self.assertEqual(observed, [(doc.cues[0], True, 0.2)])
+            self.assertAlmostEqual(now[0], expected)
+            self.assertEqual(client.events[-1]["type"], "session_end")
+
+    def test_interruption_closes_implicit_actors_without_waiting_or_hiding_error(self):
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(type="status", session="a", status="busy")},
+            {"at_ms": 0, "event": dict(type="express", session="b", gesture="sleep")},
+        ]))
+        client = _FakeClient()
+
+        def abort(cue, accepted):
+            if cue.event["session"] == "b":
+                raise RuntimeError("recorder stopped")
+
+        with self.assertRaisesRegex(RuntimeError, "recorder stopped"):
+            doc.play(client, on_cue=abort, sleep=lambda _: self.fail("unexpected wait"))
+        starts = [e["session"] for e in client.events if e["type"] == "session_start"]
+        ends = [e["session"] for e in client.events if e["type"] == "session_end"]
+        self.assertEqual(ends, starts[::-1])
+        self.assertEqual(len(ends), 2)
+
+    def test_explicit_end_does_not_erase_another_actors_last_frame(self):
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(type="session_start", session="a")},
+            {"at_ms": 0, "event": dict(type="express", session="b", gesture="sleep")},
+            {"at_ms": 0, "event": dict(type="session_end", session="a")},
+        ]))
+        client = _FakeClient()
+        waits = []
+
+        def hold(seconds):
+            waits.append(seconds)
+            self.assertEqual(client.events[-1]["session"], client.events[0]["session"])
+            self.assertEqual(client.events[-1]["type"], "session_end")
+
+        self.assertEqual(doc.play(client, clock=lambda: 0.0, sleep=hold), 3)
+        self.assertEqual(waits, [0.8])
+        self.assertEqual(client.events[-1], dict(type="session_end", session=client.events[1]["session"]))
+
+    def test_no_unbounded_wait_or_orphan_if_duration_is_excessive(self):
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(type="express", session="s", gesture="sleep")},
+        ], duration_ms=1e100))
+        client = _FakeClient()
+        with self.assertRaises(ChoreographyError):
+            doc.play(client, clock=lambda: 0.0, sleep=lambda _: self.fail("unbounded sleep"))
+        self.assertEqual(client.events[-1], dict(type="session_end", session=client.events[0]["session"]))
+
+    def test_backpressure_retries_cleanup_once_without_inflating_cue_count(self):
+        class FullQueue(_FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.waits = []
+
+            def emit(self, event):
+                if event["type"] == "session_end" and not self.waits:
+                    return False
+                return super().emit(event)
+
+            def flush(self, timeout_s):
+                self.waits.append(timeout_s)
+                return True
+
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(type="session_start", session=s)} for s in ("a", "b")
+        ]))
+        client = FullQueue()
+        self.assertEqual(doc.play(client, sleep=lambda _: None), 2)
+        self.assertEqual(client.waits, [0.25])
+        self.assertEqual([e["type"] for e in client.events], ["session_start"] * 2 + ["session_end"] * 2)
 
 
 class TestExpressAndSay(unittest.TestCase):
