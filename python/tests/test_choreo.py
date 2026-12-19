@@ -122,6 +122,24 @@ class TestChoreographyValidation(unittest.TestCase):
 
 
 class TestChoreographyPlayback(unittest.TestCase):
+    def test_demo_cannot_reuse_live_session_or_worker_evidence(self) -> None:
+        target = {"pid": 33, "hwnd": 44, "process_start_ns": 123, "worker_pid": 88, "worker_start_ns": 456}
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(event, session="shared", target=target)}
+            for event in ({"type": "orav", "phase": "verify", "ok": True},
+                          {"type": "status", "status": "done", "progress": 1.0},
+                          {"type": "session_end"})
+        ]))
+        client = _FakeClient()
+        self.assertEqual(doc.play(client), 3)
+        self.assertEqual(len({event["session"] for event in client.events}), 1)
+        for event in client.events:
+            self.assertNotEqual(event["session"], "shared")
+            self.assertEqual(event["target"], {"pid": 33, "hwnd": 44})
+            self.assertNotIn("ok", event)
+            self.assertNotEqual(event.get("status"), "done")
+        self.assertEqual(target["worker_pid"], 88)
+
     def test_play_emits_every_cue_in_order(self) -> None:
         choreo = Choreography.from_dict(
             _doc(
@@ -193,6 +211,75 @@ class TestChoreographyPlayback(unittest.TestCase):
             sleep=lambda _s: None,
         )
         self.assertEqual(seen, [("status", False)])
+
+    def test_play_counts_only_accepted_frames(self) -> None:
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": {"type": "status", "session": "s", "status": "busy"}},
+            {"at_ms": 0, "event": {"type": "session_end", "session": "s"}},
+        ]))
+        self.assertEqual(doc.play(_FakeClient(ok=False)), 0)
+        self.assertEqual(doc.play(_FakeClient()), 2)
+
+    def test_playback_cannot_publish_a_host_result_or_delegation(self) -> None:
+        events = [
+            {"type": "status", "session": "voice", "status": "busy",
+             "tool_kind": "cua", "companion_handoff": True, "detail": "preview"},
+            {"type": "orav", "session": "voice", "phase": "verify", "ok": True},
+            {"type": "orav", "session": "voice", "phase": "verify", "ok": False},
+            {"type": "status", "session": "voice", "status": "done", "progress": 1.0},
+            {"type": "status", "session": "voice", "status": "failed"},
+            {"type": "express", "session": "voice", "gesture": "cheer", "text": "All set"},
+        ]
+        doc = Choreography.from_dict(_doc([{"at_ms": 0, "event": e} for e in events]))
+        client = _FakeClient()
+        self.assertEqual(doc.play(client), len(events))
+        busy, positive, negative, done, failed, bubble = client.events
+        self.assertNotIn("companion_handoff", busy)
+        self.assertNotIn("tool_kind", busy)
+        self.assertNotIn("ok", positive)
+        self.assertNotIn("ok", negative)
+        for terminal in (done, failed):
+            self.assertEqual(terminal["status"], "idle")
+            self.assertNotIn("progress", terminal)
+            self.assertIn("Demo", terminal["detail"])
+        self.assertTrue(bubble["text"].startswith("Demo"))
+        self.assertEqual(events[3]["status"], "done")
+
+    def test_demo_markers_and_typing_metadata_never_reach_the_wire(self) -> None:
+        for kind, anchor in (
+            ({"kind": "type", "text_len": 0}, "delivered.key.tap:w"),
+            ({"kind": "click", "button": "left"}, "delivered.mouse.tap:left"),
+            ({"kind": "drag"}, "delivered.mouse.drag:middle"),
+        ):
+            target = {"pid": 77, "hwnd": 42, "anchor": anchor}
+            if kind["kind"] == "type":
+                target.update(label="fake-label", element_ref="fake-field")
+            event = {"type": "interaction", "session": "s", "target": target,
+                     "phase": "end", "kind": kind}
+            doc = Choreography.from_dict(_doc([{"at_ms": 0, "event": event}]))
+            client = _FakeClient()
+            doc.play(client)
+            self.assertEqual(client.events[0]["target"], {"pid": 77, "hwnd": 42})
+            self.assertEqual(target["anchor"], anchor)
+
+    def test_playback_never_addresses_a_live_session_or_an_earlier_run(self) -> None:
+        events = [
+            {"type": "session_start", "session": "voice", "label": "Lead"},
+            {"type": "session_start", "session": "child", "parent": "voice"},
+            {"type": "session_end", "session": "voice"},
+        ]
+        doc = Choreography.from_dict(_doc([{"at_ms": 0, "event": e} for e in events]))
+        client = _FakeClient()
+        doc.play(client)
+        doc.play(client)
+        first, child, end, second = client.events[:4]
+        self.assertNotEqual(first["session"], "voice")
+        self.assertNotEqual(child["session"], "child")
+        self.assertNotEqual(first["session"], second["session"])
+        self.assertEqual(child["parent"], first["session"])
+        self.assertEqual(end["session"], first["session"])
+        self.assertTrue(first["label"].startswith("Demo"))
+        self.assertEqual(events[0]["session"], "voice")
 
     def test_rejects_invalid_speed(self) -> None:
         choreo = Choreography.from_dict(

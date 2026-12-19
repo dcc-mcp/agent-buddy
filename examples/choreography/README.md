@@ -7,6 +7,12 @@ choreograph companion visuals instead of hoping live telemetry happens to look g
 Playing a choreography only **emits presentation events**. It never clicks, types, captures,
 or reports a task result — every cue is input for the daemon's renderer.
 
+Each Python playback gets separate demo session IDs, including parent references.
+Labels, status details and speech bubbles identify the demo. Scripted terminal
+statuses return to idle. Verification results, delegation flags, delivered input
+markers and typing target labels are omitted. The original document and the
+recorder's callback retain the authored cues. Use synthetic content throughout.
+
 ## Play one
 
 ```python
@@ -46,7 +52,7 @@ stretch (`< 1`) the whole timeline without editing the file:
 Choreography.from_file(path).play(client, speed=2.0)   # twice as fast
 ```
 
-`play()` returns the number of cues handed off. `on_cue(cue, delivered)` runs after each cue
+`play()` counts only cues accepted by the local client. `on_cue(cue, delivered)` runs after each cue
 so a recorder can log or annotate it; `delivered` reports **local handoff only** — never
 daemon acceptance, and never proof that anything was rendered.
 

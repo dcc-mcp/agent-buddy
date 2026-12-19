@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
@@ -92,6 +93,42 @@ def _validate_event(event: Any, index: int) -> Dict[str, Any]:
     # Spotlight is daemon-wide; every other event must name its session.
     if kind != "spotlight" and not isinstance(event.get("session"), str):
         raise ChoreographyError(f"cue {index}: {kind} requires a string 'session'")
+    return event
+
+
+def _demo_event(source: Dict[str, Any], scope: str) -> Dict[str, Any]:
+    """Project a scripted cue without writing receipts into a live session."""
+    event = dict(source)
+    for field in ("session", "parent"):
+        if isinstance(event.get(field), str):
+            event[field] = scope + event[field]
+
+    for field in ("tool_kind", "companion_handoff", "ok"):
+        event.pop(field, None)
+    target = event.get("target")
+    if isinstance(target, dict):
+        event["target"] = target = dict(target)
+        for field in ("process_start_ns", "worker_pid", "worker_start_ns"):
+            target.pop(field, None)
+        anchor = target.get("anchor")
+        if isinstance(anchor, str) and anchor.startswith("delivered."):
+            target.pop("anchor")
+        interaction = event.get("kind")
+        if isinstance(interaction, dict) and interaction.get("kind") == "type":
+            for field in ("anchor", "label", "element_ref"):
+                target.pop(field, None)
+
+    kind = event["type"]
+    if kind == "status" and event.get("status") in ("done", "failed"):
+        event["status"] = "idle"
+        event.pop("progress", None)
+        event.pop("detail", None)
+    # Keep the demo label visible even when a bubble is truncated.
+    text_field = {"session_start": "label", "status": "detail", "orav": "detail",
+                  "express": "text"}.get(kind)
+    if text_field:
+        text = event.get(text_field)
+        event[text_field] = "Demo · " + text if isinstance(text, str) and text else "Demo"
     return event
 
 
@@ -190,7 +227,11 @@ class Choreography:
         sleep: Callable[[float], None] = time.sleep,
         stop_after_ms: Optional[float] = None,
     ) -> int:
-        """Emit every cue on its scheduled beat; return how many were handed off.
+        """Play a separate demo session and count only locally accepted cues.
+
+        Original cues remain available to the recorder. Playback labels its
+        text, clears scripted terminal outcomes, and omits verification,
+        delegation and input-delivery markers.
 
         ``speed`` compresses (``> 1``) or stretches (``< 1``) the whole timeline.
         ``on_cue(cue, delivered)`` runs after each cue so a recorder can log or
@@ -204,6 +245,8 @@ class Choreography:
         ):
             raise ChoreographyError("stop_after_ms must be a non-negative number")
 
+        # Keep parent links within a run without reusing a live session ID.
+        scope = "demo-" + uuid.uuid4().hex + ":"
         start = clock()
         delivered = 0
         for cue in self.cues:
@@ -213,8 +256,9 @@ class Choreography:
             remaining = target - clock()
             if remaining > 0:
                 sleep(remaining)
-            ok = bool(client.emit(dict(cue.event)))
-            delivered += 1
+            ok = client.emit(_demo_event(cue.event, scope)) is True
+            if ok:
+                delivered += 1
             if on_cue is not None:
                 on_cue(cue, ok)
         return delivered
