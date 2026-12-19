@@ -805,7 +805,7 @@ impl CompanionNode {
 
         // Tactile click/action pulse pop scale (configurable via `motion.pulse_pop_scale`)
         let pulse_pop = c.pulse.filter(|_| !c.reduced_motion).map_or(0.0, |p| {
-            press_weight(p.beat_age()) * skin.motion.pulse_pop_scale.min(0.12)
+            press_weight(p.beat_age()) * skin.motion.pulse_pop_scale.max(0.0)
         });
 
         let size_factor = if is_latched {
@@ -2949,16 +2949,16 @@ fn format_signal_suffix(c: &ActiveSwarmCursor, skin: &SwarmSkinSpec) -> Option<S
     }
     // The host gesture already has a human-readable verb. Internal signal
     // names such as Extract or Sculpt are not a second user-facing action.
-    if c.verb.is_some()
-        && (c.pointer_cue.is_some() || matches!(sig.modifier.as_deref(), Some("wheel" | "pen")))
-    {
-        return None;
-    }
     if let Some(ov_badge) = skin
         .resolve_impression_override(Some(sig))
         .and_then(|ov| ov.badge.as_deref())
     {
         return Some(ov_badge.to_owned());
+    }
+    if c.verb.is_some()
+        && (c.pointer_cue.is_some() || matches!(sig.modifier.as_deref(), Some("wheel" | "pen")))
+    {
+        return None;
     }
     if let Some(mod_name) = sig.modifier.as_deref()
         && c.pointer_cue.is_none()

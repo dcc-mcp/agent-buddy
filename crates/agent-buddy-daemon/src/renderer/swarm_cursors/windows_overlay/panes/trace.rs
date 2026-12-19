@@ -24,6 +24,7 @@ pub(super) struct Trace {
     evidence_left: usize,
     epoch: Instant,
     budget: usize,
+    sidecars_ok: bool,
 }
 
 fn patch_due(elapsed: Option<Duration>, review_scan: bool, confirmed: bool) -> bool {
@@ -115,6 +116,7 @@ impl Trace {
             evidence_left: 500_000,
             epoch: Instant::now(),
             budget: 500_000,
+            sidecars_ok: true,
             tx: Some(tx),
             writer: Some(writer),
             review_scan: false,
@@ -150,8 +152,8 @@ impl Trace {
     }
     pub(super) fn hide(&mut self) {
         if self.visible {
-            let _ = self.timing.flush();
-            let _ = self.evidence.flush();
+            self.sidecars_ok &= self.timing.flush().is_ok();
+            self.sidecars_ok &= self.evidence.flush().is_ok();
             let mut frame = crate::ipc::now_ms().to_le_bytes().to_vec();
             frame.extend_from_slice(&[0; 24]);
             frame.extend_from_slice(&self.dropped.to_le_bytes());
@@ -162,7 +164,7 @@ impl Trace {
     pub(super) fn scan_log(&mut self, event: std::fmt::Arguments<'_>) {
         if self.started() && self.evidence_left > 0 {
             self.evidence_left -= 1;
-            let _ = writeln!(self.evidence, "{} {event}", crate::ipc::now_ms());
+            self.sidecars_ok &= writeln!(self.evidence, "{} {event}", crate::ipc::now_ms()).is_ok();
         }
     }
 
@@ -235,7 +237,7 @@ impl Trace {
         }
         if self.budget > 0 {
             self.budget -= 1;
-            let _ = writeln!(
+            self.sidecars_ok &= writeln!(
                 self.timing,
                 "{},{},{},{},{},{},{}",
                 wall_ms,
@@ -248,7 +250,8 @@ impl Trace {
                 count,
                 panes.active,
                 panes.handles.len()
-            );
+            )
+            .is_ok();
         }
         // Keep every confirmed review submit, including the first frame
         // immediately after a badge update. The start gate still applies.
@@ -307,6 +310,8 @@ impl Trace {
 impl Drop for Trace {
     fn drop(&mut self) {
         self.tx.take();
+        self.sidecars_ok &= self.timing.flush().is_ok();
+        self.sidecars_ok &= self.evidence.flush().is_ok();
         if let Some(writer) = self.writer.take() {
             // Count packets abandoned in the bounded queue as well as
             // try_send failures, including losses after the last good frame.
@@ -314,11 +319,13 @@ impl Drop for Trace {
                 Ok((written, finished)) => {
                     let _ = writeln!(
                         self.evidence,
-                        "{} packets attempted={} written={written} lost={} queue_dropped={} gzip_finished={finished}",
+                        "{} packets attempted={} written={written} lost={} queue_dropped={} gzip_finished={} sidecars_finished={}",
                         crate::ipc::now_ms(),
                         self.attempted,
                         self.attempted.saturating_sub(written),
                         self.dropped,
+                        finished && self.sidecars_ok,
+                        self.sidecars_ok,
                     );
                 }
                 Err(_) => {

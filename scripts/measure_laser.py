@@ -44,6 +44,11 @@ def summarize(rows, stamps, start, end):
             continue
         fraction = float(progress)
         if fraction < 0:
+            # A zero-actor row is an idle gap. An active row without proof is
+            # an incomplete measurement and must not silently join the spans
+            # on either side of the missing sample.
+            if int(actors) != 0:
+                raise ValueError("active scan lacks pixel proof")
             previous = None
             continue
         if not 0 <= fraction <= 1:

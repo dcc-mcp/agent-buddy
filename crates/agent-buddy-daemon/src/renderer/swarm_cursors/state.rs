@@ -834,11 +834,10 @@ impl SwarmSceneState {
             event.signal.as_ref().map(|s| s.impression),
         );
         let pulse_requested = !reduced_motion
-            && (event.tool == SwarmCursorTool::Click
-                || matches!(
-                    event.effect,
-                    SwarmCursorEffect::Pulse | SwarmCursorEffect::KeyCombo
-                ));
+            && matches!(
+                event.effect,
+                SwarmCursorEffect::Pulse | SwarmCursorEffect::KeyCombo
+            );
         let new_pulse = |x: f64, y: f64| PulseWave {
             point: look_at.unwrap_or([x as f32, y as f32]),
             rect: highlight_rect,

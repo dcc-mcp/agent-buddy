@@ -22,10 +22,12 @@ impl ScanSample {
     ) -> Option<Self> {
         let target = cursor.scan_bounds?;
         let [_, top, _, h] = target;
-        if top < 0.0 || h < 1.0 || top + h > height as f32 || cursor.merge_age.is_some() {
+        if top < 0.0 || h < 1.0 || top >= height as f32 || cursor.merge_age.is_some() {
             return None;
         }
-        let h = (top + h).min((height - 1) as f32) - top;
+        let h = (top + h).min(height as f32) - top;
+        let mut target = target;
+        target[3] = h.max(1.0);
         Some(Self {
             at,
             row: scan_row(top, h.max(1.0), cursor.scan_progress?, scale),
