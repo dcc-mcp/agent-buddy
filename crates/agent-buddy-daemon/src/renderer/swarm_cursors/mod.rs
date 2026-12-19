@@ -35,6 +35,12 @@ use agent_buddy_protocol::skin::{SwarmCursorEvent, SwarmOverlaySettings, SwarmSk
 
 pub(super) use persona::BodyForm;
 
+#[derive(Clone, Copy)]
+pub(super) struct WindowReview {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub scan: bool,
+}
+
 pub use config::{
     CliConfigOverrides, DiscoveredSkin, ResolvedCuaConfig, ResolvedOverlayScales,
     compute_adaptive_scales, default_home_config_path, discover_available_skins,
@@ -72,15 +78,22 @@ impl SwarmOverlayHandle {
     /// Start a non-activating, click-through Swarm Cursor overlay bound to
     /// `config.target_window_handle`.
     pub fn start(config: SwarmOverlayConfig) -> Result<Self, String> {
+        Self::start_for_renderer(config, None)
+    }
+
+    pub(super) fn start_for_renderer(
+        config: SwarmOverlayConfig,
+        review: Option<WindowReview>,
+    ) -> Result<Self, String> {
         #[cfg(windows)]
         {
             Ok(Self {
-                inner: windows_overlay::WindowsSwarmOverlay::start(config)?,
+                inner: windows_overlay::WindowsSwarmOverlay::start(config, review)?,
             })
         }
         #[cfg(not(windows))]
         {
-            let _ = config;
+            let _ = (config, review);
             Err("the native swarm overlay presenter is unavailable on this platform".into())
         }
     }

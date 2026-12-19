@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub(crate) mod avatar;
+mod host_gesture;
 #[cfg(windows)]
 pub(crate) mod input_capture;
 pub(crate) mod interrupt;
@@ -1164,6 +1165,7 @@ pub struct NativeOverlayRenderer {
     settings: SwarmOverlaySettings,
     portrait: bool,
     capture_visible: bool,
+    review: Option<swarm_cursors::WindowReview>,
     yielded_all: AtomicBool,
     yielded_hwnds: Mutex<HashSet<u64>>,
     overlays: Mutex<HashMap<u64, SwarmOverlayHandle>>,
@@ -1208,12 +1210,21 @@ impl NativeOverlayRenderer {
             settings,
             portrait: appearance.portrait(),
             capture_visible,
+            review: None,
             yielded_all: AtomicBool::new(false),
             yielded_hwnds: Mutex::new(HashSet::new()),
             overlays: Mutex::new(HashMap::new()),
             active_agents_by_hwnd: Mutex::new(HashMap::new()),
             last_snapshot: Mutex::new(None),
         }
+    }
+
+    /// Only the scoped window-review fixture opts in. Ordinary daemon instances
+    /// never consult review environment variables, even in diagnostic builds.
+    #[cfg(all(windows, feature = "window-review"))]
+    pub fn with_window_review(mut self, scan: bool) -> Self {
+        self.review = Some(swarm_cursors::WindowReview { scan });
+        self
     }
 
     /// Pure planner converting a [`DaemonSnapshot`] into per-HWND cursor events.
@@ -2730,7 +2741,7 @@ impl NativeOverlayRenderer {
         let (gesture, gesture_age_secs, bubble, bubble_age_secs) =
             Self::expression_fields(session, now_ms);
 
-        SwarmCursorEvent {
+        let mut event = SwarmCursorEvent {
             agent_id: session.session.clone(),
             name: Some(display_label),
             avatar: None,
@@ -2776,7 +2787,9 @@ impl NativeOverlayRenderer {
             bubble_age_secs,
             ttl_ms: None,
             remove: false,
-        }
+        };
+        host_gesture::apply(&mut event, session, window_rect, dpi_scale);
+        event
     }
 
     /// Convert a raw DCC app identifier into a clean user-facing product name.
@@ -3229,7 +3242,8 @@ impl OverlayRenderer for NativeOverlayRenderer {
                             .map(|dir| dir.join(format!("window-{hwnd}.bgra"))),
                         initial_settings: self.settings.clone(),
                     };
-                    let Ok(started) = SwarmOverlayHandle::start(cfg) else {
+                    let Ok(started) = SwarmOverlayHandle::start_for_renderer(cfg, self.review)
+                    else {
                         continue;
                     };
                     e.insert(started)

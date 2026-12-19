@@ -49,9 +49,94 @@ pub struct PresentationContext {
     pub owners: HashSet<String>,
     pub tools: HashMap<String, ToolKind>,
     pub(crate) superseded_phases: HashSet<String>,
+    pub(crate) parallel_windows: Vec<SessionSnapshot>,
 }
 
 impl PresentationContext {
+    /// A review permits exactly one binding per logical session. Extra views
+    /// always represent another window, even if their synthetic IDs look valid.
+    pub fn matches_window_scope(
+        &self,
+        snapshot: &DaemonSnapshot,
+        allowed: &BTreeMap<String, (u32, u64)>,
+    ) -> bool {
+        self.parallel_windows.is_empty()
+            && snapshot.sessions.iter().all(|session| {
+                allowed.get(&session.session).is_some_and(|&(pid, hwnd)| {
+                    session
+                        .target
+                        .as_ref()
+                        .is_some_and(|target| target.pid == Some(pid) && target.hwnd == Some(hwnd))
+                })
+            })
+    }
+
+    fn project_work(&mut self, id: &str, rec: &SessionRecord) {
+        if let Some(tool) = rec.active_tool {
+            self.tools.insert(id.to_owned(), tool.kind);
+        }
+        if rec.phase_superseded && rec.snapshot.orav_phase.is_some() {
+            self.superseded_phases.insert(id.to_owned());
+        }
+    }
+
+    /// One logical session can have several independent connection owners.
+    /// Only simultaneous work at distinct, fully bound windows needs a second
+    /// companion. Detached cues and PID-only hints cannot create a new one.
+    fn project_windows(
+        &mut self,
+        actor: &Actor,
+        primary: &SessionRecord,
+        claimed: impl Fn(&str) -> bool,
+    ) {
+        if actor.work.len() < 2 {
+            return;
+        }
+        let exact = |s: &SessionSnapshot| {
+            let target = s.target.as_ref()?;
+            Some((
+                target.pid.filter(|p| *p != 0)?,
+                target.hwnd.filter(|h| *h != 0)?,
+            ))
+        };
+        let Some(main) = exact(&primary.snapshot) else {
+            return;
+        };
+        let mut windows = BTreeMap::<_, &SessionRecord>::new();
+        for (owner, rec) in &actor.work {
+            if owner.is_none() || !rec.presentation_rank().0 {
+                continue;
+            }
+            let Some(key) = exact(&rec.snapshot) else {
+                continue;
+            };
+            if key.1 == main.1 {
+                continue;
+            }
+            windows
+                .entry(key)
+                .and_modify(|old| {
+                    if rec.presentation_rank() >= old.presentation_rank() {
+                        *old = rec;
+                    }
+                })
+                .or_insert(rec);
+        }
+        for ((pid, hwnd), rec) in windows {
+            // This identity exists only in the local render plan. It cannot
+            // receive IPC messages, authorize input or keep an owner alive.
+            let mut view = rec.snapshot.clone();
+            view.session = format!("{}@{pid}:{hwnd:x}", actor.session);
+            while claimed(&view.session) || self.owners.contains(&view.session) {
+                view.session.push('#');
+            }
+            view.expression = None; // The logical session already displays the shared cue.
+            self.project_work(&view.session, rec);
+            self.owners.insert(view.session.clone());
+            self.parallel_windows.push(view);
+        }
+    }
+
     /// v2 reports the last observed ORAV phase even across status updates.
     /// A subsequent execution must not inherit a previous wait or success.
     pub(crate) fn for_overlay<'a>(
@@ -59,10 +144,11 @@ impl PresentationContext {
         source: &'a DaemonSnapshot,
     ) -> std::borrow::Cow<'a, DaemonSnapshot> {
         use std::borrow::Cow;
-        if self.superseded_phases.is_empty() {
+        if self.superseded_phases.is_empty() && self.parallel_windows.is_empty() {
             return Cow::Borrowed(source);
         }
         let mut display = source.clone();
+        display.sessions.extend_from_slice(&self.parallel_windows);
         for session in &mut display.sessions {
             if self.superseded_phases.contains(&session.session) {
                 session.orav_phase = None;
@@ -94,6 +180,26 @@ struct SessionRecord {
     /// Freshness of the last real work-status update, independent of presentation cues.
     /// The fail-safe active-status clock must use this and not `snapshot.updated_at_ms`.
     status_updated_at_ms: u64,
+}
+
+impl SessionRecord {
+    fn presentation_rank(&self) -> (bool, bool, bool, u8, u64) {
+        let s = &self.snapshot;
+        let active = matches!(
+            s.status,
+            BuddyStatus::Busy
+                | BuddyStatus::Capture
+                | BuddyStatus::Search
+                | BuddyStatus::Connecting
+        );
+        (
+            active || s.active_interaction.is_some(),
+            active,
+            s.active_interaction.is_some(),
+            s.status.priority(),
+            s.updated_at_ms,
+        )
+    }
 }
 
 // None represents the shared detached lifetime used by one-shot, stdio and HTTP clients.
@@ -149,23 +255,7 @@ impl Actor {
     fn visible_record(&self) -> &SessionRecord {
         self.work
             .values()
-            .max_by_key(|rec| {
-                let s = &rec.snapshot;
-                let active = matches!(
-                    s.status,
-                    BuddyStatus::Busy
-                        | BuddyStatus::Capture
-                        | BuddyStatus::Search
-                        | BuddyStatus::Connecting
-                );
-                (
-                    active || s.active_interaction.is_some(),
-                    active,
-                    s.active_interaction.is_some(),
-                    s.status.priority(),
-                    s.updated_at_ms,
-                )
-            })
+            .max_by_key(|rec| rec.presentation_rank())
             .expect("a retained actor has at least one owner")
     }
 
@@ -417,7 +507,8 @@ pub struct BuddyReducer {
     sessions: BTreeMap<String, Actor>,
     pending_spawns: VecDeque<Actor>,
     last_spawn_at_ms: Option<u64>,
-    active_yields: HashMap<u64, YieldLease>,
+    // Correlation tokens are unique only within a client connection.
+    active_yields: HashMap<(Owner, u64), YieldLease>,
     recent_events: VecDeque<TimestampedBuddyEvent>,
     /// Earliest pending planner replan deadline: either a session-start arrival
     /// notice expiring or a dispatched child passing its reveal delay. Both are
@@ -477,12 +568,8 @@ impl BuddyReducer {
         };
         for actor in self.sessions.values() {
             let rec = actor.visible_record();
-            if let Some(tool) = rec.active_tool {
-                context.tools.insert(actor.session.clone(), tool.kind);
-            }
-            if rec.phase_superseded && rec.snapshot.orav_phase.is_some() {
-                context.superseded_phases.insert(actor.session.clone());
-            }
+            context.project_work(&actor.session, rec);
+            context.project_windows(actor, rec, |id| self.sessions.contains_key(id));
         }
         context
     }
@@ -643,7 +730,12 @@ impl BuddyReducer {
                 if let Some(decay_at) = rec.decay_at_ms
                     && now_ms >= decay_at
                 {
+                    // A previous action's Done badge can expire in the middle of
+                    // the next drag. Decay only the badge. The gesture has its own
+                    // end/cancel, owner-disconnect and fail-safe boundaries.
+                    let active = rec.snapshot.active_interaction.take();
                     reset_session_to_idle(&mut rec.snapshot, decay_at);
+                    rec.snapshot.active_interaction = active;
                     rec.decay_at_ms = None;
                     changed = true;
                 } else if rec.snapshot.status != BuddyStatus::Idle
@@ -669,9 +761,22 @@ impl BuddyReducer {
                 }
                 if let Some(ref inter) = rec.snapshot.active_interaction
                     && now_ms
-                        >= inter
-                            .updated_at_ms
-                            .saturating_add(self.config.interaction_ttl_ms)
+                        >= inter.updated_at_ms.saturating_add(
+                            if owner.is_some()
+                                && matches!(
+                                    &inter.kind,
+                                    agent_buddy_protocol::InteractionKind::Drag { .. }
+                                )
+                            {
+                                // The native drag contract allows ten seconds. Bound
+                                // orphaned gestures even on a still-live connection.
+                                self.config
+                                    .interaction_ttl_ms
+                                    .max(DEFAULT_ACTIVE_STATUS_TTL_MS)
+                            } else {
+                                self.config.interaction_ttl_ms
+                            },
+                        )
                 {
                     rec.snapshot.active_interaction = None;
                     if rec
@@ -976,6 +1081,15 @@ impl BuddyReducer {
 
     /// Record an active `YieldOverlay` lease with fail-safe TTL.
     pub fn request_yield(&mut self, req: &YieldOverlayRequest, now_ms: u64) {
+        self.request_yield_for(None, req, now_ms);
+    }
+
+    pub(crate) fn request_yield_for(
+        &mut self,
+        owner: Owner,
+        req: &YieldOverlayRequest,
+        now_ms: u64,
+    ) {
         let _ = self.tick(now_ms);
         let ttl = if req.ttl_ms == 0 {
             DEFAULT_YIELD_TTL_MS
@@ -983,7 +1097,7 @@ impl BuddyReducer {
             req.ttl_ms
         };
         self.active_yields.insert(
-            req.token,
+            (owner, req.token),
             YieldLease {
                 hwnd: req.hwnd,
                 deadline_ms: now_ms.saturating_add(ttl),
@@ -994,7 +1108,11 @@ impl BuddyReducer {
 
     /// Release a `YieldOverlay` lease early. Returns `true` if the token existed.
     pub fn restore_yield(&mut self, token: u64, now_ms: u64) -> bool {
-        let removed = self.active_yields.remove(&token).is_some();
+        self.restore_yield_for(None, token, now_ms)
+    }
+
+    pub(crate) fn restore_yield_for(&mut self, owner: Owner, token: u64, now_ms: u64) -> bool {
+        let removed = self.active_yields.remove(&(owner, token)).is_some();
         let _ = self.tick(now_ms);
         if removed {
             self.seq = self.seq.saturating_add(1);
@@ -1045,7 +1163,10 @@ impl BuddyReducer {
     }
 
     pub(crate) fn abandon(&mut self, connection: u64, now: u64) -> bool {
-        let mut changed = false;
+        let before = self.active_yields.len();
+        self.active_yields
+            .retain(|(owner, _), _| *owner != Some(connection));
+        let mut changed = self.active_yields.len() != before;
         let mut keep = |actor: &mut Actor| {
             changed |= actor.release(Some(connection));
             !actor.work.is_empty()
@@ -1475,6 +1596,55 @@ mod tests {
     }
 
     #[test]
+    fn matching_tokens_renew_and_expire_only_within_their_owner() {
+        let mut r = BuddyReducer::default();
+        let request = YieldOverlayRequest {
+            hwnd: None,
+            token: 7,
+            ttl_ms: 100,
+            timeout_ms: None,
+        };
+        r.request_yield_for(Some(1), &request, 0);
+        r.request_yield_for(Some(2), &request, 10);
+        r.request_yield_for(Some(1), &request, 20);
+        assert!(!r.tick(100));
+        assert!(r.tick(110));
+        assert!(r.is_yielded());
+        let seq = r.seq();
+        assert!(!r.restore_yield_for(Some(2), 7, 111));
+        assert!(!r.restore_yield(7, 112));
+        assert_eq!(r.seq(), seq);
+        assert!(r.tick(120));
+        assert!(!r.is_yielded());
+    }
+
+    #[test]
+    fn abandoning_an_owner_invalidates_all_its_leases_in_one_revision() {
+        let mut r = BuddyReducer::default();
+        let mut request = YieldOverlayRequest {
+            hwnd: Some(42),
+            token: 1,
+            ttl_ms: 500,
+            timeout_ms: None,
+        };
+        r.request_yield(&request, 0);
+        r.request_yield_for(Some(1), &request, 1);
+        r.request_yield_for(Some(2), &request, 2);
+        request.token = 2;
+        r.request_yield_for(Some(1), &request, 3);
+        let seq = r.seq();
+        assert!(r.abandon(1, 4));
+        assert!(!r.abandon(1, 5));
+        assert_eq!(r.seq(), seq + 1);
+        assert!(!r.restore_yield_for(Some(1), 1, 6));
+        assert!(!r.restore_yield_for(Some(1), 2, 7));
+        assert!(r.restore_yield_for(Some(2), 1, 8));
+        assert!(r.is_yielded());
+        assert!(r.restore_yield(1, 9));
+        assert!(!r.is_yielded());
+    }
+
+    #[test]
     fn yield_ttl_and_stuck_interaction_expire_deterministically() {
         let mut r = BuddyReducer::default();
         r.apply_event(
@@ -1682,6 +1852,171 @@ mod tests {
             },
             owner,
             at,
+        );
+    }
+
+    #[test]
+    fn detached_or_unbound_claims_do_not_spawn_companions() {
+        let mut r = BuddyReducer::default();
+        for (owner, hwnd) in [(None, Some(11)), (Some(2), None), (Some(3), Some(22))] {
+            let target = TargetRef {
+                pid: Some(99),
+                hwnd,
+                ..Default::default()
+            };
+            let now = owner.unwrap_or(1);
+            claim(&mut r, "worker", owner, "Demo", Some(target.clone()), now);
+            r.reduce(
+                BuddyEvent::Status {
+                    session: "worker".into(),
+                    status: BuddyStatus::Busy,
+                    progress: None,
+                    detail: None,
+                    target: Some(target),
+                },
+                owner,
+                now + 1,
+            );
+        }
+        let context = r.presentation_context();
+        assert!(context.parallel_windows.is_empty());
+        let public = r.snapshot(6, None);
+        assert!(matches!(
+            context.for_overlay(&public),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn live_drag_survives_previous_capture_decay_and_releases_on_every_exit() {
+        use agent_buddy_protocol::{InteractionKind, ScreenPoint};
+        for exit in ["end", "cancel", "disconnect", "timeout"] {
+            let mut reducer = BuddyReducer::new(ReducerConfig {
+                done_decay_ms: 100,
+                interaction_ttl_ms: 350,
+                ..Default::default()
+            });
+            let target = TargetRef {
+                hwnd: Some(44),
+                ..Default::default()
+            };
+            claim(
+                &mut reducer,
+                "artist",
+                Some(1),
+                "Sculpt",
+                Some(target.clone()),
+                0,
+            );
+            reducer.reduce(
+                BuddyEvent::Status {
+                    session: "artist".into(),
+                    status: BuddyStatus::Done,
+                    detail: None,
+                    progress: None,
+                    target: Some(target.clone()),
+                },
+                Some(1),
+                10,
+            );
+            let drag = |phase| BuddyEvent::Interaction {
+                session: "artist".into(),
+                kind: InteractionKind::Drag {
+                    from: ScreenPoint { x: 20., y: 40. },
+                    to: ScreenPoint { x: 60., y: 85. },
+                },
+                target: target.clone(),
+                phase,
+            };
+            reducer.reduce(drag(InteractionPhase::Begin), Some(1), 20);
+            reducer.tick(5_000);
+            let snapshot = reducer.snapshot(5_000, None);
+            assert_eq!(snapshot.sessions[0].status, BuddyStatus::Idle);
+            assert!(snapshot.sessions[0].active_interaction.is_some());
+            match exit {
+                "disconnect" => {
+                    reducer.abandon(1, 5_100);
+                }
+                "timeout" => {
+                    reducer.tick(20 + DEFAULT_ACTIVE_STATUS_TTL_MS);
+                }
+                other => {
+                    let phase = if other == "end" {
+                        InteractionPhase::End
+                    } else {
+                        InteractionPhase::Cancel
+                    };
+                    reducer.reduce(drag(phase), Some(1), 5_100);
+                }
+            }
+            assert!(
+                reducer
+                    .snapshot(20 + DEFAULT_ACTIVE_STATUS_TTL_MS, None)
+                    .sessions
+                    .iter()
+                    .all(|s| s.active_interaction.is_none())
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_window_activity_splits_only_for_presentation_and_rejoins_on_disconnect() {
+        let mut r = BuddyReducer::default();
+        let binding = |pid, hwnd| TargetRef {
+            pid: Some(pid),
+            hwnd: Some(hwnd),
+            ..Default::default()
+        };
+        let work = |id: u64, target: TargetRef, tool: ToolKind, r: &mut BuddyReducer| {
+            claim(r, "agent", Some(id), "Artist", Some(target.clone()), id);
+            r.reduce_presented(
+                BuddyEvent::Status {
+                    session: "agent".into(),
+                    status: BuddyStatus::Busy,
+                    progress: None,
+                    detail: Some(format!("owner-{id}")),
+                    target: Some(target),
+                },
+                Some(id),
+                id + 1,
+                Some(tool),
+            );
+        };
+        work(1, binding(100, 11), ToolKind::Cua, &mut r);
+        work(2, binding(100, 11), ToolKind::Cua, &mut r);
+        assert!(r.presentation_context().parallel_windows.is_empty());
+        work(3, binding(200, 22), ToolKind::Mcp, &mut r);
+        let public = r.snapshot(5, None);
+        assert_eq!(public.sessions.len(), 1);
+        let context = r.presentation_context();
+        let allowed = BTreeMap::from([("agent".into(), (200, 22))]);
+        assert!(PresentationContext::default().matches_window_scope(&public, &allowed));
+        assert!(!context.matches_window_scope(&public, &allowed));
+        let overlay = context.for_overlay(&public);
+        assert_eq!(overlay.sessions.len(), 2);
+        let views = crate::renderer::NativeOverlayRenderer::plan_owned_overlay(
+            &overlay,
+            &context.owners,
+            |_| true,
+            |_| None,
+        );
+        assert_eq!(views[&11].len(), 1);
+        assert_eq!(views[&22].len(), 1);
+        assert_eq!(context.tools["agent"], ToolKind::Mcp);
+        let extra = &context.parallel_windows[0];
+        assert_eq!(extra.detail.as_deref(), Some("owner-2"));
+        assert_eq!(context.tools[&extra.session], ToolKind::Cua);
+        assert!(r.abandon(3, 6));
+        let ctx = r.presentation_context();
+        assert!(ctx.parallel_windows.is_empty());
+        assert_eq!(ctx.tools["agent"], ToolKind::Cua);
+        assert_eq!(
+            r.snapshot(7, None).sessions[0]
+                .target
+                .as_ref()
+                .unwrap()
+                .hwnd,
+            Some(11)
         );
     }
 

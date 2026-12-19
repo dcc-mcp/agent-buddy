@@ -80,6 +80,37 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 - **Role** (`--role`, optional, defaults to `lead`): `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`
 - **Gesture** (`--gesture`) includes social cues such as `wave` and `cheer`, travel cues such as `dash` and `brake`, and work cues such as `search`, `code`, `tweak` and `keyframe`. Run `agent-buddy manifest` for all 28 gestures.
 
+### Concurrent window activity
+
+Use one stable session per logical worker. When multiple live connections
+share a session, concurrent work in distinct exact windows can show a
+companion at each window. The renderer coalesces repeated claims for the
+same window, retires a companion when its work ends, and keeps the public
+session inventory unchanged. A detached cue or an ambiguous process-only
+target cannot create an additional window companion. This presentation
+does not grant input access or change foreground ownership.
+
+### Reviewing concurrent presentations on Windows
+
+The `window_review` example accepts a private random pipe suffix and a list of
+session, PID and HWND triples. It renders only the allowed sessions, without
+installing a service or claiming the public daemon endpoints. Use a separate
+read-only DCC-CUA recording task for the frontend and disable feedback on
+that recorder so that it cannot add a duplicate companion.
+
+Only the Windows `window-review` subcommand and `window_review` example built
+with `--features window-review` can trace presentations. Set an absolute
+`DCC_BUDDY_TRACE_DIR` to opt in. This leaves display affinity unchanged.
+If `DCC_BUDDY_TRACE_START` names a marker file, pixel patches, timing samples
+and probe events start when the file appears. Each per-window gzip stream contains only presented
+companion pixels and hide markers. It may include UI labels. Store traces
+with the same care as the recording. Records use little-endian Unix
+milliseconds (u64), x/y/width/height, actor count, patch count and cumulative
+queue drops (seven 32-bit fields). Each patch is four local 32-bit coordinates
+(x, y, width, height) followed by tightly packed premultiplied BGRA. The
+application video is separate. A patch is part of a layer and does not
+represent an independent companion. A valid zero-patch record hides the layer.
+
 ### Personal assistants on the Windows overlay
 
 ![Xiao L, Xiao X and Xiao C in ten hand-drawn 2D states](docs/assets/voxy/assistant-cels.png)

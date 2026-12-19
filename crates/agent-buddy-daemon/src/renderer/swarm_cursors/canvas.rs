@@ -7,7 +7,9 @@
 //! - Interior fast-path in `fill_round_rect` (skips `hypot` for non-corner pixels)
 //! - Handoff Bezier arcs, workspace zone brackets, and 3-tier LOD (`Full`/`Compact`/`HiveMini`)
 
-use agent_buddy_protocol::skin::SwarmCursorTool;
+use agent_buddy_protocol::skin::{SwarmBurstKind, SwarmCursorTool};
+
+use super::behavior::{CLICK_SECS, ENTER_SECS, PRESS_SECS, PointerCue, press_weight};
 
 use super::state::ActiveSwarmCursor;
 
@@ -646,6 +648,30 @@ impl<'a> Canvas<'a> {
         }
         let dx = x1 - x0;
         let dy = y1 - y0;
+        // Long horizontal strokes (especially the scan core, halo and trails)
+        // have constant coverage per row between their round end caps.
+        if dy == 0.0 && dx.abs() >= 64.0 {
+            let left = x0.min(x1);
+            let right = x0.max(x1);
+            let start = ((left - 0.5).ceil() as i32).clamp(cx0, cx1 + 1);
+            let end = ((right + 0.5).floor() as i32).clamp(cx0, cx1 + 1);
+            for y in cy0..=cy1 {
+                let distance = (y as f32 + 0.5 - y0).abs();
+                let coverage = (0.5 - (distance - half)).clamp(0.0, 1.0);
+                let a = (f32::from(color.a) * coverage + 0.5) as u8;
+                if a == 0 {
+                    continue;
+                }
+                self.fill_span_premul(y, start, end - 1, premul_bgra(Rgba { a, ..color }));
+                for x in (cx0..start).chain(end..=cx1) {
+                    let px = x as f32 + 0.5;
+                    let ex = px - px.clamp(left, right);
+                    let d = (ex * ex + distance * distance).sqrt();
+                    self.blend_pixel(x, y, color, 0.5 - (d - half));
+                }
+            }
+            return;
+        }
         let len_sq = (dx * dx + dy * dy).max(1e-5);
         let inv_len_sq = 1.0 / len_sq;
         let max_d2 = reach * reach;
@@ -864,6 +890,143 @@ impl<'a> Canvas<'a> {
             }
             for x in (w - thick)..w {
                 paint_px(self, x, y, w - 1 - x);
+            }
+        }
+    }
+
+    /// Hollow contact marks. The four anchors move outside a known control,
+    /// independent of its area. No full-window paths or interior fills.
+    pub fn draw_contact(
+        &mut self,
+        point: [f32; 2],
+        rect: Option<[f32; 4]>,
+        age: f32,
+        kind: SwarmBurstKind,
+        color: Rgba,
+        scale: f32,
+    ) {
+        if kind == SwarmBurstKind::None || age >= CLICK_SECS {
+            return;
+        }
+        let release = ((age - PRESS_SECS) / ENTER_SECS).clamp(0.0, 1.0);
+        let spread = 1.0 - (1.0 - release).powi(3);
+        let color = color.with_alpha_scale(1.0 - release * release);
+        let ink = Rgba::new(16, 37, 68, color.a);
+        let [x, y, w, h] = rect.unwrap_or([point[0], point[1], 0.0, 0.0]);
+        let gap = if rect.is_some() { 6.0 } else { 9.0 };
+        let d = (gap - 2.0 * press_weight(age) + 6.0 * spread) * scale;
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let px = x + if sx > 0.0 { w } else { 0.0 } + sx * d;
+            let py = y + if sy > 0.0 { h } else { 0.0 } + sy * d;
+            let margin = 8.0 * scale;
+            if !(-margin..=self.width as f32 + margin).contains(&px)
+                || !(-margin..=self.height as f32 + margin).contains(&py)
+            {
+                continue;
+            }
+            let size = (2.0 - release) * scale;
+            for (tint, extra) in [(ink, 1.5 * scale), (color, 0.0)] {
+                let stroke = 1.65 * scale + extra;
+                match kind {
+                    SwarmBurstKind::Rings if rect.is_none() => {
+                        self.stroke_circle(x, y, d * 1.35, stroke, tint);
+                    }
+                    SwarmBurstKind::Rings | SwarmBurstKind::Sparks => {
+                        self.draw_line(
+                            px,
+                            py,
+                            px + sx * size * 1.7,
+                            py + sy * size * 1.7,
+                            stroke,
+                            tint,
+                        );
+                    }
+                    SwarmBurstKind::Voxels => {
+                        let half = size + extra * 0.5;
+                        self.fill_round_rect(
+                            px - half,
+                            py - half,
+                            half * 2.0,
+                            half * 2.0,
+                            scale,
+                            tint,
+                        );
+                    }
+                    SwarmBurstKind::Stars => {
+                        self.draw_four_point_star(px, py, size * 1.5, stroke, tint)
+                    }
+                    SwarmBurstKind::None => {}
+                }
+            }
+            if kind == SwarmBurstKind::Rings && rect.is_none() {
+                break;
+            }
+        }
+    }
+
+    /// A small, two-tone tool silhouette next to the actor. The active button
+    /// is encoded spatially, so hue alone never carries the action.
+    pub fn draw_pointer_cue(
+        &mut self,
+        cue: PointerCue,
+        center: [f32; 2],
+        scale: f32,
+        color: Rgba,
+        press: f32,
+    ) {
+        let [x, y] = center;
+        let ink = Rgba::new(16, 37, 68, color.a);
+        let paper = Rgba::new(255, 250, 240, color.a);
+        let s = scale;
+        if cue.is_click() {
+            let y = y + press * 1.5 * s;
+            self.fill_round_rect(x - 7.0 * s, y - 10.0 * s, 14.0 * s, 20.0 * s, 6.0 * s, ink);
+            self.fill_round_rect(x - 5.5 * s, y - 8.5 * s, 11.0 * s, 17.0 * s, 4.5 * s, paper);
+            self.draw_line(x - 5.5 * s, y, x + 5.5 * s, y, 1.3 * s, ink);
+            self.draw_line(x, y - 8.5 * s, x, y, 1.3 * s, ink);
+            let bx = x + match cue {
+                PointerCue::Right => 3.0,
+                PointerCue::Middle => 0.0,
+                _ => -3.0,
+            } * s;
+            self.draw_line(bx, y - 6.0 * s, bx, y - 2.8 * s, 4.6 * s, ink);
+            self.draw_line(bx, y - 6.0 * s, bx, y - 2.8 * s, 2.5 * s, color);
+            if cue == PointerCue::Double {
+                for dx in [-2.2, 2.2] {
+                    self.fill_circle(x + dx * s, y + 4.0 * s, 1.4 * s, ink);
+                }
+            }
+            return;
+        }
+        for (tint, width) in [(ink, 3.4 * s), (paper, 1.6 * s)] {
+            let line = |canvas: &mut Self, ax: f32, ay: f32, bx: f32, by: f32| {
+                canvas.draw_line(x + ax * s, y + ay * s, x + bx * s, y + by * s, width, tint);
+            };
+            match cue {
+                PointerCue::Orbit => {
+                    self.stroke_progress_arc(x, y, 7.0 * s, width, 0.83, tint);
+                    line(self, -6.0, -6.0, -2.0, -7.0);
+                    line(self, -2.0, -7.0, -4.0, -3.5);
+                }
+                PointerCue::Pan => {
+                    for k in [-1.0, 1.0] {
+                        line(self, 0.0, 0.0, k * 8.0, 0.0);
+                        line(self, 0.0, 0.0, 0.0, k * 8.0);
+                        for j in [-2.5, 2.5] {
+                            line(self, k * 8.0, 0.0, k * 5.5, j);
+                            line(self, 0.0, k * 8.0, j, k * 5.5);
+                        }
+                    }
+                }
+                PointerCue::Zoom => {
+                    self.stroke_circle(x - 2.0 * s, y - 2.0 * s, 5.5 * s, width, tint);
+                    line(self, 2.0, 2.0, 7.5, 7.5);
+                }
+                PointerCue::Sculpt => {
+                    line(self, -3.0, 3.0, 6.0, -6.0);
+                    self.fill_circle(x - 5.0 * s, y + 5.0 * s, width * 0.5 + 1.9 * s, tint);
+                }
+                _ => {}
             }
         }
     }
@@ -1465,9 +1628,7 @@ pub(crate) fn draw_swarm_cursor_chrome(
 
     // 1. Optional target highlight box
     if let Some([rx, ry, rw, rh]) = cursor.highlight_rect {
-        let glow = Rgba::new(r, g, b, (30.0 * op) as u8);
         let edge = Rgba::new(r, g, b, (215.0 * op) as u8);
-        canvas.fill_round_rect(rx, ry, rw, rh, 8.0 * scale, glow);
         canvas.stroke_round_rect(rx, ry, rw, rh, 8.0 * scale, 2.0 * scale, edge);
     }
 
@@ -1519,18 +1680,16 @@ pub(crate) fn draw_swarm_cursor_chrome(
         );
     }
 
-    // 5. Expanding click pulse ripples
-    for pulse in &cursor.pulses {
-        let t = (pulse.age_secs / 0.52).clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - t) * (1.0 - t);
-        let radius = (8.0 + eased * 32.0) * scale;
-        let alpha = ((1.0 - t) * 230.0 * op) as u8;
-        canvas.stroke_circle(
-            pulse.x,
-            pulse.y,
-            radius,
-            (2.8 - 1.6 * t) * scale,
-            Rgba::new(r, g, b, alpha),
+    if !cursor.reduced_motion
+        && let Some(pulse) = cursor.pulse
+    {
+        canvas.draw_contact(
+            pulse.point,
+            pulse.rect,
+            pulse.beat_age(),
+            SwarmBurstKind::Rings,
+            accent,
+            scale,
         );
     }
 
@@ -1566,6 +1725,16 @@ pub(crate) fn draw_swarm_cursor_chrome(
         op,
         cursor.anim_phase,
     );
+    if let Some(cue) = cursor.pointer_cue {
+        let press = cursor.pulse.map_or(0.0, |p| press_weight(p.beat_age()));
+        canvas.draw_pointer_cue(
+            cue,
+            [cx - 12.0 * scale, cy - 12.0 * scale],
+            tool_scale,
+            accent,
+            press,
+        );
+    }
 
     // 8. Pill Badge with Agent Bot Avatar + Progress Ring + Progress Bar
     let (avatar_d, pad_x, gap) = match style {
@@ -1800,7 +1969,6 @@ fn draw_tool_cursor(
         SwarmCursorTool::Brush => {
             let pulse = 1.0 + 0.08 * phase.sin();
             let ring_r = 15.0 * scale * pulse;
-            canvas.fill_circle(cx, cy, ring_r, accent.with_alpha_scale(0.14));
             canvas.stroke_circle(cx, cy, ring_r, 2.0 * scale, accent);
             canvas.stroke_circle(
                 cx,
@@ -1809,7 +1977,6 @@ fn draw_tool_cursor(
                 1.0 * scale,
                 white.with_alpha_scale(0.75),
             );
-            canvas.fill_circle(cx, cy, 2.5 * scale, white);
             draw_arrow(canvas, cx + 7.5 * scale, cy + 7.5 * scale, scale * 0.70);
         }
         SwarmCursorTool::Pen | SwarmCursorTool::NodeWire => {
@@ -1877,7 +2044,6 @@ fn draw_tool_cursor(
                     accent,
                 );
             }
-            canvas.fill_circle(cx, cy, 2.4 * scale, white);
         }
         SwarmCursorTool::Pointer
         | SwarmCursorTool::Click
@@ -1927,6 +2093,47 @@ fn draw_agent_bot_avatar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_contact_style_leaves_the_target_clear_and_expires() {
+        use SwarmBurstKind::*;
+        for kind in [Rings, Voxels, Sparks, Stars, None] {
+            for rect in [Option::None, Some([56.0, 68.0, 80.0, 56.0])] {
+                for age in [0.0, PRESS_SECS, 0.20, CLICK_SECS] {
+                    let mut pixels = vec![0; 192 * 192 * 4];
+                    let mut canvas = Canvas::new(192, 192, &mut pixels);
+                    canvas.draw_contact(
+                        [96.0, 96.0],
+                        rect,
+                        age,
+                        kind,
+                        Rgba::new(22, 185, 230, 255),
+                        2.0,
+                    );
+                    let mut painted = 0;
+                    for (i, px) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                        if px[3] == 0 {
+                            continue;
+                        }
+                        painted += 1;
+                        let x = i % 192;
+                        let y = i / 192;
+                        if rect.is_some() {
+                            assert!(!(56..136).contains(&x) || !(68..124).contains(&y));
+                        } else {
+                            assert!(!(88..104).contains(&x) || !(88..104).contains(&y));
+                            assert!((48..144).contains(&x) && (48..144).contains(&y));
+                        }
+                    }
+                    assert_eq!(
+                        painted > 0,
+                        kind != None && age < CLICK_SECS,
+                        "{kind:?} {age}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn blend_pixel_handles_empty_and_non_empty_premultiplied_bgra() {

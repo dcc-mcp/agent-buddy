@@ -1,10 +1,24 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(all(windows, feature = "window-review"))]
+#[path = "../examples/window_review.rs"]
+mod review;
+
 fn main() {
     #[cfg(windows)]
     {
         enable_per_monitor_dpi_v2();
         maybe_attach_parent_console();
+    }
+    #[cfg(all(windows, feature = "window-review"))]
+    if std::env::args().nth(1).as_deref() == Some("window-review") {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(3)
+            .enable_all()
+            .build()
+            .expect("review runtime")
+            .block_on(review::run(std::env::args().skip(2)));
+        return;
     }
     std::process::exit(agent_buddy_daemon::run_cli("agent-buddy-daemon", true));
 }
