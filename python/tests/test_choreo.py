@@ -491,9 +491,9 @@ class TestDetachedPlayback(unittest.TestCase):
             {"at_ms": 0, "event": dict(type="session_start", session=name)} for name in ("a", "b", "c")
         ]))
         for capacity, drain_time, waits, attempts in (
-            (1, 0.1875, [0.25, 0.0625], 4),
-            (1, 0.25, [0.25], 2),
-            (0, 0, [0.25], 2),
+            (1, 0.1875, [0.25, 0.0625], 5),
+            (1, 0.25, [0.25], 3),
+            (0, 0, [0.25], 6),
         ):
             client = _CleanupQueue(capacity, drain_time=drain_time)
             with patch("agent_buddy.choreo.time.monotonic", side_effect=lambda: client.now):

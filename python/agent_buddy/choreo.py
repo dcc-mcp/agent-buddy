@@ -71,6 +71,7 @@ _DEFAULT_EXPRESSION_MS = 2_400
 _MAX_EXPRESSION_MS = 15_000
 # One 220 ms spawn interval plus the renderer's 560 ms child reveal delay.
 _LAST_FRAME_MS = 800
+_SPAWN_STAGGER_MS = 220
 
 
 class ChoreographyError(ValueError):
@@ -204,19 +205,31 @@ class _DemoRun:
         # ID or send an extra end for a session that already closed.
         deadline = time.monotonic() + 0.25
         flush = getattr(self.client, "flush", None)
-        for sid in reversed(list(self.active)):
-            if time.monotonic() >= deadline:
+        pending = list(reversed(self.active))
+        stalled = False
+        while pending and time.monotonic() < deadline:
+            rejected = []
+            for sid in pending:
+                if time.monotonic() >= deadline:
+                    rejected.append(sid)
+                    continue
+                end = {"type": "session_end", "session": sid}
+                if self.client.emit(end) is True:
+                    del self.active[sid]
+                else:
+                    rejected.append(sid)
+            if not rejected:
                 break
-            end = {"type": "session_end", "session": sid}
-            if self.client.emit(end) is not True:
-                # Share one deadline across all batches. Retry only the blocked
-                # end, and stop if a drain cannot make room for even that one.
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not callable(flush) or not flush(timeout_s=remaining):
+            if len(rejected) == len(pending):
+                if stalled:
                     break
-                if time.monotonic() >= deadline or self.client.emit(end) is not True:
-                    break
-            del self.active[sid]
+                stalled = True
+            else:
+                stalled = False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not callable(flush) or not flush(timeout_s=remaining):
+                break
+            pending = rejected
 
 
 @dataclass(frozen=True)
@@ -294,7 +307,7 @@ class Choreography:
         last = self.cues[-1].at_ms if self.cues else 0.0
         return max(last, self.duration_ms or 0.0)
 
-    def _cleanup_at_ms(self, stop_after_ms: Optional[float]) -> float:
+    def _cleanup_at_ms(self, stop_after_ms: Optional[float], active_count: int = 1) -> float:
         last = self.cues[-1]
         end = self.total_ms
         if end == last.at_ms:
@@ -305,6 +318,10 @@ class Choreography:
                 ttl = last.event.get("ttl_ms")
                 hold = ttl if type(ttl) is int and ttl > 0 else _DEFAULT_EXPRESSION_MS
             end += min(hold, _MAX_EXPRESSION_MS)
+        # Detached starts are revealed in bounded daemon batches. Hold the
+        # final frame long enough for every queued actor to become visible
+        # before cleanup removes it from the shared snapshot.
+        end += max(0, active_count - 1) * _SPAWN_STAGGER_MS
         return end if stop_after_ms is None else min(end, stop_after_ms)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -371,7 +388,7 @@ class Choreography:
                 if on_cue is not None:
                     on_cue(cue, ok)
             if run.active and delivered:
-                wait_until(self._cleanup_at_ms(stop_after_ms))
+                wait_until(self._cleanup_at_ms(stop_after_ms, len(run.active)))
             elif self.duration_ms is not None:
                 end = self.total_ms
                 wait_until(end if stop_after_ms is None else min(end, stop_after_ms))

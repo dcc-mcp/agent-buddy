@@ -1377,7 +1377,9 @@ impl NativeOverlayRenderer {
                     return None;
                 }
                 match &entry.event {
-                    agent_buddy_protocol::BuddyEvent::SessionStart { session, .. } => {
+                    agent_buddy_protocol::BuddyEvent::SessionStart { session, label, .. }
+                        if !label.starts_with("Demo · ") && !label.starts_with("Demo: ") =>
+                    {
                         Some(session.as_str())
                     }
                     _ => None,
@@ -2971,6 +2973,9 @@ impl NativeOverlayRenderer {
                 break;
             }
         }
+        let demo_prefix = cleaned
+            .strip_prefix("Demo · ")
+            .or_else(|| cleaned.strip_prefix("Demo: "));
         if (cleaned.chars().count() > 32 || cleaned.ends_with(".exe"))
             && let Some(app) = session
                 .target
@@ -2978,7 +2983,16 @@ impl NativeOverlayRenderer {
                 .and_then(|target| target.app.as_deref())
                 .and_then(Self::humanize_app_name)
         {
-            return app;
+            return if demo_prefix.is_some() {
+                let label = format!("Demo · {app}");
+                if label.chars().count() > 32 {
+                    format!("{}…", label.chars().take(31).collect::<String>())
+                } else {
+                    label
+                }
+            } else {
+                app
+            };
         }
         if !cleaned.is_empty() && !Self::is_internal_engineering_label(cleaned) {
             return cleaned.to_owned();
@@ -3014,6 +3028,14 @@ impl NativeOverlayRenderer {
     ) -> Option<String> {
         let raw = detail.map(str::trim).filter(|s| !s.is_empty());
         if let Some(text) = raw {
+            if text.starts_with("Demo · ") || text.starts_with("Demo: ") {
+                let clipped: String = text.chars().take(33).collect();
+                return Some(if text.chars().count() > 34 {
+                    format!("{clipped}…")
+                } else {
+                    text.to_owned()
+                });
+            }
             if status == BuddyStatus::Capture
                 && matches!(
                     text,
