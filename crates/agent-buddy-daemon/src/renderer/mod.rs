@@ -23,7 +23,7 @@ pub(crate) mod input_capture;
 pub(crate) mod interrupt;
 pub mod swarm_cursors;
 
-use crate::reducer::PresentationContext;
+use crate::reducer::{PresentationContext, is_scripted_demo};
 pub use avatar::{AvatarExpression, BannerAvatar};
 use interrupt::{interrupt_generation, interrupt_generation_changed};
 use swarm_cursors::{BodyForm, SwarmOverlayConfig, SwarmOverlayHandle};
@@ -1367,23 +1367,24 @@ impl NativeOverlayRenderer {
             PlannedBody { event, form }
         };
         let mut by_hwnd: BTreeMap<u64, Vec<PlannedBody>> = BTreeMap::new();
-        let recent_arrivals: HashSet<&str> = snapshot
-            .recent_events
-            .iter()
-            .filter_map(|entry| {
-                if snapshot.timestamp_ms.saturating_sub(entry.timestamp_ms)
-                    >= SESSION_ARRIVAL_NOTICE_MS
-                {
-                    return None;
-                }
-                match &entry.event {
-                    agent_buddy_protocol::BuddyEvent::SessionStart { session, .. } => {
-                        Some(session.as_str())
+        let recent_arrivals: HashSet<&str> =
+            snapshot
+                .recent_events
+                .iter()
+                .filter_map(|entry| {
+                    if snapshot.timestamp_ms.saturating_sub(entry.timestamp_ms)
+                        >= SESSION_ARRIVAL_NOTICE_MS
+                    {
+                        return None;
                     }
-                    _ => None,
-                }
-            })
-            .collect();
+                    match &entry.event {
+                        agent_buddy_protocol::BuddyEvent::SessionStart {
+                            session, label, ..
+                        } if !is_scripted_demo(session, label) => Some(session.as_str()),
+                        _ => None,
+                    }
+                })
+                .collect();
         let focus_hwnd = snapshot
             .active_focus
             .as_ref()
@@ -1702,10 +1703,12 @@ impl NativeOverlayRenderer {
                                 role: Some(format!("{:?}", primary.role).to_lowercase()),
                                 tool: SwarmCursorTool::Pointer,
                                 verb: Self::humanize_detail_verb(
+                                    Some(&primary.session),
                                     primary.detail.as_deref(),
                                     BuddyStatus::Idle,
                                 ),
                                 detail: Self::humanize_detail_verb(
+                                    Some(&primary.session),
                                     primary.detail.as_deref(),
                                     BuddyStatus::Idle,
                                 ),
@@ -1831,7 +1834,11 @@ impl NativeOverlayRenderer {
                     let standby_tag = if attached(primary) {
                         Some("Standby".to_owned())
                     } else {
-                        Self::humanize_detail_verb(primary.detail.as_deref(), BuddyStatus::Idle)
+                        Self::humanize_detail_verb(
+                            Some(&primary.session),
+                            primary.detail.as_deref(),
+                            BuddyStatus::Idle,
+                        )
                     };
                     ev.verb = standby_tag.clone();
                     ev.detail = standby_tag;
@@ -2729,7 +2736,7 @@ impl NativeOverlayRenderer {
         } else if status == BuddyStatus::Failed {
             Some("Failed".to_owned())
         } else {
-            Self::humanize_detail_verb(session.detail.as_deref(), status)
+            Self::humanize_detail_verb(Some(&session.session), session.detail.as_deref(), status)
         };
         let effect = if silent_rpc_only {
             SwarmCursorEffect::None
@@ -2971,6 +2978,7 @@ impl NativeOverlayRenderer {
                 break;
             }
         }
+        let demo_prefix = is_scripted_demo(&session.session, cleaned).then_some(());
         if (cleaned.chars().count() > 32 || cleaned.ends_with(".exe"))
             && let Some(app) = session
                 .target
@@ -2978,7 +2986,16 @@ impl NativeOverlayRenderer {
                 .and_then(|target| target.app.as_deref())
                 .and_then(Self::humanize_app_name)
         {
-            return app;
+            return if demo_prefix.is_some() {
+                let label = format!("Demo · {app}");
+                if label.chars().count() > 32 {
+                    format!("{}…", label.chars().take(31).collect::<String>())
+                } else {
+                    label
+                }
+            } else {
+                app
+            };
         }
         if !cleaned.is_empty() && !Self::is_internal_engineering_label(cleaned) {
             return cleaned.to_owned();
@@ -3009,11 +3026,20 @@ impl NativeOverlayRenderer {
     /// (`call_batch`, `list_windows`, `get_scene_info`, `ping`, `health`, `maya_info`, `gate_*`)
     /// while preserving natural human-authored text untouched.
     pub(crate) fn humanize_detail_verb(
+        session: Option<&str>,
         detail: Option<&str>,
         status: BuddyStatus,
     ) -> Option<String> {
         let raw = detail.map(str::trim).filter(|s| !s.is_empty());
         if let Some(text) = raw {
+            if session.is_some_and(|id| is_scripted_demo(id, text)) {
+                let clipped: String = text.chars().take(33).collect();
+                return Some(if text.chars().count() > 34 {
+                    format!("{clipped}…")
+                } else {
+                    text.to_owned()
+                });
+            }
             if status == BuddyStatus::Capture
                 && matches!(
                     text,
@@ -4856,6 +4882,7 @@ mod tests {
         );
         assert_eq!(
             NativeOverlayRenderer::humanize_detail_verb(
+                None,
                 Some("127.0.0.1:9765"),
                 BuddyStatus::Connecting
             )
@@ -4864,6 +4891,7 @@ mod tests {
         );
         assert_eq!(
             NativeOverlayRenderer::humanize_detail_verb(
+                None,
                 Some("maya.a1b2c3d4.create_poly_cube"),
                 BuddyStatus::Busy
             )
@@ -4871,8 +4899,12 @@ mod tests {
             Some("create poly cube")
         );
         assert_eq!(
-            NativeOverlayRenderer::humanize_detail_verb(Some("正在调整灯光"), BuddyStatus::Busy)
-                .as_deref(),
+            NativeOverlayRenderer::humanize_detail_verb(
+                None,
+                Some("正在调整灯光"),
+                BuddyStatus::Busy,
+            )
+            .as_deref(),
             Some("正在调整灯光")
         );
         // Silent background RPC polling session must not flash `call_batch` / `gate_status`
@@ -4888,6 +4920,60 @@ mod tests {
         assert_eq!(ev.verb, None);
         assert_eq!(ev.detail, None);
         assert_eq!(ev.mood, Some(SwarmGoopMood::Idle));
+    }
+
+    #[test]
+    fn scripted_demo_marker_requires_the_playback_namespace() {
+        let session = "demo-0123456789abcdef0123456789abcdef:paint";
+        assert!(is_scripted_demo(session, "Demo"));
+        assert!(is_scripted_demo(session, "Demo · Paint"));
+        assert!(!is_scripted_demo("demo-tool:paint", "Demo"));
+        assert!(!is_scripted_demo(session, "Demo: Paint"));
+
+        let mut demo = SessionSnapshot {
+            session: session.into(),
+            role: BuddyRole::Model,
+            parent: None,
+            label: "Demo · A very long scripted application label".into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: Some("Demo · A very long scripted operation detail".into()),
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: None,
+            target: Some(TargetRef {
+                app: Some("maya.exe".into()),
+                ..Default::default()
+            }),
+            spawned_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&demo),
+            "Demo · Maya"
+        );
+        let detail = NativeOverlayRenderer::humanize_detail_verb(
+            Some(session),
+            demo.detail.as_deref(),
+            BuddyStatus::Idle,
+        )
+        .expect("scripted demo detail should be preserved");
+        assert!(detail.starts_with("Demo · "));
+        assert!(detail.ends_with('…'));
+        assert_eq!(detail.chars().count(), 34);
+
+        demo.session = "live-session".into();
+        assert_eq!(
+            NativeOverlayRenderer::humanize_detail_verb(
+                Some(&demo.session),
+                demo.detail.as_deref(),
+                BuddyStatus::Idle,
+            )
+            .as_deref(),
+            None
+        );
     }
 
     #[test]

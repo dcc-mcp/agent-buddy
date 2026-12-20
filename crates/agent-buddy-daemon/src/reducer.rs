@@ -871,7 +871,10 @@ impl BuddyReducer {
                     }
                 }
                 let actor = self.actor_mut(&session).expect("actor just inserted");
-                publish_event = owner.is_none() || !actor.explicit_start;
+                // The Python player uses a detached restart to clear busy state.
+                // Publish the new snapshot without renewing the arrival notice.
+                publish_event = !actor.explicit_start
+                    || (owner.is_none() && !is_scripted_demo(&session, &label));
                 actor.start(owner, role, parent, label, dcc_type, now_ms);
                 if let Some(t) = target {
                     actor.bind(owner, t, now_ms);
@@ -1179,6 +1182,16 @@ impl BuddyReducer {
         }
         changed
     }
+}
+
+/// Match the playback namespace and label from python/agent_buddy/choreo.py.
+/// This only affects presentation. Ownership always comes from the connection.
+pub(crate) fn is_scripted_demo(session: &str, label: &str) -> bool {
+    (label == "Demo" || label.starts_with("Demo · "))
+        && session
+            .strip_prefix("demo-")
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(run, _)| run.len() == 32 && run.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn reset_session_to_idle(snapshot: &mut SessionSnapshot, at_ms: u64) {
@@ -2134,6 +2147,47 @@ mod tests {
         r.tick(1000);
         assert!(r.snapshot(1000, Some("queued")).sessions.is_empty());
         assert_eq!(r.owned_sessions().len(), 1);
+    }
+
+    #[test]
+    fn detached_demo_reset_does_not_renew_window_arrival() {
+        let scoped = "demo-0123456789abcdef0123456789abcdef:paint";
+        for (session, label, arrivals) in [
+            (scoped, "Demo · Paint", 1),
+            (scoped, "Demo", 1),
+            (scoped, "Paint", 2),
+            ("demo-tool", "Demo", 2),
+        ] {
+            let mut r = BuddyReducer::default();
+            let window = TargetRef {
+                pid: Some(22),
+                hwnd: Some(33),
+                ..Default::default()
+            };
+            claim(&mut r, session, None, label, Some(window), 100);
+            r.apply_event(
+                BuddyEvent::Status {
+                    session: session.into(),
+                    status: BuddyStatus::Busy,
+                    detail: None,
+                    progress: Some(0.5),
+                    target: None,
+                },
+                2_000,
+            );
+            claim(&mut r, session, None, label, None, 4_000);
+            let snapshot = r.snapshot(4_000, None);
+            let actor = &snapshot.sessions[0];
+            assert_eq!(actor.status, BuddyStatus::Idle);
+            assert_eq!(actor.progress, None);
+            assert_eq!(actor.target.as_ref().unwrap().hwnd, Some(33));
+            let starts = snapshot
+                .recent_events
+                .iter()
+                .filter(|entry| matches!(entry.event, BuddyEvent::SessionStart { .. }))
+                .count();
+            assert_eq!(starts, arrivals);
+        }
     }
 
     #[test]

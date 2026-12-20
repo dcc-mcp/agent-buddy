@@ -7,6 +7,12 @@ choreograph companion visuals instead of hoping live telemetry happens to look g
 Playing a choreography only **emits presentation events**. It never clicks, types, captures,
 or reports a task result — every cue is input for the daemon's renderer.
 
+Each Python playback gets separate demo session IDs, including parent references.
+Labels, status details and speech bubbles identify the demo. Scripted terminal
+statuses return to idle. Verification results, delegation flags, delivered input
+markers and typing target labels are omitted. The original document and the
+recorder's callback retain the authored cues. Use synthetic content throughout.
+
 ## Play one
 
 ```python
@@ -33,7 +39,7 @@ A missing or disabled daemon degrades to a clean no-op; the schedule still advan
 | --- | --- |
 | `schema` | `agent-buddy.choreography.v1` |
 | `name` | Human-readable title |
-| `duration_ms` | Optional total length; playback otherwise ends at the last cue |
+| `duration_ms` | Optional total length, including any time to hold the final pose |
 | `cues[].at_ms` | Offset from the start of playback, in milliseconds |
 | `cues[].note` | Annotation for the recorder or reviewer (not sent to the daemon) |
 | `cues[].event` | One v2 `BuddyEvent` object |
@@ -46,9 +52,17 @@ stretch (`< 1`) the whole timeline without editing the file:
 Choreography.from_file(path).play(client, speed=2.0)   # twice as fast
 ```
 
-`play()` returns the number of cues handed off. `on_cue(cue, delivered)` runs after each cue
+`play()` counts only cues accepted by the local client. `on_cue(cue, delivered)` runs after each cue
 so a recorder can log or annotate it; `delivered` reports **local handoff only** — never
 daemon acceptance, and never proof that anything was rendered.
+
+Playback resets scripted terminal statuses with a fresh start on the same demo
+session. It requests cleanup for any remaining demo sessions on exit, including
+early stops. Automatic starts and cleanup do not count as authored cues.
+If no time remains after the last cue, open actors get 800 ms for their last
+pose or the last expression's lifetime (2.4 seconds by default, at most 15).
+Playback speed and the stop limit also apply to this interval. A disconnected
+client may be unable to deliver cleanup.
 
 For frame-accurate capture, map offsets to frame indices:
 

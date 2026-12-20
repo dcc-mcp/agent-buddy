@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
@@ -59,6 +60,18 @@ _EVENT_TYPES = frozenset(
 
 _MAX_CUES = 10_000
 _MAX_AT_MS = 3_600_000
+# Renderer limits for humanize_session_label, humanize_detail_verb and speech.
+_TEXT_FIELDS = {
+    "session_start": ("label", 32),
+    "status": ("detail", 34),
+    "orav": ("detail", 34),
+    "express": ("text", 96),
+}
+_DEFAULT_EXPRESSION_MS = 2_400
+_MAX_EXPRESSION_MS = 15_000
+# One 220 ms spawn interval plus the renderer's 560 ms child reveal delay.
+_LAST_FRAME_MS = 800
+_SPAWN_STAGGER_MS = 220
 
 
 class ChoreographyError(ValueError):
@@ -93,6 +106,135 @@ def _validate_event(event: Any, index: int) -> Dict[str, Any]:
     if kind != "spotlight" and not isinstance(event.get("session"), str):
         raise ChoreographyError(f"cue {index}: {kind} requires a string 'session'")
     return event
+
+
+def _demo_text(value: Any, field: str, limit: int) -> str:
+    text = value.strip() if isinstance(value, str) else ""
+    if not text:
+        return "Demo"
+    # The native renderer can replace an executable name with the host app,
+    # or a dotted RPC identifier with its verb, dropping the prefix entirely.
+    if field == "label" and text.lower().endswith(".exe"):
+        text = text[:-4].rstrip()
+    label = "Demo · " + text if text else "Demo"
+    if len(label) > limit or (field == "label" and label.lower().endswith(".exe")):
+        label = label[:limit - 1].rstrip() + "…"
+    if field == "detail" and label.count(".") == 2:
+        middle = label.split(".")[1]
+        if len(middle) >= 4 and all(c in "0123456789abcdefABCDEF" for c in middle):
+            label = label.replace(".", "·", 1)
+    return label
+
+
+def _demo_event(source: Dict[str, Any], scope: str) -> Dict[str, Any]:
+    """Project a scripted cue without writing receipts into a live session."""
+    event = dict(source)
+    for field in ("session", "parent"):
+        if isinstance(event.get(field), str):
+            event[field] = scope + event[field]
+
+    for field in ("tool_kind", "companion_handoff", "ok", "connection_owned"):
+        event.pop(field, None)
+    target = event.get("target")
+    if isinstance(target, dict):
+        event["target"] = target = dict(target)
+        for field in ("process_start_ns", "worker_pid", "worker_start_ns"):
+            target.pop(field, None)
+        anchor = target.get("anchor")
+        if isinstance(anchor, str) and anchor.startswith("delivered."):
+            target.pop("anchor")
+        interaction = event.get("kind")
+        if isinstance(interaction, dict) and interaction.get("kind") == "type":
+            for field in ("anchor", "label", "element_ref"):
+                target.pop(field, None)
+
+    kind = event["type"]
+    if kind == "status" and event.get("status") in ("done", "failed"):
+        event["status"] = "idle"
+        event.pop("progress", None)
+        event.pop("detail", None)
+    if kind in _TEXT_FIELDS:
+        field, limit = _TEXT_FIELDS[kind]
+        event[field] = _demo_text(event.get(field), field, limit)
+    return event
+
+
+class _DemoRun:
+    """One detached playback. Keep only identity fields for an in-place reset."""
+
+    def __init__(self, client: BuddyClient) -> None:
+        self.client = client
+        self.scope = "demo-" + uuid.uuid4().hex + ":"
+        self.active: Dict[str, Dict[str, Any]] = {}
+        self.started_at_ms: Dict[str, float] = {}
+
+    def emit(self, source: Dict[str, Any], at_ms: float = 0.0) -> bool:
+        event = _demo_event(source, self.scope)
+        kind = event["type"]
+        if kind == "spotlight":
+            return self.client.emit(event) is True
+        sid = event["session"]
+        if kind == "session_end":
+            accepted = self.client.emit(event) is True
+            if accepted:
+                self.active.pop(sid, None)
+                self.started_at_ms.pop(sid, None)
+            return accepted
+
+        start = self.active.get(sid) or {"type": "session_start", "session": sid, "label": "Demo"}
+        if kind == "status" and event.get("status") == "idle":
+            # Detached idle is rejected during active work. Actor::start(None)
+            # clears progress, ORAV and interaction while preserving expression.
+            # An absent target leaves the most recent binding in place.
+            event = {**start, "target": event["target"]} if "target" in event else dict(start)
+        elif kind != "session_start" and sid not in self.active:
+            # Otherwise the daemon uses the long generated ID as a label.
+            if self.client.emit(dict(start)) is not True:
+                return False
+            self.active[sid] = start
+            self.started_at_ms.setdefault(sid, at_ms)
+
+        if self.client.emit(event) is not True:
+            return False
+        if event["type"] == "session_start":
+            self.active[sid] = {
+                key: event[key] for key in ("type", "session", "role", "parent", "label", "dcc_type")
+                if key in event
+            }
+            self.started_at_ms.setdefault(sid, at_ms)
+        return True
+
+    def close(self) -> None:
+        # Children normally start after their parents. Never end an authored
+        # ID or send an extra end for a session that already closed.
+        deadline = time.monotonic() + 0.25
+        flush = getattr(self.client, "flush", None)
+        pending = list(self.active)[::-1]
+        stalled = False
+        while pending and time.monotonic() < deadline:
+            rejected = []
+            for sid in pending:
+                if time.monotonic() >= deadline:
+                    rejected.append(sid)
+                    continue
+                end = {"type": "session_end", "session": sid}
+                if self.client.emit(end) is True:
+                    del self.active[sid]
+                    self.started_at_ms.pop(sid, None)
+                else:
+                    rejected.append(sid)
+            if not rejected:
+                break
+            if len(rejected) == len(pending):
+                if stalled:
+                    break
+                stalled = True
+            else:
+                stalled = False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not callable(flush) or not flush(timeout_s=remaining):
+                break
+            pending = rejected
 
 
 @dataclass(frozen=True)
@@ -170,6 +312,35 @@ class Choreography:
         last = self.cues[-1].at_ms if self.cues else 0.0
         return max(last, self.duration_ms or 0.0)
 
+    def _cleanup_at_ms(
+        self,
+        stop_after_ms: Optional[float],
+        active_starts_ms: Sequence[float] = (),
+        speed: float = 1.0,
+    ) -> float:
+        last = self.cues[-1]
+        end = self.total_ms
+        if end == last.at_ms:
+            # Leave a final paint interval when no tail was authored. Sleep
+            # gestures are sustained in the daemon, so they also need a bound.
+            hold = _LAST_FRAME_MS
+            if last.event["type"] == "express":
+                ttl = last.event.get("ttl_ms")
+                hold = ttl if type(ttl) is int and ttl > 0 else _DEFAULT_EXPRESSION_MS
+            end += min(hold, _MAX_EXPRESSION_MS)
+        # Detached starts are revealed by the daemon through one FIFO queue.
+        # Keep the queue's release time in choreography milliseconds so the
+        # playback speed conversion happens exactly once in wait_until().
+        starts = sorted(active_starts_ms)
+        if starts:
+            release_ms = starts[0]
+            for start_ms in starts[1:]:
+                release_ms = max(
+                    start_ms, release_ms + _SPAWN_STAGGER_MS * speed
+                )
+            end = max(end, release_ms)
+        return end if stop_after_ms is None else min(end, stop_after_ms)
+
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
             "schema": CHOREOGRAPHY_SCHEMA,
@@ -190,7 +361,15 @@ class Choreography:
         sleep: Callable[[float], None] = time.sleep,
         stop_after_ms: Optional[float] = None,
     ) -> int:
-        """Emit every cue on its scheduled beat; return how many were handed off.
+        """Play a separate demo session and count only locally accepted cues.
+
+        Original cues remain available to the recorder. Playback labels its
+        text, clears scripted terminal outcomes, and omits verification,
+        delegation and input-delivery markers. Implicit starts and final
+        cleanup never count as authored cues or trigger recorder callbacks.
+        Open actors stay through the authored duration. Without a trailing
+        interval, the final pose gets 800 ms or the last expression's bounded
+        lifetime. The speed and stop limit apply to this interval too.
 
         ``speed`` compresses (``> 1``) or stretches (``< 1``) the whole timeline.
         ``on_cue(cue, delivered)`` runs after each cue so a recorder can log or
@@ -204,19 +383,38 @@ class Choreography:
         ):
             raise ChoreographyError("stop_after_ms must be a non-negative number")
 
+        run = _DemoRun(client)
         start = clock()
-        delivered = 0
-        for cue in self.cues:
-            if stop_after_ms is not None and cue.at_ms > stop_after_ms:
-                break
-            target = start + (cue.at_ms / 1000.0) / speed
-            remaining = target - clock()
+
+        def wait_until(at_ms: float) -> None:
+            remaining = start + (at_ms / 1000.0) / speed - clock()
             if remaining > 0:
+                if remaining > _MAX_AT_MS / 1000.0:
+                    raise ChoreographyError("playback wait exceeds one hour")
                 sleep(remaining)
-            ok = bool(client.emit(dict(cue.event)))
-            delivered += 1
-            if on_cue is not None:
-                on_cue(cue, ok)
+
+        delivered = 0
+        try:
+            for cue in self.cues:
+                if stop_after_ms is not None and cue.at_ms > stop_after_ms:
+                    break
+                wait_until(cue.at_ms)
+                ok = run.emit(cue.event, cue.at_ms)
+                if ok:
+                    delivered += 1
+                if on_cue is not None:
+                    on_cue(cue, ok)
+            if run.active and delivered:
+                wait_until(
+                    self._cleanup_at_ms(
+                        stop_after_ms, run.started_at_ms.values(), speed
+                    )
+                )
+            elif self.duration_ms is not None:
+                end = self.total_ms
+                wait_until(end if stop_after_ms is None else min(end, stop_after_ms))
+        finally:
+            run.close()
         return delivered
 
     def frames(self, fps: float = 30.0) -> Sequence[int]:
