@@ -98,6 +98,9 @@ class OravPhase(str, enum.Enum):
     VERIFY = "verify"
 
 
+_ORAV_PHASE_VALUES = frozenset(phase.value for phase in OravPhase)
+
+
 class InteractionPhase(str, enum.Enum):
     """Lifecycle phase of an agent-attributed UI interaction."""
 
@@ -361,6 +364,10 @@ class TargetRef:
     label: Optional[str] = None
     coord_space: Optional[Union[CoordSpace, str]] = None
     anchor: Optional[str] = None
+    # Producer observations for scoped readback. Omitted from v2 display data.
+    process_start_ns: Optional[int] = None
+    worker_pid: Optional[int] = None
+    worker_start_ns: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
@@ -385,6 +392,10 @@ class TargetRef:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "TargetRef":
+        if "hwnd" in data and "window_id" in data and (
+            type(data["hwnd"]) is not type(data["window_id"]) or data["hwnd"] != data["window_id"]
+        ):
+            raise ValueError("Conflicting window identifiers")
         raw_hwnd = data.get("hwnd")
         if raw_hwnd is None:
             raw_hwnd = data.get("window_id")
@@ -405,7 +416,53 @@ class TargetRef:
             label=data.get("label"),
             coord_space=cs_val,
             anchor=data.get("anchor"),
+            process_start_ns=data.get("process_start_ns"),
+            worker_pid=data.get("worker_pid"),
+            worker_start_ns=data.get("worker_start_ns"),
         )
+
+
+@dataclasses.dataclass(frozen=True)
+class _ExecutionTarget:
+    """Stable identity, independent of labels, geometry and display hints."""
+
+    pid: int
+    hwnd: int
+    process_start_ns: int
+    app: Optional[str]
+    element_ref: Optional[str]
+    worker_pid: Optional[int]
+    worker_start_ns: Optional[int]
+
+    @classmethod
+    def read(cls, target: Optional[TargetLike]) -> Optional["_ExecutionTarget"]:
+        # Inspect original types before TargetRef.to_dict() can coerce True to 1.
+        data = vars(target) if isinstance(target, TargetRef) else target
+        if not isinstance(data, Mapping):
+            return None
+
+        def valid(value: Any, bits: int) -> bool:
+            return type(value) is int and 0 < value < (1 << bits)
+
+        pid = data.get("pid")
+        hwnd = data.get("hwnd", data.get("window_id"))
+        started = data.get("process_start_ns")
+        if not (valid(pid, 32) and valid(hwnd, 64) and valid(started, 64)):
+            return None
+        if "window_id" in data and (not valid(data["window_id"], 64) or data["window_id"] != hwnd):
+            return None
+        worker = data.get("worker_pid")
+        worker_start = data.get("worker_start_ns")
+        if worker is not None or worker_start is not None:
+            if not (valid(worker, 32) and valid(worker_start, 64)):
+                return None
+            if worker == pid and worker_start != started:
+                return None
+        app, element = data.get("app"), data.get("element_ref")
+        for name in (app, element):
+            if name is not None and (not isinstance(name, str) or not name.strip()):
+                return None
+        return cls(pid, hwnd, started, app, element, worker, worker_start)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1106,6 +1163,10 @@ def _target_to_dict(target: Optional[TargetLike]) -> Optional[Dict[str, Any]]:
     if isinstance(target, TargetRef):
         return target.to_dict()
     out = dict(target)
+    for field in ("process_start_ns", "worker_pid", "worker_start_ns"):
+        out.pop(field, None)
+    if "window_id" in out:
+        out.setdefault("hwnd", out.pop("window_id"))
     if "rect" in out and isinstance(out["rect"], ScreenRect):
         out["rect"] = out["rect"].to_dict()
     if "coord_space" in out and isinstance(out["coord_space"], CoordSpace):
@@ -1137,6 +1198,11 @@ def _merge_target(
         merged["anchor"] = str(anchor)
     if element_ref is not None and not merged.get("element_ref"):
         merged["element_ref"] = str(element_ref)
+    # These helpers only animate a visual gesture. Host input receipts travel
+    # through the low-level event API, never through a synthetic target.
+    hint = merged.get("anchor")
+    if isinstance(hint, str) and hint.startswith("delivered."):
+        merged.pop("anchor")
     return merged
 
 
@@ -1253,8 +1319,8 @@ def _spawn_guardian_daemon_silent(endpoint: str) -> None:
 class BuddySession:
     """Scoped companion session returned by :meth:`BuddyClient.session`.
 
-    Automatically emits ``session_start`` on enter, ``done`` (or ``failed`` on
-    exception) followed by ``session_end`` on exit.
+    Local work completes on normal exit. Targeted work requires a fresh,
+    matching verification. Positive receipts are held until scope exit.
     """
 
     def __init__(
@@ -1279,7 +1345,71 @@ class BuddySession:
         self.target = target
         self._done_detail = done_detail
         self._end_on_exit = end_on_exit
+        self._in_scope = False
+        self._reset_outcome()
+
+    def _reset_outcome(self) -> None:
         self._terminal_emitted = False
+        self._requires_readback = self.target is not None
+        self._started = False
+        self._work_ref: Optional[TargetLike] = None
+        self._identity = _ExecutionTarget.read(self.target)
+        self._verified: Optional[bool] = None
+        self._observation: Optional[TargetLike] = None
+        self._verify_detail: Optional[str] = None
+        self._completion_detail = self._done_detail
+        self._completion_target: Optional[TargetLike] = None
+
+    def _await_readback(self, target: Optional[TargetLike] = None) -> None:
+        resolved = self._resolve_target(target)
+        identity = _ExecutionTarget.read(resolved)
+        # The first operation may override the session's display target.
+        # Progress updates cannot silently adopt a replacement process.
+        self._identity = identity if not self._started or identity == self._identity else None
+        if not self._started:
+            self._work_ref = resolved
+        elif target is not None:
+            self._work_ref = target
+        self._started = True
+        self._requires_readback = True
+        self._verified = None
+        self._observation = None
+        self._completion_detail = self._done_detail
+        self._completion_target = None
+
+    def _record_delivery(self, sent: bool) -> bool:
+        if sent is not True:
+            # A later reconnect or heartbeat cannot repair a missing dispatch.
+            self._requires_readback = True
+            self._started = True
+            self._identity = None
+            self._verified = None
+        return sent is True
+
+    def _matches_work_target(self, target: Optional[TargetLike]) -> bool:
+        return (
+            isinstance(self.session_id, str) and bool(self.session_id.strip())
+            and self._identity is not None
+            and self._identity == _ExecutionTarget.read(self._resolve_target(self._work_ref))
+            and self._identity == _ExecutionTarget.read(target)
+        )
+
+    def _publish_success(self) -> bool:
+        # Both verify(true) and done independently display success. Keep both
+        # local until the scope's outcome and process evidence agree.
+        if self._verified is not True or not self._matches_work_target(self._observation):
+            return False
+        if self._completion_target is not None and not self._matches_work_target(self._completion_target):
+            return False
+        target = _target_to_dict(self._observation)
+        if not self._client.emit_orav(
+            self.session_id, OravPhase.VERIFY, ok=True, detail=self._verify_detail, target=target
+        ):
+            return self._record_delivery(False)
+        self._terminal_emitted = True
+        return self._client.emit_status(
+            self.session_id, BuddyStatus.DONE, detail=self._completion_detail, progress=1.0, target=target
+        )
 
     def child(
         self,
@@ -1318,7 +1448,9 @@ class BuddySession:
         return environment
 
     def __enter__(self) -> "BuddySession":
-        self._client.session_start(
+        self._reset_outcome()
+        self._in_scope = True
+        started = self._client.session_start(
             self.session_id,
             role=self.role,
             parent=self.parent,
@@ -1326,9 +1458,11 @@ class BuddySession:
             dcc_type=self.dcc_type,
             target=self.target,
         )
+        self._record_delivery(started)
         return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        self._in_scope = False
         if exc_type is not None:
             # Exception text can contain paths, commands, credentials or user input.
             detail = exc_type.__name__
@@ -1336,24 +1470,25 @@ class BuddySession:
                 self.session_id,
                 BuddyStatus.FAILED,
                 detail=detail,
-                target=self.target,
+                target=self._resolve_target(self._work_ref),
             )
             self._terminal_emitted = True
         elif not self._terminal_emitted:
-            self._client.emit_status(
-                self.session_id,
-                BuddyStatus.DONE,
-                detail=self._done_detail,
-                progress=1.0,
-                target=self.target,
-            )
-            self._terminal_emitted = True
+            if self._verified is False:
+                self.fail(target=self._resolve_target(self._work_ref))
+            elif self._verified is True:
+                self._publish_success()
+            elif not self._requires_readback:
+                self.done(self._done_detail)
         if self._end_on_exit:
             self._client.session_end(self.session_id)
+            self._terminal_emitted = True
         return False
 
     def _resolve_target(self, target: Optional[TargetLike]) -> Optional[TargetLike]:
-        return target if target is not None else self.target
+        if target is not None:
+            return target
+        return self._work_ref if self._work_ref is not None else self.target
 
     def status(
         self,
@@ -1366,10 +1501,29 @@ class BuddySession:
     ) -> bool:
         st_val = status.value if isinstance(status, BuddyStatus) else str(status)
         if st_val in (BuddyStatus.DONE.value, BuddyStatus.FAILED.value):
-            if tool_kind is not None:
+            if self._terminal_emitted:
                 return False
+            if tool_kind is not None:
+                self._await_readback(target)
+                return False
+            if st_val == BuddyStatus.DONE.value and (self._requires_readback or target is not None):
+                self._requires_readback = True
+                if self._verified is not True:
+                    return False
+                if (
+                    not self._matches_work_target(self._observation)
+                    or (target is not None and not self._matches_work_target(target))
+                    or (progress is not None and (type(progress) not in (float, int) or progress != 1))
+                ):
+                    self._verified = None
+                    return False
+                self._completion_target = target
+                self._completion_detail = detail
+                return self._in_scope or self._publish_success()
             self._terminal_emitted = True
-        return self._client.emit_status(
+        elif tool_kind is not None or target is not None or self._requires_readback:
+            self._await_readback(target)
+        sent = self._client.emit_status(
             self.session_id,
             status,
             detail=detail,
@@ -1377,6 +1531,19 @@ class BuddySession:
             target=self._resolve_target(target),
             tool_kind=tool_kind,
         )
+        return self._record_delivery(sent)
+
+    def handoff(self, kind: BuddyToolKind, *, progress: Optional[float] = None) -> bool:
+        """Mark work already delegated by the dispatcher. This does not launch it."""
+        self._await_readback()
+        # A window owner alone cannot identify a delegated worker.
+        if self._identity is not None and self._identity.worker_pid is None:
+            self._identity = None
+        sent = self._client.emit_status(
+            self.session_id, BuddyStatus.BUSY, target=self._resolve_target(None), progress=progress,
+            tool_kind=kind, companion_handoff=True,
+        )
+        return self._record_delivery(sent)
 
     def busy(
         self,
@@ -1437,19 +1604,48 @@ class BuddySession:
         detail: Optional[str] = None,
         target: Optional[TargetLike] = None,
     ) -> bool:
-        return self._client.emit_orav(
+        self._requires_readback = True
+        if self._terminal_emitted:
+            return False
+        resolved = self._resolve_target(target)
+        if phase != OravPhase.VERIFY:
+            self._await_readback(target)
+        elif self._verified is False:
+            # Only new work can supersede a negative readback.
+            return False
+        else:
+            self._verified = None
+            if ok is True:
+                # Never infer an observation by copying the dispatch target.
+                if not self._matches_work_target(target) or not self._client.is_connected:
+                    return False
+                self._observation = target
+                self._verify_detail = detail
+                self._verified = True
+                return True
+            if target is not None and not self._matches_work_target(target):
+                return False
+        sent = self._client.emit_orav(
             self.session_id,
             phase,
             ok=ok,
             detail=detail,
-            target=self._resolve_target(target),
+            target=resolved,
         )
+        if phase == OravPhase.VERIFY:
+            if sent is not True:
+                self._record_delivery(False)
+            if ok is False:
+                self._verified = False
+            return sent is True
+        return self._record_delivery(sent)
 
     def focus(self, target: Optional[TargetLike] = None) -> bool:
         resolved = self._resolve_target(target)
         if resolved is None:
             return False
-        return self._client.focus(self.session_id, resolved)
+        self._await_readback(resolved)
+        return self._record_delivery(self._client.focus(self.session_id, resolved))
 
     def interaction(
         self,
@@ -1457,12 +1653,14 @@ class BuddySession:
         target: Optional[TargetLike] = None,
         phase: Union[InteractionPhase, str] = InteractionPhase.BEGIN,
     ) -> bool:
-        return self._client.emit_interaction(
+        self._await_readback(target)
+        sent = self._client.emit_interaction(
             self.session_id,
             kind,
             target=self._resolve_target(target),
             phase=phase,
         )
+        return self._record_delivery(sent)
 
     def select_object(
         self,
@@ -1475,7 +1673,8 @@ class BuddySession:
         hold_s: float = 0.0,
         button: str = "left",
     ) -> bool:
-        return self._client.select_object(
+        self._await_readback(target)
+        sent = self._client.select_object(
             self.session_id,
             self._resolve_target(target),
             rect,
@@ -1485,6 +1684,7 @@ class BuddySession:
             hold_s=hold_s,
             button=button,
         )
+        return self._record_delivery(sent)
 
     def transform_gizmo(
         self,
@@ -1499,7 +1699,8 @@ class BuddySession:
         coord_space: Optional[Union[CoordSpace, str]] = None,
         anchor: Optional[str] = None,
     ) -> bool:
-        return self._client.transform_gizmo(
+        self._await_readback(target)
+        sent = self._client.transform_gizmo(
             self.session_id,
             self._resolve_target(target),
             mode=mode,
@@ -1511,6 +1712,7 @@ class BuddySession:
             coord_space=coord_space,
             anchor=anchor,
         )
+        return self._record_delivery(sent)
 
     def wire_nodes(
         self,
@@ -1524,7 +1726,8 @@ class BuddySession:
         coord_space: Optional[Union[CoordSpace, str]] = None,
         anchor: Optional[str] = None,
     ) -> bool:
-        return self._client.wire_nodes(
+        self._await_readback(target)
+        sent = self._client.wire_nodes(
             self.session_id,
             self._resolve_target(target),
             from_pt,
@@ -1535,6 +1738,7 @@ class BuddySession:
             coord_space=coord_space,
             anchor=anchor,
         )
+        return self._record_delivery(sent)
 
     def scrub_timeline(
         self,
@@ -1550,7 +1754,8 @@ class BuddySession:
         coord_space: Optional[Union[CoordSpace, str]] = None,
         anchor: Optional[str] = None,
     ) -> bool:
-        return self._client.scrub_timeline(
+        self._await_readback(target)
+        sent = self._client.scrub_timeline(
             self.session_id,
             self._resolve_target(target),
             bar_rect,
@@ -1563,6 +1768,7 @@ class BuddySession:
             coord_space=coord_space,
             anchor=anchor,
         )
+        return self._record_delivery(sent)
 
     def orbit_camera(
         self,
@@ -1576,7 +1782,8 @@ class BuddySession:
         coord_space: Optional[Union[CoordSpace, str]] = None,
         anchor: Optional[str] = None,
     ) -> bool:
-        return self._client.orbit_camera(
+        self._await_readback(target)
+        sent = self._client.orbit_camera(
             self.session_id,
             self._resolve_target(target),
             from_pt,
@@ -1587,6 +1794,7 @@ class BuddySession:
             coord_space=coord_space,
             anchor=anchor,
         )
+        return self._record_delivery(sent)
 
     def marquee_select(
         self,
@@ -1599,7 +1807,8 @@ class BuddySession:
         coord_space: Optional[Union[CoordSpace, str]] = None,
         anchor: Optional[str] = None,
     ) -> bool:
-        return self._client.marquee_select(
+        self._await_readback(target)
+        sent = self._client.marquee_select(
             self.session_id,
             self._resolve_target(target),
             rect,
@@ -1609,6 +1818,7 @@ class BuddySession:
             coord_space=coord_space,
             anchor=anchor,
         )
+        return self._record_delivery(sent)
 
     def type_field(
         self,
@@ -1621,7 +1831,8 @@ class BuddySession:
         coord_space: Optional[Union[CoordSpace, str]] = None,
         anchor: Optional[str] = None,
     ) -> bool:
-        return self._client.type_field(
+        self._await_readback(target)
+        sent = self._client.type_field(
             self.session_id,
             self._resolve_target(target),
             rect,
@@ -1631,6 +1842,7 @@ class BuddySession:
             coord_space=coord_space,
             anchor=anchor,
         )
+        return self._record_delivery(sent)
 
     def relay_asset(
         self,
@@ -1644,7 +1856,8 @@ class BuddySession:
         coord_space: Optional[Union[CoordSpace, str]] = None,
         anchor: Optional[str] = None,
     ) -> bool:
-        return self._client.relay_asset(
+        self._await_readback(target)
+        sent = self._client.relay_asset(
             self.session_id,
             self._resolve_target(target),
             from_app,
@@ -1655,6 +1868,7 @@ class BuddySession:
             coord_space=coord_space,
             anchor=anchor,
         )
+        return self._record_delivery(sent)
 
 
 def _smoothstep(t: float) -> float:
@@ -1903,7 +2117,10 @@ class BuddyClient:
         """Fire-and-forget event emit. Never blocks or raises."""
         return self._emit_frame(event)
 
-    def _emit_frame(self, event: Dict[str, Any], tool_kind: Optional[BuddyToolKind] = None) -> bool:
+    def _emit_frame(
+        self, event: Dict[str, Any], tool_kind: Optional[BuddyToolKind] = None,
+        *, companion_handoff: bool = False,
+    ) -> bool:
         q = self._queue
         if not self._connected or q is None:
             self._maybe_schedule_reconnect()
@@ -1915,6 +2132,8 @@ class BuddyClient:
         }
         if tool_kind is not None:
             payload["tool_kind"] = tool_kind.value
+        if companion_handoff:
+            payload["companion_handoff"] = True
         try:
             frame = json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n"
         except (TypeError, ValueError):
@@ -2043,11 +2262,16 @@ class BuddyClient:
         progress: Optional[float] = None,
         target: Optional[TargetLike] = None,
         tool_kind: Optional[BuddyToolKind] = None,
+        companion_handoff: bool = False,
     ) -> bool:
         if not self._connected:
             self._maybe_schedule_reconnect()
             return False
         status_val = status.value if isinstance(status, BuddyStatus) else str(status)
+        if not isinstance(companion_handoff, bool) or (
+            companion_handoff and (tool_kind is None or status_val != "busy")
+        ):
+            return False
         if tool_kind is not None and (
             not isinstance(tool_kind, BuddyToolKind) or status_val not in ("busy", "search")
             or not isinstance(session, str) or not session.strip()
@@ -2067,7 +2291,9 @@ class BuddyClient:
         t_dict = _target_to_dict(target)
         if t_dict is not None:
             event["target"] = t_dict
-        return self.emit(event) if tool_kind is None else self._emit_frame(event, tool_kind)
+        if tool_kind is None:
+            return self.emit(event)
+        return self._emit_frame(event, tool_kind, companion_handoff=companion_handoff)
 
     def emit_interaction(
         self,
@@ -2101,14 +2327,18 @@ class BuddyClient:
         if not self._connected:
             self._maybe_schedule_reconnect()
             return False
+        if not isinstance(phase, str) or (ok is not None and not isinstance(ok, bool)):
+            return False
         phase_val = phase.value if isinstance(phase, OravPhase) else str(phase)
+        if phase_val not in _ORAV_PHASE_VALUES:
+            return False
         event: Dict[str, Any] = {
             "type": "orav",
             "session": session,
             "phase": phase_val,
         }
         if ok is not None:
-            event["ok"] = bool(ok)
+            event["ok"] = ok
         if detail is not None:
             event["detail"] = detail
         t_dict = _target_to_dict(target)
