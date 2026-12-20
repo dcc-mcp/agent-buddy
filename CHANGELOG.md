@@ -18,6 +18,32 @@
 - **SDK coverage:** Node and C++ gained the previously missing typed helpers (`emitInteraction`, `focus`, `spotlight`, `express`, `say`); C++ also gained an `InteractionPhase` enum.
 - **Schemas:** [`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) and [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json) document both contracts. See [Build your own companion](docs/EXTENSIBILITY.md).
 
+## [0.3.9](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.8...v0.3.9) (2026-12-20)
+
+
+### Bug Fixes
+
+* align demo cleanup with fifo reveal timing ([6a9922c](https://github.com/dcc-mcp/agent-buddy/commit/6a9922c4d124d6a70b277abdf8220f625632a9c0))
+* avoid demo arrival pulses and drain cleanup in bounded batches ([9e42426](https://github.com/dcc-mcp/agent-buddy/commit/9e424266f1eff074c7b694234062bde64bc690a6))
+* close scripted demos safely across runtimes ([bab018d](https://github.com/dcc-mcp/agent-buddy/commit/bab018dd937a1435cbb3f6d865ef3604da85ebfc))
+* harden isolated choreography cleanup ([b150636](https://github.com/dcc-mcp/agent-buddy/commit/b150636106b94894cb7bc603195636aa30778ebb))
+* isolate demo playback from live task receipts ([84a601d](https://github.com/dcc-mcp/agent-buddy/commit/84a601d243941e3ee19947b9ad9c736a4cac9640))
+* isolate demo playback from live task receipts ([cafc76c](https://github.com/dcc-mcp/agent-buddy/commit/cafc76c889ead6cc58dec401aef863168e636db0))
+* keep idle desktop companion stable across focus changes ([a3ef7fd](https://github.com/dcc-mcp/agent-buddy/commit/a3ef7fdf5fe6367c005498e2c934ae20bcd0e3d9))
+* normalize desktop refresh closure formatting ([c716303](https://github.com/dcc-mcp/agent-buddy/commit/c716303863ee78c8574100e2ad6b1bf8426fe1d4))
+* pin desktop companion geometry across focus changes ([b9cff18](https://github.com/dcc-mcp/agent-buddy/commit/b9cff18459302a17bc559ff13cc7f6b2acb5b01e))
+* **python:** fail closed on dropped verify and keep bound work target ([97cf5ee](https://github.com/dcc-mcp/agent-buddy/commit/97cf5ee57528780ac467ea50bafc4e4f5e463dd6))
+* refresh pinned desktop geometry on display changes ([7c23a10](https://github.com/dcc-mcp/agent-buddy/commit/7c23a1042a1f6ad619196d5a2fb2b359b38a3d3e))
+* require matching application readback for targeted work ([f581d18](https://github.com/dcc-mcp/agent-buddy/commit/f581d18d243d315c1ce204288804da295d98dc3e))
+* require matching application readback for targeted work ([168b0ad](https://github.com/dcc-mcp/agent-buddy/commit/168b0ad7c6195abe4ccf6f180fe2d85fa39fd918))
+* reset and close detached demo sessions after playback ([54fc61a](https://github.com/dcc-mcp/agent-buddy/commit/54fc61aaa63ece14c82154a3a1b499761b7b4da9))
+* validate desktop monitor lock during refresh ([7d07765](https://github.com/dcc-mcp/agent-buddy/commit/7d07765298ca6fadabe5cc3865e39bf01ff002cc))
+
+
+### Documentation
+
+* **readme:** disambiguate Agent Buddy H1 and link Buddy suite repos ([#53](https://github.com/dcc-mcp/agent-buddy/issues/53)) ([ac0b0b9](https://github.com/dcc-mcp/agent-buddy/commit/ac0b0b9828b047f0e73ea49c24e8488bc4b069e5))
+
 ## [0.3.8](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.7...v0.3.8) (2026-12-19)
 
 
