@@ -1186,7 +1186,7 @@ impl BuddyReducer {
 
 /// Match the playback namespace and label from python/agent_buddy/choreo.py.
 /// This only affects presentation. Ownership always comes from the connection.
-fn is_scripted_demo(session: &str, label: &str) -> bool {
+pub(crate) fn is_scripted_demo(session: &str, label: &str) -> bool {
     (label == "Demo" || label.starts_with("Demo · "))
         && session
             .strip_prefix("demo-")

@@ -23,7 +23,7 @@ pub(crate) mod input_capture;
 pub(crate) mod interrupt;
 pub mod swarm_cursors;
 
-use crate::reducer::PresentationContext;
+use crate::reducer::{is_scripted_demo, PresentationContext};
 pub use avatar::{AvatarExpression, BannerAvatar};
 use interrupt::{interrupt_generation, interrupt_generation_changed};
 use swarm_cursors::{BodyForm, SwarmOverlayConfig, SwarmOverlayHandle};
@@ -1378,7 +1378,7 @@ impl NativeOverlayRenderer {
                 }
                 match &entry.event {
                     agent_buddy_protocol::BuddyEvent::SessionStart { session, label, .. }
-                        if !label.starts_with("Demo · ") && !label.starts_with("Demo: ") =>
+                        if !is_scripted_demo(session, label) =>
                     {
                         Some(session.as_str())
                     }
@@ -1704,10 +1704,12 @@ impl NativeOverlayRenderer {
                                 role: Some(format!("{:?}", primary.role).to_lowercase()),
                                 tool: SwarmCursorTool::Pointer,
                                 verb: Self::humanize_detail_verb(
+                                    Some(&primary.session),
                                     primary.detail.as_deref(),
                                     BuddyStatus::Idle,
                                 ),
                                 detail: Self::humanize_detail_verb(
+                                    Some(&primary.session),
                                     primary.detail.as_deref(),
                                     BuddyStatus::Idle,
                                 ),
@@ -1833,7 +1835,11 @@ impl NativeOverlayRenderer {
                     let standby_tag = if attached(primary) {
                         Some("Standby".to_owned())
                     } else {
-                        Self::humanize_detail_verb(primary.detail.as_deref(), BuddyStatus::Idle)
+                        Self::humanize_detail_verb(
+                            Some(&primary.session),
+                            primary.detail.as_deref(),
+                            BuddyStatus::Idle,
+                        )
                     };
                     ev.verb = standby_tag.clone();
                     ev.detail = standby_tag;
@@ -2731,7 +2737,7 @@ impl NativeOverlayRenderer {
         } else if status == BuddyStatus::Failed {
             Some("Failed".to_owned())
         } else {
-            Self::humanize_detail_verb(session.detail.as_deref(), status)
+            Self::humanize_detail_verb(Some(&session.session), session.detail.as_deref(), status)
         };
         let effect = if silent_rpc_only {
             SwarmCursorEffect::None
@@ -2973,9 +2979,7 @@ impl NativeOverlayRenderer {
                 break;
             }
         }
-        let demo_prefix = cleaned
-            .strip_prefix("Demo · ")
-            .or_else(|| cleaned.strip_prefix("Demo: "));
+        let demo_prefix = is_scripted_demo(&session.session, cleaned).then_some(());
         if (cleaned.chars().count() > 32 || cleaned.ends_with(".exe"))
             && let Some(app) = session
                 .target
@@ -3023,12 +3027,13 @@ impl NativeOverlayRenderer {
     /// (`call_batch`, `list_windows`, `get_scene_info`, `ping`, `health`, `maya_info`, `gate_*`)
     /// while preserving natural human-authored text untouched.
     pub(crate) fn humanize_detail_verb(
+        session: Option<&str>,
         detail: Option<&str>,
         status: BuddyStatus,
     ) -> Option<String> {
         let raw = detail.map(str::trim).filter(|s| !s.is_empty());
         if let Some(text) = raw {
-            if text.starts_with("Demo · ") || text.starts_with("Demo: ") {
+            if session.is_some_and(|id| is_scripted_demo(id, text)) {
                 let clipped: String = text.chars().take(33).collect();
                 return Some(if text.chars().count() > 34 {
                     format!("{clipped}…")
@@ -4878,6 +4883,7 @@ mod tests {
         );
         assert_eq!(
             NativeOverlayRenderer::humanize_detail_verb(
+                None,
                 Some("127.0.0.1:9765"),
                 BuddyStatus::Connecting
             )
@@ -4886,6 +4892,7 @@ mod tests {
         );
         assert_eq!(
             NativeOverlayRenderer::humanize_detail_verb(
+                None,
                 Some("maya.a1b2c3d4.create_poly_cube"),
                 BuddyStatus::Busy
             )
@@ -4893,7 +4900,11 @@ mod tests {
             Some("create poly cube")
         );
         assert_eq!(
-            NativeOverlayRenderer::humanize_detail_verb(Some("正在调整灯光"), BuddyStatus::Busy)
+            NativeOverlayRenderer::humanize_detail_verb(
+                None,
+                Some("正在调整灯光"),
+                BuddyStatus::Busy,
+            )
                 .as_deref(),
             Some("正在调整灯光")
         );
@@ -4910,6 +4921,60 @@ mod tests {
         assert_eq!(ev.verb, None);
         assert_eq!(ev.detail, None);
         assert_eq!(ev.mood, Some(SwarmGoopMood::Idle));
+    }
+
+    #[test]
+    fn scripted_demo_marker_requires_the_playback_namespace() {
+        let session = "demo-0123456789abcdef0123456789abcdef:paint";
+        assert!(is_scripted_demo(session, "Demo"));
+        assert!(is_scripted_demo(session, "Demo · Paint"));
+        assert!(!is_scripted_demo("demo-tool:paint", "Demo"));
+        assert!(!is_scripted_demo(session, "Demo: Paint"));
+
+        let mut demo = SessionSnapshot {
+            session: session.into(),
+            role: BuddyRole::Model,
+            parent: None,
+            label: "Demo · A very long scripted application label".into(),
+            dcc_type: None,
+            status: BuddyStatus::Idle,
+            detail: Some("Demo · A very long scripted operation detail".into()),
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: None,
+            target: Some(TargetRef {
+                app: Some("maya.exe".into()),
+                ..Default::default()
+            }),
+            spawned_at_ms: 0,
+            updated_at_ms: 0,
+        };
+        assert_eq!(
+            NativeOverlayRenderer::humanize_session_label(&demo),
+            "Demo · Maya"
+        );
+        let detail = NativeOverlayRenderer::humanize_detail_verb(
+            Some(session),
+            demo.detail.as_deref(),
+            BuddyStatus::Idle,
+        )
+        .expect("scripted demo detail should be preserved");
+        assert!(detail.starts_with("Demo · "));
+        assert!(detail.ends_with('…'));
+        assert_eq!(detail.chars().count(), 34);
+
+        demo.session = "live-session".into();
+        assert_eq!(
+            NativeOverlayRenderer::humanize_detail_verb(
+                Some(&demo.session),
+                demo.detail.as_deref(),
+                BuddyStatus::Idle,
+            )
+            .as_deref(),
+            None
+        );
     }
 
     #[test]

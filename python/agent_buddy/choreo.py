@@ -166,8 +166,9 @@ class _DemoRun:
         self.client = client
         self.scope = "demo-" + uuid.uuid4().hex + ":"
         self.active: Dict[str, Dict[str, Any]] = {}
+        self.started_at_ms: Dict[str, float] = {}
 
-    def emit(self, source: Dict[str, Any]) -> bool:
+    def emit(self, source: Dict[str, Any], at_ms: float = 0.0) -> bool:
         event = _demo_event(source, self.scope)
         kind = event["type"]
         if kind == "spotlight":
@@ -177,6 +178,7 @@ class _DemoRun:
             accepted = self.client.emit(event) is True
             if accepted:
                 self.active.pop(sid, None)
+                self.started_at_ms.pop(sid, None)
             return accepted
 
         start = self.active.get(sid) or {"type": "session_start", "session": sid, "label": "Demo"}
@@ -190,6 +192,7 @@ class _DemoRun:
             if self.client.emit(dict(start)) is not True:
                 return False
             self.active[sid] = start
+            self.started_at_ms[sid] = at_ms
 
         if self.client.emit(event) is not True:
             return False
@@ -198,6 +201,7 @@ class _DemoRun:
                 key: event[key] for key in ("type", "session", "role", "parent", "label", "dcc_type")
                 if key in event
             }
+            self.started_at_ms[sid] = at_ms
         return True
 
     def close(self) -> None:
@@ -205,7 +209,7 @@ class _DemoRun:
         # ID or send an extra end for a session that already closed.
         deadline = time.monotonic() + 0.25
         flush = getattr(self.client, "flush", None)
-        pending = list(reversed(self.active))
+        pending = list(self.active)[::-1]
         stalled = False
         while pending and time.monotonic() < deadline:
             rejected = []
@@ -216,6 +220,7 @@ class _DemoRun:
                 end = {"type": "session_end", "session": sid}
                 if self.client.emit(end) is True:
                     del self.active[sid]
+                    self.started_at_ms.pop(sid, None)
                 else:
                     rejected.append(sid)
             if not rejected:
@@ -307,7 +312,12 @@ class Choreography:
         last = self.cues[-1].at_ms if self.cues else 0.0
         return max(last, self.duration_ms or 0.0)
 
-    def _cleanup_at_ms(self, stop_after_ms: Optional[float], active_count: int = 1) -> float:
+    def _cleanup_at_ms(
+        self,
+        stop_after_ms: Optional[float],
+        active_starts_ms: Sequence[float] = (),
+        speed: float = 1.0,
+    ) -> float:
         last = self.cues[-1]
         end = self.total_ms
         if end == last.at_ms:
@@ -318,10 +328,32 @@ class Choreography:
                 ttl = last.event.get("ttl_ms")
                 hold = ttl if type(ttl) is int and ttl > 0 else _DEFAULT_EXPRESSION_MS
             end += min(hold, _MAX_EXPRESSION_MS)
-        # Detached starts are revealed in bounded daemon batches. Hold the
-        # final frame long enough for every queued actor to become visible
-        # before cleanup removes it from the shared snapshot.
-        end += max(0, active_count - 1) * _SPAWN_STAGGER_MS
+        # Detached starts are revealed in bounded daemon batches. Only starts
+        # that actually arrive within one wall-clock stagger window share a
+        # queue; authored duration already covers actors started earlier.
+        starts = sorted(active_starts_ms)
+        if starts:
+            cluster_start = starts[0]
+            cluster_size = 1
+            required_end = cluster_start
+            previous_ms = starts[0]
+            for start_ms in starts[1:]:
+                if (start_ms - previous_ms) / speed <= _SPAWN_STAGGER_MS:
+                    cluster_size += 1
+                else:
+                    required_end = max(
+                        required_end,
+                        cluster_start + (cluster_size - 1) * _SPAWN_STAGGER_MS * speed,
+                    )
+                    cluster_start = start_ms
+                    cluster_size = 1
+                previous_ms = start_ms
+            required_end = max(
+                required_end,
+                cluster_start + (cluster_size - 1) * _SPAWN_STAGGER_MS * speed,
+                starts[-1],
+            )
+            end = max(end, required_end)
         return end if stop_after_ms is None else min(end, stop_after_ms)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -382,13 +414,17 @@ class Choreography:
                 if stop_after_ms is not None and cue.at_ms > stop_after_ms:
                     break
                 wait_until(cue.at_ms)
-                ok = run.emit(cue.event)
+                ok = run.emit(cue.event, cue.at_ms)
                 if ok:
                     delivered += 1
                 if on_cue is not None:
                     on_cue(cue, ok)
             if run.active and delivered:
-                wait_until(self._cleanup_at_ms(stop_after_ms, len(run.active)))
+                wait_until(
+                    self._cleanup_at_ms(
+                        stop_after_ms, run.started_at_ms.values(), speed
+                    )
+                )
             elif self.duration_ms is not None:
                 end = self.total_ms
                 wait_until(end if stop_after_ms is None else min(end, stop_after_ms))

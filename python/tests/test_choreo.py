@@ -445,6 +445,46 @@ class TestDetachedPlayback(unittest.TestCase):
         self.assertEqual(waits, [0.8])
         self.assertEqual(client.events[-1], dict(type="session_end", session=client.events[1]["session"]))
 
+    def test_cleanup_preserves_wall_clock_stagger_for_a_fast_concurrent_batch(self):
+        doc = Choreography.from_dict(
+            _doc(
+                [
+                    {"at_ms": 0, "event": dict(type="session_start", session=str(i))}
+                    for i in range(5)
+                ],
+                duration_ms=100,
+            )
+        )
+        now = [0.0]
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            now[0] += seconds
+
+        doc.play(
+            _FakeClient(), speed=4.0, clock=lambda: now[0], sleep=sleep
+        )
+        self.assertAlmostEqual(now[0], 0.88, places=6)
+        self.assertEqual(waits, [0.88])
+
+    def test_cleanup_does_not_extend_an_already_satisfied_duration(self):
+        doc = Choreography.from_dict(
+            _doc(
+                [
+                    {"at_ms": at, "event": dict(type="session_start", session=str(i))}
+                    for i, at in enumerate((0, 5200, 11800))
+                ],
+                duration_ms=32000,
+            )
+        )
+        now = [0.0]
+        doc.play(
+            _FakeClient(), speed=4.0, clock=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        )
+        self.assertAlmostEqual(now[0], 8.0, places=6)
+
     def test_no_unbounded_wait_or_orphan_if_duration_is_excessive(self):
         doc = Choreography.from_dict(_doc([
             {"at_ms": 0, "event": dict(type="express", session="s", gesture="sleep")},
