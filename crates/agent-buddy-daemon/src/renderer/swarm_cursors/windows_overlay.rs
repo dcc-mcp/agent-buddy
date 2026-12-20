@@ -866,6 +866,12 @@ struct TargetWindowGeometry {
     placement: super::placement::Placement,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DesktopStageLock {
+    monitor_bounds: [i32; 4],
+    work_bounds: [i32; 4],
+}
+
 /// Caches target window geometry behind cheap Win32 kernel checks (`GetWindowRect`,
 /// `IsWindowVisible`, `IsIconic`, `IsZoomed`), querying DWM ALPC (`DwmGetWindowAttribute`)
 /// only when the window moves/resizes/toggles or every 200ms for cloaking checks.
@@ -876,7 +882,7 @@ struct TargetGeometryCache {
     visible: bool,
     iconic: bool,
     zoomed: bool,
-    foreground: HWND,
+    desktop_lock: Option<DesktopStageLock>,
     foreground_rect_local: Option<[i32; 4]>,
     dwm_checked_at: Option<Instant>,
 }
@@ -905,9 +911,10 @@ impl TargetGeometryCache {
         self.geom = Some(geom);
         self.dwm_checked_at = Some(now);
         if target.0.is_null() {
-            self.foreground = unsafe { GetForegroundWindow() };
+            self.desktop_lock = desktop_stage_lock(None);
+            let foreground = unsafe { GetForegroundWindow() };
             self.foreground_rect_local =
-                query_foreground_rect_local(self.foreground, overlay_hwnd, geom.placement.bounds);
+                query_foreground_rect_local(foreground, overlay_hwnd, geom.placement.bounds);
         } else {
             let _ = unsafe { GetWindowRect(target, &mut self.raw_rect) };
             self.visible = unsafe { IsWindowVisible(target).as_bool() };
@@ -925,21 +932,20 @@ impl TargetGeometryCache {
     ) -> Option<TargetWindowGeometry> {
         const DWM_REFRESH_INTERVAL: Duration = Duration::from_millis(200);
         if target.0.is_null() {
-            // A desktop-stage companion has no target window to follow.  Keep the
-            // geometry selected when the overlay was created so an ordinary
-            // foreground-window change cannot move the native surface to another
-            // monitor or rebase its local resting perch.  The previous refresh
-            // path selected the foreground monitor again every 200ms, which made
-            // an idle companion jump on oversized virtual desktops and then slide
-            // toward the newly computed foreground-relative perch.
-            if let Some(cached) = self.geom {
+            if let Some(cached) = self.geom
+                && self
+                    .dwm_checked_at
+                    .is_some_and(|t| now.saturating_duration_since(t) < DWM_REFRESH_INTERVAL)
+            {
                 return Some(cached);
             }
-            let fg = unsafe { GetForegroundWindow() };
-            let next = query_target_geometry(target)?;
-            self.foreground = fg;
-            self.foreground_rect_local =
-                query_foreground_rect_local(fg, overlay_hwnd, next.placement.bounds);
+            let (next, lock) = query_desktop_stage_geometry(self.desktop_lock)?;
+            if self.geom.is_none_or(|cached| cached.bounds != next.bounds) {
+                let foreground = unsafe { GetForegroundWindow() };
+                self.foreground_rect_local =
+                    query_foreground_rect_local(foreground, overlay_hwnd, next.placement.bounds);
+            }
+            self.desktop_lock = Some(lock);
             self.geom = Some(next);
             self.dwm_checked_at = Some(now);
             return Some(next);
@@ -991,53 +997,103 @@ impl TargetGeometryCache {
     }
 }
 
-fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
-    if target.0.is_null() {
-        // Multi-monitor Desktop Stage: if the entire virtual desktop fits cleanly within
-        // `MAX_SURFACE_DIM`, span all monitors so Lead dispatch crosses monitors seamlessly;
-        // otherwise follow the active foreground window's monitor (fallback: primary).
-        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
-        let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
-        let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-        let fg = unsafe { GetForegroundWindow() };
-        let hmon = if !fg.0.is_null() {
-            unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY) }
+fn desktop_stage_bounds(virtual_bounds: [i32; 4], work_bounds: [i32; 4]) -> [i32; 4] {
+    let virtual_width = virtual_bounds[2];
+    let virtual_height = virtual_bounds[3];
+    let work_width = work_bounds[2];
+    let work_height = work_bounds[3];
+    if (virtual_width > work_width + 32 || virtual_height > work_height + 32)
+        && virtual_width > 0
+        && virtual_height > 0
+        && virtual_width <= MAX_SURFACE_DIM
+        && virtual_height <= MAX_SURFACE_DIM
+    {
+        virtual_bounds
+    } else {
+        [
+            work_bounds[0],
+            work_bounds[1],
+            work_width.clamp(1, MAX_SURFACE_DIM),
+            work_height.clamp(1, MAX_SURFACE_DIM),
+        ]
+    }
+}
+
+fn monitor_stage_lock(hmon: windows::Win32::Graphics::Gdi::HMONITOR) -> Option<DesktopStageLock> {
+    if hmon.is_invalid() {
+        return None;
+    }
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
+        return None;
+    }
+    Some(DesktopStageLock {
+        monitor_bounds: [
+            mi.rcMonitor.left,
+            mi.rcMonitor.top,
+            mi.rcMonitor.right - mi.rcMonitor.left,
+            mi.rcMonitor.bottom - mi.rcMonitor.top,
+        ],
+        work_bounds: [
+            mi.rcWork.left,
+            mi.rcWork.top,
+            mi.rcWork.right - mi.rcWork.left,
+            mi.rcWork.bottom - mi.rcWork.top,
+        ],
+    })
+}
+
+fn desktop_stage_lock(preferred: Option<DesktopStageLock>) -> Option<DesktopStageLock> {
+    let hmon = if let Some(lock) = preferred {
+        let point = POINT {
+            x: lock.monitor_bounds[0] + lock.monitor_bounds[2] / 2,
+            y: lock.monitor_bounds[1] + lock.monitor_bounds[3] / 2,
+        };
+        unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) }
+    } else {
+        let foreground = unsafe { GetForegroundWindow() };
+        if !foreground.0.is_null() {
+            unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTOPRIMARY) }
         } else {
             unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
-        };
-        if !hmon.is_invalid() {
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
-                let work = mi.rcWork;
-                let mon_w = (work.right - work.left).max(1);
-                let mon_h = (work.bottom - work.top).max(1);
-                // Multi-monitor setup detected and fits within surface cap -> use virtual bounds!
-                if (vw > mon_w + 32 || vh > mon_h + 32)
-                    && vw > 0
-                    && vh > 0
-                    && vw <= MAX_SURFACE_DIM
-                    && vh <= MAX_SURFACE_DIM
-                {
-                    return Some(TargetWindowGeometry {
-                        bounds: [vx, vy, vw, vh],
-                        is_maximized: false,
-                        placement: super::placement::Placement::inside([vx, vy, vw, vh]),
-                    });
-                }
-                let w = mon_w.clamp(0, MAX_SURFACE_DIM);
-                let h = mon_h.clamp(0, MAX_SURFACE_DIM);
-                return Some(TargetWindowGeometry {
-                    bounds: [work.left, work.top, w, h],
-                    is_maximized: false,
-                    placement: super::placement::Placement::inside([work.left, work.top, w, h]),
-                });
-            }
         }
-        return None;
+    };
+    let current = monitor_stage_lock(hmon)?;
+    if preferred.is_some_and(|lock| lock.monitor_bounds != current.monitor_bounds) {
+        let primary = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        monitor_stage_lock(primary)
+    } else {
+        Some(current)
+    }
+}
+
+fn query_desktop_stage_geometry(
+    preferred: Option<DesktopStageLock>,
+) -> Option<(TargetWindowGeometry, DesktopStageLock)> {
+    let virtual_bounds = [
+        unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) },
+        unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) },
+        unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) },
+        unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) },
+    ];
+    let lock = desktop_stage_lock(preferred)?;
+    let bounds = desktop_stage_bounds(virtual_bounds, lock.work_bounds);
+    Some((
+        TargetWindowGeometry {
+            bounds,
+            is_maximized: false,
+            placement: super::placement::Placement::inside(bounds),
+        },
+        lock,
+    ))
+}
+
+fn query_target_geometry(target: HWND) -> Option<TargetWindowGeometry> {
+    if target.0.is_null() {
+        return query_desktop_stage_geometry(None).map(|(geometry, _)| geometry);
     }
     if unsafe { !IsWindow(Some(target)).as_bool() } {
         return None;
@@ -2352,27 +2408,33 @@ mod tests {
     }
 
     #[test]
-    fn desktop_stage_geometry_remains_pinned_after_foreground_changes() {
-        let initial = TargetWindowGeometry {
-            bounds: [-3840, 170, 3840, 2160],
-            is_maximized: false,
-            placement: super::super::placement::Placement::inside([-3840, 170, 3840, 2160]),
-        };
-        let mut cache = TargetGeometryCache::default();
-        cache.geom = Some(initial);
-        cache.foreground = HWND(std::ptr::null_mut());
-        cache.foreground_rect_local = Some([300, 200, 1200, 900]);
+    fn desktop_stage_bounds_stay_pinned_when_only_focus_changes() {
+        let virtual_bounds = [-3840, 170, 7680, 2330];
+        let locked_work = [-3840, 170, 3840, 2160];
+        assert_eq!(
+            desktop_stage_bounds(virtual_bounds, locked_work),
+            locked_work
+        );
+    }
 
-        let refreshed = cache
-            .query(
-                HWND(std::ptr::null_mut()),
-                HWND(std::ptr::null_mut()),
-                Instant::now() + Duration::from_secs(1),
-            )
-            .expect("desktop-stage geometry should remain available");
+    #[test]
+    fn desktop_stage_bounds_refresh_when_locked_work_area_changes() {
+        let virtual_bounds = [0, 0, 7680, 3000];
+        let resized_work = [0, 0, 2560, 1400];
+        assert_eq!(
+            desktop_stage_bounds(virtual_bounds, resized_work),
+            resized_work
+        );
+    }
 
-        assert_eq!(refreshed.bounds, initial.bounds);
-        assert_eq!(cache.foreground_rect_local, Some([300, 200, 1200, 900]));
+    #[test]
+    fn desktop_stage_bounds_fall_back_to_available_work_area_after_disconnect() {
+        let virtual_bounds = [-3840, 0, 7680, 3000];
+        let primary_work = [0, 0, 1920, 1040];
+        assert_eq!(
+            desktop_stage_bounds(virtual_bounds, primary_work),
+            primary_work
+        );
     }
 
     #[test]
