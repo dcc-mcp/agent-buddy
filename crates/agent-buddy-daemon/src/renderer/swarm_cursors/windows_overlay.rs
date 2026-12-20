@@ -940,12 +940,10 @@ impl TargetGeometryCache {
     ) -> Option<TargetWindowGeometry> {
         const DWM_REFRESH_INTERVAL: Duration = Duration::from_millis(200);
         if target.0.is_null() {
-            let foreground = unsafe { GetForegroundWindow() };
-            return self.refresh_desktop_stage_with(
-                now,
-                query_desktop_stage_geometry,
-                |bounds| query_foreground_rect_local(foreground, overlay_hwnd, bounds),
-            );
+            return self.refresh_desktop_stage_with(now, query_desktop_stage_geometry, |bounds| {
+                let foreground = unsafe { GetForegroundWindow() };
+                query_foreground_rect_local(foreground, overlay_hwnd, bounds)
+            });
         }
 
         if unsafe { !IsWindow(Some(target)).as_bool() } {
