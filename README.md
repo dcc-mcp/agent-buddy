@@ -1,13 +1,15 @@
-# DCC Buddy
+# Agent Buddy (DCC Buddy Companion Daemon & Overlay)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/lockup-dark.svg">
   <img src="brand/lockup-light.svg" width="211" alt="DCC Buddy">
 </picture>
 
-DCC Buddy is a desktop pet overlay and local status service. A worker sends session events and the companion shows what is happening. The host keeps the conversation, permissions and results. Workers run on Windows, macOS or Linux, with or without a desktop. The Windows overlay uses the Voxy cast.
+[Website](https://dcc-mcp.github.io/) · [llms.txt](https://dcc-mcp.github.io/llms.txt) · [DCC Buddy Desktop (`dcc-mcp-desktop`)](https://github.com/dcc-mcp/dcc-mcp-desktop) · [Shared Chat UI (`dcc-assistant`)](https://github.com/dcc-mcp/dcc-assistant) · [DCC-CUA](https://github.com/dcc-mcp/dcc-cua)
 
-The executable, packages, repository and IPC service keep their existing `agent-buddy` identifiers. The Studio features below require this source revision or a build that includes them. Check `agent-buddy manifest` for `enums.tool_kind`.
+**Agent Buddy** (part of the DCC Buddy product family) is a standalone desktop pet overlay, Voxy design system, and local status service (`agent-buddy` / `agent-buddy-daemon`). A worker sends session events and the companion shows what is happening. The host keeps the conversation, permissions and results. Workers run on Windows, macOS or Linux, with or without a desktop. The Windows overlay uses the Voxy cast.
+
+The executable, packages, repository and IPC service keep their `agent-buddy` identifiers; the full desktop workspace lives in [`dcc-mcp-desktop`](https://github.com/dcc-mcp/dcc-mcp-desktop). The Studio features below require this source revision or a build that includes them. Check `agent-buddy manifest` for `enums.tool_kind`.
 
 ## Install
 
