@@ -154,10 +154,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.resolve.outputs.sha }}
-      - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab # v0.9.40
         with:
-          version: "0.9.38"
-          cache-key-prefix: "vx-tools-v0.9.38"
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: Swatinem/rust-cache@v2
@@ -223,10 +223,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.resolve.outputs.sha }}
-      - uses: loonghao/vx@f6d48c104a05970af793f81515692c27e74f3d89 # v0.9.38
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab # v0.9.40
         with:
-          version: "0.9.38"
-          cache-key-prefix: "vx-tools-v0.9.38"
+          version: "0.9.40"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: Swatinem/rust-cache@v2
