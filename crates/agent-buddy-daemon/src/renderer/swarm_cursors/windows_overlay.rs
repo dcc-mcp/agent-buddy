@@ -925,15 +925,17 @@ impl TargetGeometryCache {
     ) -> Option<TargetWindowGeometry> {
         const DWM_REFRESH_INTERVAL: Duration = Duration::from_millis(200);
         if target.0.is_null() {
-            let fg = unsafe { GetForegroundWindow() };
-            if let Some(cached) = self.geom
-                && fg == self.foreground
-                && self
-                    .dwm_checked_at
-                    .is_some_and(|t| now.saturating_duration_since(t) < DWM_REFRESH_INTERVAL)
-            {
+            // A desktop-stage companion has no target window to follow.  Keep the
+            // geometry selected when the overlay was created so an ordinary
+            // foreground-window change cannot move the native surface to another
+            // monitor or rebase its local resting perch.  The previous refresh
+            // path selected the foreground monitor again every 200ms, which made
+            // an idle companion jump on oversized virtual desktops and then slide
+            // toward the newly computed foreground-relative perch.
+            if let Some(cached) = self.geom {
                 return Some(cached);
             }
+            let fg = unsafe { GetForegroundWindow() };
             let next = query_target_geometry(target)?;
             self.foreground = fg;
             self.foreground_rect_local =
@@ -2347,6 +2349,30 @@ mod tests {
         assert!(start.repeats_status(&scan, planned));
         scan.remove = true;
         assert!(!start.repeats_status(&scan, planned));
+    }
+
+    #[test]
+    fn desktop_stage_geometry_remains_pinned_after_foreground_changes() {
+        let initial = TargetWindowGeometry {
+            bounds: [-3840, 170, 3840, 2160],
+            is_maximized: false,
+            placement: super::super::placement::Placement::inside([-3840, 170, 3840, 2160]),
+        };
+        let mut cache = TargetGeometryCache::default();
+        cache.geom = Some(initial);
+        cache.foreground = HWND(std::ptr::null_mut());
+        cache.foreground_rect_local = Some([300, 200, 1200, 900]);
+
+        let refreshed = cache
+            .query(
+                HWND(std::ptr::null_mut()),
+                HWND(std::ptr::null_mut()),
+                Instant::now() + Duration::from_secs(1),
+            )
+            .expect("desktop-stage geometry should remain available");
+
+        assert_eq!(refreshed.bounds, initial.bounds);
+        assert_eq!(cache.foreground_rect_local, Some([300, 200, 1200, 900]));
     }
 
     #[test]
