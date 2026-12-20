@@ -7752,20 +7752,24 @@ mod tests {
                 "expected '{noisy}' to be silenced as background RPC polling"
             );
             assert_eq!(
-                NativeOverlayRenderer::humanize_detail_verb(Some(noisy), BuddyStatus::Busy),
+                NativeOverlayRenderer::humanize_detail_verb(None, Some(noisy), BuddyStatus::Busy),
                 None,
                 "expected '{noisy}' detail verb to be suppressed"
             );
         }
 
         // Pure ASCII snake_case technical action identifiers must never appear verbatim with `_`
-        let exec =
-            NativeOverlayRenderer::humanize_detail_verb(Some("execute_python"), BuddyStatus::Busy);
+        let exec = NativeOverlayRenderer::humanize_detail_verb(
+            None,
+            Some("execute_python"),
+            BuddyStatus::Busy,
+        );
         assert!(
             exec.as_deref().is_some_and(|s| !s.contains('_')),
             "expected snake_case action to be humanized without underscores, got {exec:?}"
         );
-        let foo = NativeOverlayRenderer::humanize_detail_verb(Some("foo_bar"), BuddyStatus::Busy);
+        let foo =
+            NativeOverlayRenderer::humanize_detail_verb(None, Some("foo_bar"), BuddyStatus::Busy);
         assert!(
             foo.as_deref().is_some_and(|s| !s.contains('_')),
             "expected foo_bar to never render verbatim with underscores, got {foo:?}"
@@ -7784,7 +7788,7 @@ mod tests {
                 "natural user label '{natural}' must NOT be silenced"
             );
             assert_eq!(
-                NativeOverlayRenderer::humanize_detail_verb(Some(natural), BuddyStatus::Busy)
+                NativeOverlayRenderer::humanize_detail_verb(None, Some(natural), BuddyStatus::Busy)
                     .as_deref(),
                 Some(natural)
             );

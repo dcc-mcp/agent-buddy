@@ -468,6 +468,34 @@ class TestDetachedPlayback(unittest.TestCase):
         self.assertAlmostEqual(now[0], 0.88, places=6)
         self.assertEqual(waits, [0.88])
 
+    def test_repeated_idle_reset_does_not_restart_spawn_stagger_clock(self):
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(type="session_start", session="a")},
+            {"at_ms": 0, "event": dict(type="session_start", session="b")},
+            {"at_ms": 100, "event": dict(type="status", session="a", status="done")},
+            {"at_ms": 100, "event": dict(type="status", session="b", status="done")},
+        ], duration_ms=250))
+        now = [0.0]
+        doc.play(
+            _FakeClient(), clock=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        )
+        self.assertAlmostEqual(now[0], 0.25, places=6)
+
+    def test_cleanup_waits_for_fifo_release_after_an_intermediate_start(self):
+        doc = Choreography.from_dict(_doc([
+            {"at_ms": 0, "event": dict(type="session_start", session=str(i))}
+            for i in range(4)
+        ] + [
+            {"at_ms": 300, "event": dict(type="session_start", session="late")},
+        ], duration_ms=700))
+        now = [0.0]
+        doc.play(
+            _FakeClient(), clock=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        )
+        self.assertAlmostEqual(now[0], 0.88, places=6)
+
     def test_cleanup_does_not_extend_an_already_satisfied_duration(self):
         doc = Choreography.from_dict(
             _doc(

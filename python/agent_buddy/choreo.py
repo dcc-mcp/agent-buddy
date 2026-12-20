@@ -192,7 +192,7 @@ class _DemoRun:
             if self.client.emit(dict(start)) is not True:
                 return False
             self.active[sid] = start
-            self.started_at_ms[sid] = at_ms
+            self.started_at_ms.setdefault(sid, at_ms)
 
         if self.client.emit(event) is not True:
             return False
@@ -201,7 +201,7 @@ class _DemoRun:
                 key: event[key] for key in ("type", "session", "role", "parent", "label", "dcc_type")
                 if key in event
             }
-            self.started_at_ms[sid] = at_ms
+            self.started_at_ms.setdefault(sid, at_ms)
         return True
 
     def close(self) -> None:
@@ -328,32 +328,17 @@ class Choreography:
                 ttl = last.event.get("ttl_ms")
                 hold = ttl if type(ttl) is int and ttl > 0 else _DEFAULT_EXPRESSION_MS
             end += min(hold, _MAX_EXPRESSION_MS)
-        # Detached starts are revealed in bounded daemon batches. Only starts
-        # that actually arrive within one wall-clock stagger window share a
-        # queue; authored duration already covers actors started earlier.
+        # Detached starts are revealed by the daemon through one FIFO queue.
+        # Keep the queue's release time in choreography milliseconds so the
+        # playback speed conversion happens exactly once in wait_until().
         starts = sorted(active_starts_ms)
         if starts:
-            cluster_start = starts[0]
-            cluster_size = 1
-            required_end = cluster_start
-            previous_ms = starts[0]
+            release_ms = starts[0]
             for start_ms in starts[1:]:
-                if (start_ms - previous_ms) / speed <= _SPAWN_STAGGER_MS:
-                    cluster_size += 1
-                else:
-                    required_end = max(
-                        required_end,
-                        cluster_start + (cluster_size - 1) * _SPAWN_STAGGER_MS * speed,
-                    )
-                    cluster_start = start_ms
-                    cluster_size = 1
-                previous_ms = start_ms
-            required_end = max(
-                required_end,
-                cluster_start + (cluster_size - 1) * _SPAWN_STAGGER_MS * speed,
-                starts[-1],
-            )
-            end = max(end, required_end)
+                release_ms = max(
+                    start_ms, release_ms + _SPAWN_STAGGER_MS * speed
+                )
+            end = max(end, release_ms)
         return end if stop_after_ms is None else min(end, stop_after_ms)
 
     def to_dict(self) -> Dict[str, Any]:

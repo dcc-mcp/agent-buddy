@@ -23,7 +23,7 @@ pub(crate) mod input_capture;
 pub(crate) mod interrupt;
 pub mod swarm_cursors;
 
-use crate::reducer::{is_scripted_demo, PresentationContext};
+use crate::reducer::{PresentationContext, is_scripted_demo};
 pub use avatar::{AvatarExpression, BannerAvatar};
 use interrupt::{interrupt_generation, interrupt_generation_changed};
 use swarm_cursors::{BodyForm, SwarmOverlayConfig, SwarmOverlayHandle};
@@ -1367,25 +1367,24 @@ impl NativeOverlayRenderer {
             PlannedBody { event, form }
         };
         let mut by_hwnd: BTreeMap<u64, Vec<PlannedBody>> = BTreeMap::new();
-        let recent_arrivals: HashSet<&str> = snapshot
-            .recent_events
-            .iter()
-            .filter_map(|entry| {
-                if snapshot.timestamp_ms.saturating_sub(entry.timestamp_ms)
-                    >= SESSION_ARRIVAL_NOTICE_MS
-                {
-                    return None;
-                }
-                match &entry.event {
-                    agent_buddy_protocol::BuddyEvent::SessionStart { session, label, .. }
-                        if !is_scripted_demo(session, label) =>
+        let recent_arrivals: HashSet<&str> =
+            snapshot
+                .recent_events
+                .iter()
+                .filter_map(|entry| {
+                    if snapshot.timestamp_ms.saturating_sub(entry.timestamp_ms)
+                        >= SESSION_ARRIVAL_NOTICE_MS
                     {
-                        Some(session.as_str())
+                        return None;
                     }
-                    _ => None,
-                }
-            })
-            .collect();
+                    match &entry.event {
+                        agent_buddy_protocol::BuddyEvent::SessionStart {
+                            session, label, ..
+                        } if !is_scripted_demo(session, label) => Some(session.as_str()),
+                        _ => None,
+                    }
+                })
+                .collect();
         let focus_hwnd = snapshot
             .active_focus
             .as_ref()
@@ -4905,7 +4904,7 @@ mod tests {
                 Some("正在调整灯光"),
                 BuddyStatus::Busy,
             )
-                .as_deref(),
+            .as_deref(),
             Some("正在调整灯光")
         );
         // Silent background RPC polling session must not flash `call_batch` / `gate_status`
