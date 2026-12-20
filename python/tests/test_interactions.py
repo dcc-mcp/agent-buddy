@@ -427,6 +427,87 @@ class TestScopedReadback(unittest.TestCase):
             job.orav("verify")
         self.assertEqual([f["event"]["type"] for f in self.frames()], ["session_start", "orav"])
 
+    def test_dropped_verify_fails_closed_and_keeps_negative_verdict(self):
+        with self.client.session("voice", target=self.host) as job:
+            job.busy(tool_kind=BuddyToolKind.CUA)
+            with mock.patch.object(self.client, "emit_orav", return_value=False):
+                self.assertFalse(job.orav("verify", ok=False, target=dict(self.host)))
+            # Cannot overwrite a negative readback without new work, and exit emits failed.
+            self.assertFalse(job.orav("verify", ok=True, target=dict(self.host)))
+        self.assertEqual(self.statuses(), ["busy", "failed"])
+
+        with self.client.session("voice", target=self.host) as job:
+            job.busy(tool_kind=BuddyToolKind.CUA)
+            with mock.patch.object(self.client, "emit_orav", return_value=False):
+                self.assertFalse(job.orav("verify"))
+            self.assertFalse(job.orav("verify", ok=True, target=dict(self.host)))
+        self.assertEqual(self.statuses(), ["busy"])
+
+        for bad_ok in (0, [], "false"):
+            with self.subTest(bad_ok=bad_ok), self.client.session("voice", target=self.host) as job:
+                job.busy(tool_kind=BuddyToolKind.CUA)
+                self.assertFalse(job.orav("verify", ok=bad_ok, target=dict(self.host)))
+            self.assertEqual(self.statuses(), ["busy"])
+
+    def test_done_outside_context_manager_and_dropped_publish(self):
+        job = self.client.session("voice", target=self.host)
+        self.assertTrue(job.orav("verify", ok=True, target=dict(self.host)))
+        with mock.patch.object(self.client, "emit_orav", return_value=False):
+            self.assertFalse(job.done())
+        # Retry after reconnect cannot publish the stale verification.
+        self.assertFalse(job.done())
+        self.assertNoSuccess()
+
+        job2 = self.client.session("voice-ok", target=self.host)
+        self.assertTrue(job2.orav("verify", ok=True, target=dict(self.host)))
+        self.assertTrue(job2.done())
+        self.assertFalse(job2.done())
+        events = [f["event"] for f in self.frames()]
+        self.assertEqual([e["type"] for e in events], ["orav", "status"])
+        self.assertIs(events[0]["ok"], True)
+        self.assertEqual(events[1]["status"], "done")
+
+    def test_first_operation_binding_and_override_persist_across_omitted_targets(self):
+        other = {"pid": 33, "hwnd": 55, "process_start_ns": 123456, "worker_pid": 99, "worker_start_ns": 202}
+        # Untargeted session bound by first operation keeps target across progress updates.
+        with self.client.session("voice") as job:
+            self.assertTrue(job.busy(target=self.host, tool_kind=BuddyToolKind.CUA))
+            self.assertTrue(job.busy(progress=0.5, tool_kind=BuddyToolKind.CUA))
+            self.assertTrue(job.orav("act"))
+            self.assertFalse(job.orav("verify", ok=True))
+            self.assertTrue(job.orav("verify", ok=True, target=dict(self.host)))
+        events = [f["event"] for f in self.frames()]
+        self.assertEqual(
+            [(e["type"], e.get("status") or e.get("phase")) for e in events],
+            [("session_start", None), ("status", "busy"), ("status", "busy"),
+             ("orav", "act"), ("orav", "verify"), ("status", "done"), ("session_end", None)],
+        )
+        for event in events[1:-1]:
+            self.assertEqual(event["target"], {"pid": 33, "hwnd": 44})
+
+        # Targeted session overridden by first operation uses the new target consistently.
+        with self.client.session("voice", target=self.delegated) as job:
+            self.assertTrue(job.busy(target=other, tool_kind=BuddyToolKind.CUA))
+            self.assertTrue(job.busy(progress=0.5, tool_kind=BuddyToolKind.CUA))
+            self.assertTrue(job.handoff(BuddyToolKind.CUA, progress=0.75))
+            self.assertTrue(job.orav("verify", ok=False))
+        events = [f["event"] for f in self.frames()]
+        self.assertEqual(
+            [(e["type"], e.get("status") or e.get("phase")) for e in events],
+            [("session_start", None), ("status", "busy"), ("status", "busy"),
+             ("status", "busy"), ("orav", "verify"), ("status", "failed"), ("session_end", None)],
+        )
+        for event in events[1:-1]:
+            self.assertEqual(event["target"], {"pid": 33, "hwnd": 55})
+
+        # Explicit target switch after first operation still fails closed.
+        with self.client.session("voice", target=self.delegated) as job:
+            self.assertTrue(job.busy(target=other, tool_kind=BuddyToolKind.CUA))
+            self.assertTrue(job.busy(target=self.delegated, tool_kind=BuddyToolKind.CUA))
+            self.assertFalse(job.orav("verify", ok=True, target=dict(self.delegated)))
+            self.assertFalse(job.orav("verify", ok=True, target=dict(other)))
+        self.assertNoSuccess()
+
 
 class TestSessionContextManagerAndDispatch(unittest.TestCase):
     def test_session_normal_lifecycle(self) -> None:

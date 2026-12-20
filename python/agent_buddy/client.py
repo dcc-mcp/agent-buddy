@@ -1361,12 +1361,16 @@ class BuddySession:
         self._completion_target: Optional[TargetLike] = None
 
     def _await_readback(self, target: Optional[TargetLike] = None) -> None:
-        identity = _ExecutionTarget.read(self._resolve_target(target))
+        resolved = self._resolve_target(target)
+        identity = _ExecutionTarget.read(resolved)
         # The first operation may override the session's display target.
         # Progress updates cannot silently adopt a replacement process.
         self._identity = identity if not self._started or identity == self._identity else None
+        if not self._started:
+            self._work_ref = resolved
+        elif target is not None:
+            self._work_ref = target
         self._started = True
-        self._work_ref = target
         self._requires_readback = True
         self._verified = None
         self._observation = None
@@ -1401,7 +1405,7 @@ class BuddySession:
         if not self._client.emit_orav(
             self.session_id, OravPhase.VERIFY, ok=True, detail=self._verify_detail, target=target
         ):
-            return False
+            return self._record_delivery(False)
         self._terminal_emitted = True
         return self._client.emit_status(
             self.session_id, BuddyStatus.DONE, detail=self._completion_detail, progress=1.0, target=target
@@ -1482,7 +1486,9 @@ class BuddySession:
         return False
 
     def _resolve_target(self, target: Optional[TargetLike]) -> Optional[TargetLike]:
-        return target if target is not None else self.target
+        if target is not None:
+            return target
+        return self._work_ref if self._work_ref is not None else self.target
 
     def status(
         self,
@@ -1534,7 +1540,7 @@ class BuddySession:
         if self._identity is not None and self._identity.worker_pid is None:
             self._identity = None
         sent = self._client.emit_status(
-            self.session_id, BuddyStatus.BUSY, target=self.target, progress=progress,
+            self.session_id, BuddyStatus.BUSY, target=self._resolve_target(None), progress=progress,
             tool_kind=kind, companion_handoff=True,
         )
         return self._record_delivery(sent)
@@ -1627,9 +1633,11 @@ class BuddySession:
             target=resolved,
         )
         if phase == OravPhase.VERIFY:
-            if sent:
-                self._verified = ok
-            return sent
+            if sent is not True:
+                self._record_delivery(False)
+            if ok is False:
+                self._verified = False
+            return sent is True
         return self._record_delivery(sent)
 
     def focus(self, target: Optional[TargetLike] = None) -> bool:
