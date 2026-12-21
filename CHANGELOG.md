@@ -18,6 +18,15 @@
 - **SDK coverage:** Node and C++ gained the previously missing typed helpers (`emitInteraction`, `focus`, `spotlight`, `express`, `say`); C++ also gained an `InteractionPhase` enum.
 - **Schemas:** [`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) and [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json) document both contracts. See [Build your own companion](docs/EXTENSIBILITY.md).
 
+## [0.3.10](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.9...v0.3.10) (2026-12-21)
+
+
+### Bug Fixes
+
+* eliminate Windows named pipe connect race in status probe ([b43d722](https://github.com/dcc-mcp/agent-buddy/commit/b43d722d37d3be55db86488dc8d27781065250a4))
+* eliminate Windows named pipe connect race in status probe ([10671e3](https://github.com/dcc-mcp/agent-buddy/commit/10671e37352adbdf71478a0d291edf1621a4206e))
+* restore mutable shutdown binding on non-Windows IPC listener ([187204c](https://github.com/dcc-mcp/agent-buddy/commit/187204c227f29703aa70a69a8dfd5efa5dd64bf8))
+
 ## [0.3.9](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.8...v0.3.9) (2026-12-20)
 
 

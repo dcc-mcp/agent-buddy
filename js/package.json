@@ -1,6 +1,6 @@
 {
   "name": "agent-buddy",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "description": "Zero-dependency native IPC client and read-only browser observer for the DCC Buddy daemon",
   "license": "MIT",
   "author": "DCC Buddy Contributors",
