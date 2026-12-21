@@ -270,6 +270,58 @@ fn shipped_v2_leaves_legacy_actor_untouched_by_managed_client() {
 }
 
 #[test]
+fn status_after_emit_reports_running_under_back_to_back_connects() {
+    // Reproduces the Windows CI sequence that regressed: an `emit` opens two
+    // connections back to back (query + emit_sync), then `status --json` probes
+    // immediately. Without spare pipe instances + connect retries, the status
+    // probe landed in the listener rebuild window and reported running:false.
+    let daemon = Daemon::launch(env!("CARGO_BIN_EXE_agent-buddy-daemon"), "emit-status");
+    let reader = daemon.connect();
+
+    for round in 0..10u32 {
+        let mut emit = Command::new(env!("CARGO_BIN_EXE_agent-buddy"));
+        emit.args([
+            "emit",
+            "--endpoint",
+            &daemon.endpoint,
+            "--session",
+            "race",
+            "--status",
+            "busy",
+        ]);
+        assert!(
+            emit.status().unwrap().success(),
+            "emit {round} must not fail"
+        );
+
+        let mut status = Command::new(env!("CARGO_BIN_EXE_agent-buddy"));
+        status.args([
+            "status",
+            "--endpoint",
+            &daemon.endpoint,
+            "--http-addr",
+            "127.0.0.1:0",
+            "--json",
+        ]);
+        let out = status.output().unwrap();
+        assert!(
+            out.status.success(),
+            "status {round} must exit 0: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            json["running"].as_bool(),
+            Some(true),
+            "status {round} must report running: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    assert_eq!(reader.query(Some("race"), WAIT).unwrap().sessions.len(), 1);
+}
+
+#[test]
 fn managed_only_producer_reconnects_after_initial_miss() {
     let name = "owned-reconnect";
     let (_, endpoint) = Daemon::location(name);
