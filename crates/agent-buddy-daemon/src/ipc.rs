@@ -559,39 +559,65 @@ async fn read_line_bounded<R: AsyncBufReadExt + Unpin>(
 pub async fn serve_ipc(
     endpoint: String,
     core: Arc<DaemonCore>,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
     #[cfg(windows)]
     {
-        use tokio::net::windows::named_pipe::{PipeMode, ServerOptions};
+        use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
+        use tokio::task::JoinSet;
 
-        let mut server = ServerOptions::new()
-            .first_pipe_instance(true)
-            .pipe_mode(PipeMode::Byte)
-            .max_instances(254)
-            .create(&endpoint)?;
+        // A single listening instance leaves a gap between `connect()` returning
+        // and the replacement being created, where a back-to-back client connect
+        // gets ERROR_PIPE_BUSY / NotFound -- exactly the emit -> status sequence
+        // seen in CI. Keep several instances listening concurrently: while one is
+        // rebuilding after an accept, the others still accept new clients.
+        const IDLE_INSTANCES: usize = 4;
+        fn new_instance(endpoint: &str, first: bool) -> io::Result<NamedPipeServer> {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .pipe_mode(PipeMode::Byte)
+                .max_instances(254)
+                .create(endpoint)
+        }
 
-        loop {
-            tokio::select! {
-                res = server.connect() => {
-                    res?;
-                    let client_pipe = server;
-                    // Immediately create the replacement pipe instance so N concurrent
-                    // clients can connect without ERROR_PIPE_BUSY.
-                    server = ServerOptions::new()
-                        .first_pipe_instance(false)
-                        .pipe_mode(PipeMode::Byte)
-                        .max_instances(254)
-                        .create(&endpoint)?;
-                    let core_clone = Arc::clone(&core);
-                    tokio::spawn(handle_client_stream(client_pipe, core_clone));
-                }
-                _ = shutdown.changed() => {
-                    if *shutdown.borrow() {
-                        break;
+        // The first instance claims the pipe name; the rest are idle spares.
+        let mut first = Some(new_instance(&endpoint, true)?);
+        let mut tasks: JoinSet<io::Result<()>> = JoinSet::new();
+        for index in 0..IDLE_INSTANCES {
+            let server = if index == 0 {
+                first.take().expect("first pipe instance is available once")
+            } else {
+                new_instance(&endpoint, false)?
+            };
+            let endpoint = endpoint.clone();
+            let core = Arc::clone(&core);
+            let mut shutdown = shutdown.clone();
+            tasks.spawn(async move {
+                let mut server = server;
+                loop {
+                    tokio::select! {
+                        res = server.connect() => {
+                            res?;
+                            let client_pipe = server;
+                            // Rebuild this instance's listening slot before serving
+                            // the accepted client, so the next connect has a spare.
+                            server = new_instance(&endpoint, false)?;
+                            let core_clone = Arc::clone(&core);
+                            tokio::spawn(handle_client_stream(client_pipe, core_clone));
+                        }
+                        _ = shutdown.changed() => {
+                            if *shutdown.borrow() {
+                                return Ok(());
+                            }
+                        }
                     }
                 }
-            }
+            });
+        }
+
+        // Drain the instance tasks. A failure in any of them stops the listener.
+        while let Some(result) = tasks.join_next().await {
+            result??;
         }
         Ok(())
     }

@@ -37,6 +37,15 @@ use agent_buddy_protocol::{
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const RECONNECT_COOLDOWN_MS: u64 = 2_000;
 
+/// Bounded attempts when opening an IPC transport. A Windows named-pipe listener
+/// is rebuilt after each accept, so a client that connects immediately after
+/// another (for example `emit`'s query followed by a `status` probe) can briefly
+/// observe `ERROR_PIPE_BUSY` / `NotFound` while no spare instance is listening.
+/// A few short retries close that window without blocking a genuinely absent
+/// daemon for long.
+const CONNECT_ATTEMPTS: u8 = 5;
+const CONNECT_RETRY_BACKOFF_MS: u64 = 3;
+
 /// Single-byte atomic fast-path state so both `BuddyClient::noop()` and a
 /// cooling-down disconnected client exit `emit_with`/`emit` on one relaxed load
 /// (`< 2 ns` on both x86_64 and Apple Silicon ARM64, avoiding `ldarb` barriers).
@@ -62,10 +71,76 @@ struct OsTransport {
 
 impl OsTransport {
     fn connect(endpoint: &str) -> std::io::Result<Self> {
-        let stream = ipckit::LocalFrameStream::connect(endpoint)
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let stream = ipckit::LocalFrameStream::connect(endpoint).map_err(map_connect_error)?;
         Ok(Self { stream })
     }
+}
+
+/// Preserve the meaningful `io::ErrorKind` from an ipckit connect failure so
+/// transient listener gaps can be classified and retried.
+fn map_connect_error(err: ipckit::IpcError) -> std::io::Error {
+    use ipckit::IpcError;
+    match err {
+        IpcError::Io(e) => e,
+        IpcError::NotFound(name) => std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("IPC endpoint not found: {name}"),
+        ),
+        IpcError::PermissionDenied(name) => std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("IPC endpoint permission denied: {name}"),
+        ),
+        IpcError::Timeout => {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "IPC connect timed out")
+        }
+        other => std::io::Error::other(other.to_string()),
+    }
+}
+
+/// A transient connect failure that is worth retrying: the pipe exists but all
+/// instances are busy, or the listener is between replacement instances.
+fn is_transient_connect_error(err: &std::io::Error) -> bool {
+    match err.kind() {
+        // ipckit maps ERROR_PIPE_BUSY exhaustion to TimedOut; a missing pipe or
+        // socket (ERROR_FILE_NOT_FOUND / ENOENT) means the listener is starting.
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::NotFound => return true,
+        _ => {}
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_PIPE_BUSY (231), ERROR_FILE_NOT_FOUND (2), ERROR_NO_DATA (232),
+        // when the raw code survives from the OS-level IpcError::Io variant.
+        matches!(err.raw_os_error(), Some(231 | 2 | 232))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Open the emit + sync transport pair with bounded short retries. A transient
+/// listener gap on either connection re-attempts the whole pair after a brief
+/// backoff, so the client never ends up half-connected. Non-transient errors
+/// (disabled endpoint, permission denied) fail immediately.
+fn connect_transport_pair(endpoint: &str) -> Option<(OsTransport, OsTransport)> {
+    for attempt in 0..CONNECT_ATTEMPTS {
+        let emit = match OsTransport::connect(endpoint) {
+            Ok(t) => Some(t),
+            Err(err) if is_transient_connect_error(&err) => None,
+            Err(_) => return None,
+        };
+        if let Some(emit) = emit {
+            match OsTransport::connect(endpoint) {
+                Ok(sync) => return Some((emit, sync)),
+                Err(err) if is_transient_connect_error(&err) => {}
+                Err(_) => return None,
+            }
+        }
+        if attempt + 1 < CONNECT_ATTEMPTS {
+            std::thread::sleep(Duration::from_millis(CONNECT_RETRY_BACKOFF_MS));
+        }
+    }
+    None
 }
 
 impl BuddyTransport for OsTransport {
@@ -176,17 +251,14 @@ impl BuddyClient {
             auto_ensure,
             in_flight: AtomicBool::new(false),
         });
-        match (
-            OsTransport::connect(&endpoint),
-            OsTransport::connect(&endpoint),
-        ) {
-            (Ok(emit_transport), Ok(sync_transport)) => Self::from_transports_with_reconnect(
+        match connect_transport_pair(&endpoint) {
+            Some((emit_transport, sync_transport)) => Self::from_transports_with_reconnect(
                 endpoint,
                 Box::new(emit_transport),
                 Box::new(sync_transport),
                 Some(reconnect),
             ),
-            _ => {
+            None => {
                 let client = Self {
                     state: Arc::new(AtomicU8::new(STATE_RETRY_READY)),
                     next_token: Arc::new(AtomicU64::new(1)),
@@ -314,16 +386,11 @@ impl BuddyClient {
             .name("agent-buddy-reconn".into())
             .spawn(move || {
                 let ep = &reconn_clone.endpoint;
-                let mut pair = match (OsTransport::connect(ep), OsTransport::connect(ep)) {
-                    (Ok(a), Ok(b)) => Some((a, b)),
-                    _ => None,
-                };
+                let mut pair = connect_transport_pair(ep);
                 if pair.is_none() && reconn_clone.auto_ensure {
                     try_spawn_guardian_daemon_silent(ep);
                     std::thread::sleep(Duration::from_millis(180));
-                    if let (Ok(a), Ok(b)) = (OsTransport::connect(ep), OsTransport::connect(ep)) {
-                        pair = Some((a, b));
-                    }
+                    pair = connect_transport_pair(ep);
                 }
                 let mut reconnected = false;
                 if let Some((emit_t, sync_t)) = pair {
@@ -1282,6 +1349,70 @@ mod tests {
         fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
             Ok(self.replies.pop_front())
         }
+    }
+
+    #[test]
+    fn transient_connect_errors_are_classified_for_retry() {
+        // ipckit maps Windows ERROR_PIPE_BUSY exhaustion to TimedOut.
+        assert!(is_transient_connect_error(&std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "named pipe busy"
+        )));
+        assert!(!is_transient_connect_error(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied"
+        )));
+        #[cfg(windows)]
+        {
+            assert!(is_transient_connect_error(
+                &std::io::Error::from_raw_os_error(231)
+            ));
+            assert!(is_transient_connect_error(
+                &std::io::Error::from_raw_os_error(2)
+            ));
+            assert!(!is_transient_connect_error(
+                &std::io::Error::from_raw_os_error(5)
+            ));
+        }
+        #[cfg(not(windows))]
+        assert!(is_transient_connect_error(&std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing socket"
+        )));
+    }
+
+    #[test]
+    fn connect_pair_retries_into_a_listener_that_starts_late() {
+        // A client attempted before the listener exists must connect once the
+        // listener comes online, within the bounded retry budget. This models
+        // the emit->status sequence landing in a pipe rebuild window.
+        let endpoint = if cfg!(windows) {
+            format!(r"\\.\pipe\agent-buddy-retry-test-{}", std::process::id())
+        } else {
+            let dir = std::env::temp_dir();
+            format!(
+                "{}/agent-buddy-retry-{}.sock",
+                dir.to_string_lossy().trim_end_matches('/'),
+                std::process::id()
+            )
+        };
+
+        let bind_endpoint = endpoint.clone();
+        let listener = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1));
+            let listener = ipckit::LocalFrameListener::bind(&bind_endpoint).expect("bind");
+            // Keep the listener alive while the client retries, then accept the
+            // two transports the pair opens.
+            let _emit = listener.accept_timeout(Duration::from_secs(2));
+            let _sync = listener.accept_timeout(Duration::from_secs(2));
+        });
+
+        let pair = connect_transport_pair(&endpoint);
+        assert!(
+            pair.is_some(),
+            "connect pair must succeed after a short retry"
+        );
+        listener.join().unwrap();
     }
 
     #[test]

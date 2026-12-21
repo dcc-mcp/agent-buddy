@@ -229,6 +229,50 @@ impl Drop for SocketDir {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn back_to_back_connections_survive_pipe_rebuild_window() {
+    // Reproduces the Windows CI sequence: an `emit` opens two connections
+    // (query + emit_sync), then `status` opens two more immediately. With a
+    // single listening pipe instance, a connect landing between accept() and
+    // replacement creation fails and `status` reports running:false. Several
+    // concurrent instances plus client-side retries must keep every connect
+    // alive and every ping answered.
+    #[cfg(windows)]
+    let ep = format!(r"\\.\pipe\buddy-race-{}", std::process::id());
+    #[cfg(not(windows))]
+    let directory = SocketDir::new();
+    #[cfg(not(windows))]
+    let ep = directory.0.join("s").display().to_string();
+    let core = DaemonCore::new(Arc::new(HeadlessRenderer::new()));
+    let (stop, rx) = watch::channel(false);
+    let server = tokio::spawn(serve_ipc(ep.clone(), core, rx));
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let probe = loop {
+        let c = BuddyClient::try_connect_to(&ep);
+        if c.is_connected() {
+            break c;
+        }
+        assert!(Instant::now() < deadline, "daemon never started listening");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert!(probe.ping(Duration::from_secs(1)).is_some());
+
+    // Hammer the listener with back-to-back one-shot connections, each opening
+    // an emit + sync pair exactly like a real CLI emit/status cycle.
+    for round in 0..40u32 {
+        let c = BuddyClient::try_connect_to(&ep);
+        assert!(c.is_connected(), "connect {round} landed in a rebuild gap");
+        assert!(
+            c.ping(Duration::from_secs(1)).is_some(),
+            "ping {round} was not answered"
+        );
+    }
+
+    stop.send(true).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ipc_query_drives_concurrent_personas_and_preserves_surviving_interaction() {
     #[cfg(windows)]
     let ep = format!(r"\\.\pipe\buddy-plan-{}", std::process::id());
