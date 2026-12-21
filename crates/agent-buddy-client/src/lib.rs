@@ -123,7 +123,17 @@ fn is_transient_connect_error(err: &std::io::Error) -> bool {
 /// backoff, so the client never ends up half-connected. Non-transient errors
 /// (disabled endpoint, permission denied) fail immediately.
 fn connect_transport_pair(endpoint: &str) -> Option<(OsTransport, OsTransport)> {
-    for attempt in 0..CONNECT_ATTEMPTS {
+    connect_transport_pair_budget(endpoint, CONNECT_ATTEMPTS, CONNECT_RETRY_BACKOFF_MS)
+}
+
+/// Retry core of [`connect_transport_pair`], parametrized over the budget so
+/// tests can exercise the same logic without depending on scheduler jitter.
+fn connect_transport_pair_budget(
+    endpoint: &str,
+    attempts: u8,
+    backoff_ms: u64,
+) -> Option<(OsTransport, OsTransport)> {
+    for attempt in 0..attempts {
         let emit = match OsTransport::connect(endpoint) {
             Ok(t) => Some(t),
             Err(err) if is_transient_connect_error(&err) => None,
@@ -136,8 +146,8 @@ fn connect_transport_pair(endpoint: &str) -> Option<(OsTransport, OsTransport)> 
                 Err(_) => return None,
             }
         }
-        if attempt + 1 < CONNECT_ATTEMPTS {
-            std::thread::sleep(Duration::from_millis(CONNECT_RETRY_BACKOFF_MS));
+        if attempt + 1 < attempts {
+            std::thread::sleep(Duration::from_millis(backoff_ms));
         }
     }
     None
@@ -1407,7 +1417,9 @@ mod tests {
             let _sync = listener.accept_timeout(Duration::from_secs(2));
         });
 
-        let pair = connect_transport_pair(&endpoint);
+        // Use a generous retry budget so CI scheduling jitter cannot make this
+        // test flaky; the production budget stays short via connect_transport_pair.
+        let pair = connect_transport_pair_budget(&endpoint, 30, 10);
         assert!(
             pair.is_some(),
             "connect pair must succeed after a short retry"

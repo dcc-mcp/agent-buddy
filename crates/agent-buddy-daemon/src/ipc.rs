@@ -624,6 +624,10 @@ pub async fn serve_ipc(
 
     #[cfg(not(windows))]
     {
+        // `watch::Receiver::changed` needs a mutable receiver. Bind locally so the
+        // Windows branch (which clones it into mutable per-instance receivers)
+        // does not trigger an unused_mut warning there.
+        let mut shutdown = shutdown;
         let listener = tokio::net::UnixListener::bind(&endpoint)?;
         loop {
             tokio::select! {
