@@ -18,6 +18,20 @@
 - **SDK coverage:** Node and C++ gained the previously missing typed helpers (`emitInteraction`, `focus`, `spotlight`, `express`, `say`); C++ also gained an `InteractionPhase` enum.
 - **Schemas:** [`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) and [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json) document both contracts. See [Build your own companion](docs/EXTENSIBILITY.md).
 
+## [0.3.11](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.10...v0.3.11) (2026-12-30)
+
+
+### Features
+
+* expose human handoff states and scenario feedback ([23e2ed0](https://github.com/dcc-mcp/agent-buddy/commit/23e2ed0e9e9f4fccff9800743240853fa7fede5c))
+* expose human handoff states and scenario feedback ([9204bd9](https://github.com/dcc-mcp/agent-buddy/commit/9204bd97a0fa4541f975942a1adae0549ef3ceda))
+
+
+### Bug Fixes
+
+* align SDK enums and keep locked studio manifest unchanged ([23ede42](https://github.com/dcc-mcp/agent-buddy/commit/23ede42d4b32de301b5e714f29cdcdfa7293fa1d))
+* tighten waiting status transitions and perch rendering ([e083579](https://github.com/dcc-mcp/agent-buddy/commit/e083579a5b82c267941d01f64f2f9c3659aa172e))
+
 ## [0.3.10](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.9...v0.3.10) (2026-12-21)
 
 
