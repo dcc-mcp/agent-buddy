@@ -112,7 +112,8 @@ impl DaemonCore {
                 .reducer
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.tick(now_ms());
+            // Use tick_for_query so any expired hide/yield lease is republished if quit is refused.
+            guard.tick_for_query(now_ms());
             if guard.has_active_work() {
                 return Err("active_work");
             }
@@ -265,17 +266,25 @@ impl DaemonCore {
             } => {
                 let start = Instant::now();
                 let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
-                {
+                let previous_user_hidden = {
                     let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+                    let prev = guard.user_hidden_state();
                     guard.set_user_hidden(token, ttl_ms, now_ms());
-                }
+                    prev
+                };
                 let budget = Duration::from_millis(timeout_ms.unwrap_or(250).clamp(1, 5_000));
                 let hidden = self
                     .renderer
                     .yield_overlay(None, budget.saturating_sub(start.elapsed()));
                 if !hidden {
-                    let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
-                    guard.clear_user_hidden(token, now_ms());
+                    let should_restore = {
+                        let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+                        guard.restore_user_hidden_state(previous_user_hidden);
+                        !guard.is_yielded()
+                    };
+                    if should_restore {
+                        self.renderer.restore_overlay();
+                    }
                 }
                 let ack = UserHideAck {
                     token,

@@ -1155,7 +1155,7 @@ pub(crate) fn wait_for_daemon_exit(
 }
 
 fn run_hide(json_output: bool) -> i32 {
-    let client = BuddyClient::try_connect();
+    let client = BuddyClient::try_connect_admin(resolve_endpoint());
     if !client.is_connected() {
         return print_control_result(
             json_output,
@@ -1169,9 +1169,10 @@ fn run_hide(json_output: bool) -> i32 {
         return print_control_result(
             json_output,
             json!({
-                "ok": false, "hidden": false, "error": "daemon did not confirm overlay hide"
+                "ok": false, "hidden": false,
+                "error": "timed out waiting for overlay hide confirmation; run `agent-buddy unhide` if the overlay became hidden"
             }),
-            "DCC Buddy could not hide the overlay.",
+            "DCC Buddy could not confirm overlay hide; run `agent-buddy unhide` if it became hidden.",
         );
     };
     if !ack.ok || !ack.hidden {
@@ -1208,29 +1209,55 @@ fn run_hide(json_output: bool) -> i32 {
 
 fn run_unhide(json_output: bool) -> i32 {
     let marker = user_hide_marker_path();
-    let Ok(raw) = fs::read_to_string(&marker) else {
-        return print_control_result(
-            json_output,
-            json!({
-                "ok": true, "hidden": false, "already_visible": true
-            }),
-            "DCC Buddy overlay is already visible.",
-        );
+    let client = BuddyClient::try_connect_admin(resolve_endpoint());
+    let token = match fs::read_to_string(&marker) {
+        Ok(raw) => {
+            let parsed = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("token").and_then(|t| t.as_u64()));
+            let Some(token) = parsed else {
+                let _ = fs::remove_file(&marker);
+                return print_control_result(
+                    json_output,
+                    json!({
+                        "ok": false, "hidden": true, "error": "hide state is invalid; restart the daemon to restore visibility"
+                    }),
+                    "DCC Buddy hide state is invalid.",
+                );
+            };
+            token
+        }
+        Err(_) => {
+            if !client.is_connected() {
+                return print_control_result(
+                    json_output,
+                    json!({
+                        "ok": true, "hidden": false, "already_visible": true
+                    }),
+                    "DCC Buddy overlay is already visible.",
+                );
+            }
+            // Also recover if a previous Hide timed out after the daemon applied it.
+            match client.unhide_overlay(0, Duration::from_millis(500)) {
+                Some(ack) if ack.ok && !ack.hidden => {
+                    return print_control_result(
+                        json_output,
+                        json!({"ok": true, "hidden": false}),
+                        "DCC Buddy overlay is visible.",
+                    );
+                }
+                _ => {
+                    return print_control_result(
+                        json_output,
+                        json!({
+                            "ok": false, "hidden": true, "error": "daemon did not confirm overlay restore"
+                        }),
+                        "DCC Buddy could not restore the overlay.",
+                    );
+                }
+            }
+        }
     };
-    let token = serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|v| v.get("token").and_then(|t| t.as_u64()));
-    let Some(token) = token else {
-        let _ = fs::remove_file(&marker);
-        return print_control_result(
-            json_output,
-            json!({
-                "ok": false, "hidden": true, "error": "hide state is invalid; restart the daemon to restore visibility"
-            }),
-            "DCC Buddy hide state is invalid.",
-        );
-    };
-    let client = BuddyClient::try_connect();
     if !client.is_connected() {
         return print_control_result(
             json_output,
@@ -1262,7 +1289,7 @@ fn run_unhide(json_output: bool) -> i32 {
 
 fn run_quit(json_output: bool) -> i32 {
     let endpoint = resolve_endpoint();
-    let client = BuddyClient::try_connect_to(endpoint.clone());
+    let client = BuddyClient::try_connect_admin(endpoint.clone());
     if !client.is_connected() {
         return print_control_result(
             json_output,
@@ -1297,9 +1324,10 @@ fn run_quit(json_output: bool) -> i32 {
         return print_control_result(
             json_output,
             json!({
-                "ok": false, "stopped": false, "error": "daemon did not accept graceful quit"
+                "ok": false, "stopped": false,
+                "error": "running agent-buddy-daemon did not accept the graceful quit request (it may predate this CLI); stop or restart it manually and retry"
             }),
-            "DCC Buddy did not accept a graceful quit request.",
+            "The running DCC Buddy daemon did not accept graceful quit (it may predate this CLI). Stop or restart it manually, then retry.",
         );
     };
     if !quit_ack.ok {
@@ -1328,7 +1356,7 @@ fn run_quit(json_output: bool) -> i32 {
     } else {
         probe_daemon(&endpoint).map(|p| p.pid).unwrap_or(0)
     };
-    match wait_for_daemon_exit(pid, &endpoint, Duration::from_millis(2_000)) {
+    match wait_for_daemon_exit(pid, &endpoint, Duration::from_millis(5_000)) {
         Ok(()) => print_control_result(
             json_output,
             json!({"ok": true, "stopped": true}),

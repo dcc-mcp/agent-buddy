@@ -796,7 +796,7 @@ pub(crate) fn replace_pair_with_rollback(
 
 fn stop_daemon_before_update() -> Result<bool, String> {
     let endpoint = resolve_endpoint();
-    let client = BuddyClient::try_connect_to(endpoint.clone());
+    let client = BuddyClient::try_connect_admin(endpoint.clone());
     if !client.is_connected() {
         return Ok(false);
     }
@@ -812,7 +812,10 @@ fn stop_daemon_before_update() -> Result<bool, String> {
         );
     }
     let Some(quit_ack) = client.quit_if_idle(Duration::from_millis(1_500)) else {
-        return Err("agent-buddy-daemon did not accept graceful shutdown before update".into());
+        return Err(
+            "running agent-buddy-daemon did not accept the graceful shutdown request before update (it may predate this CLI); stop or restart that daemon manually and retry"
+                .to_owned(),
+        );
     };
     if !quit_ack.ok {
         return match quit_ack.reason.as_deref() {
@@ -828,7 +831,8 @@ fn stop_daemon_before_update() -> Result<bool, String> {
     } else {
         crate::probe_daemon(&endpoint).map(|p| p.pid).unwrap_or(0)
     };
-    crate::wait_for_daemon_exit(pid, &endpoint, Duration::from_millis(2_000)).map_err(|_| {
+    // Allow headroom for the guardian's 2s health-check loop to observe child exit.
+    crate::wait_for_daemon_exit(pid, &endpoint, Duration::from_millis(5_000)).map_err(|_| {
         "agent-buddy-daemon did not exit within the graceful shutdown window".to_owned()
     })?;
     Ok(true)

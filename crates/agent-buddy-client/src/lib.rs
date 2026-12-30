@@ -250,6 +250,13 @@ impl BuddyClient {
         Self::connect_with_policy(agent_buddy_protocol::expand_tilde(&endpoint.into()), false)
     }
 
+    /// Connects to a specific IPC endpoint for administrative control (`hide`,
+    /// `unhide`, `quit`, update preflight) without treating `AGENT_BUDDY_DISABLE`
+    /// telemetry suppression as process absence.
+    pub fn try_connect_admin(endpoint: impl Into<String>) -> Self {
+        Self::connect_with_policy(agent_buddy_protocol::expand_tilde(&endpoint.into()), false)
+    }
+
     fn connect_with_policy(endpoint: String, auto_ensure: bool) -> Self {
         // The observer HTTP address is not an IPC path. Don't retry or launch
         // a guardian for a misconfigured URL that the daemon itself rejects.

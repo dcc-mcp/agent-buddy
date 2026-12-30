@@ -559,6 +559,17 @@ impl BuddyReducer {
         self.user_hidden.is_some()
     }
 
+    pub(crate) fn user_hidden_state(&self) -> Option<(u64, u64)> {
+        self.user_hidden
+    }
+
+    pub(crate) fn restore_user_hidden_state(&mut self, state: Option<(u64, u64)>) {
+        if self.user_hidden != state {
+            self.user_hidden = state;
+            self.seq = self.seq.saturating_add(1);
+        }
+    }
+
     /// True when any visible or queued (stagger-pending) session has active work
     /// or an open interaction.
     pub fn has_active_work(&self) -> bool {
