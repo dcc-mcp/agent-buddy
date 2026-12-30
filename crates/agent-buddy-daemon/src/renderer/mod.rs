@@ -2266,6 +2266,9 @@ impl NativeOverlayRenderer {
 
         let (x, y, space, latch_anchor) = if let Some((px, py, sp)) = explicit_point {
             (px, py, sp, None)
+        } else if stay_perched && status == BuddyStatus::Waiting {
+            // Waiting companions return to the top perch even for non-Lead specialists.
+            (0.90, 0.08, SwarmCursorSpace::WindowNormalized, None)
         } else if is_sub {
             // Helper sub-agents without their own work point gather around their parent's live
             // work point (`x = NaN` follow sentinel, `y` = orbit slot) instead of lining up in
@@ -2286,7 +2289,8 @@ impl NativeOverlayRenderer {
             (f64::NAN, 0.0, SwarmCursorSpace::WindowNormalized, None)
         };
 
-        let silent_rpc_only = session.active_interaction.is_none()
+        let silent_rpc_only = status != BuddyStatus::Waiting
+            && session.active_interaction.is_none()
             && session.expression.is_none()
             && session
                 .detail
@@ -5419,6 +5423,44 @@ mod tests {
             "the older lead's cue must not be discarded by the work election"
         );
         assert_eq!(desktop.bubble.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn waiting_specialist_perches_and_ignores_retained_polling_detail() {
+        let session = SessionSnapshot {
+            session: "code-1".into(),
+            role: BuddyRole::Code,
+            parent: None,
+            label: "Code".into(),
+            dcc_type: Some("blender".into()),
+            status: BuddyStatus::Waiting,
+            detail: Some("get_state".into()),
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: None,
+            target: Some(TargetRef {
+                hwnd: Some(42),
+                element_ref: Some("btn".into()),
+                rect: Some(ScreenRect {
+                    x: 100.0,
+                    y: 200.0,
+                    width: 80.0,
+                    height: 30.0,
+                }),
+                coord_space: Some(CoordSpace::ScreenPhysical),
+                ..TargetRef::default()
+            }),
+            spawned_at_ms: 0,
+            updated_at_ms: 100,
+        };
+        let event = NativeOverlayRenderer::session_to_cursor_event(&session, 100);
+        assert!(event.x.is_finite() && event.y.is_finite());
+        assert_eq!((event.x, event.y), (0.90, 0.08));
+        assert_eq!(event.mood, Some(SwarmGoopMood::Shy));
+        assert_eq!(event.verb.as_deref(), Some("Waiting for your input"));
+        assert!(event.signal.is_some());
     }
 }
 

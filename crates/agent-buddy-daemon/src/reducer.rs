@@ -952,6 +952,9 @@ impl BuddyReducer {
                             progress,
                             ..
                         } => {
+                            if status == BuddyStatus::Waiting {
+                                rec.snapshot.active_interaction = None;
+                            }
                             if owner.is_some()
                                 && matches!(
                                     status,
@@ -1238,7 +1241,8 @@ fn accepts_status(current: BuddyStatus, incoming: BuddyStatus, owner: Owner) -> 
         BuddyStatus::Search => current != BuddyStatus::Busy,
         BuddyStatus::Waiting => matches!(
             current,
-            BuddyStatus::Busy
+            BuddyStatus::Idle
+                | BuddyStatus::Busy
                 | BuddyStatus::Search
                 | BuddyStatus::Capture
                 | BuddyStatus::Waiting
@@ -2533,5 +2537,101 @@ mod tests {
                 .all(|entry| !matches!(entry.event, BuddyEvent::Express { .. })),
             "expressive cue must not pollute v2 query history"
         );
+    }
+
+    #[test]
+    fn waiting_accepts_idle_and_clears_active_interaction() {
+        use agent_buddy_protocol::{InteractionKind, InteractionPhase, ScreenPoint, TargetRef};
+
+        let mut r = BuddyReducer::default();
+        r.apply_event(
+            BuddyEvent::SessionStart {
+                session: "s".into(),
+                role: BuddyRole::Lead,
+                label: "Lead".into(),
+                parent: None,
+                dcc_type: None,
+                target: None,
+            },
+            10,
+        );
+        // Idle session can enter Waiting directly.
+        r.apply_event(
+            BuddyEvent::Status {
+                session: "s".into(),
+                status: BuddyStatus::Waiting,
+                detail: Some("Waiting for human".into()),
+                progress: None,
+                target: None,
+            },
+            20,
+        );
+        assert_eq!(
+            r.snapshot(20, None).sessions[0].status,
+            BuddyStatus::Waiting
+        );
+
+        // Owned and detached Waiting updates clear any prior active interaction.
+        for owner in [None, Some(1u64)] {
+            let mut r = BuddyReducer::default();
+            r.reduce(
+                BuddyEvent::SessionStart {
+                    session: "s".into(),
+                    role: BuddyRole::Lead,
+                    label: "Lead".into(),
+                    parent: None,
+                    dcc_type: None,
+                    target: None,
+                },
+                owner,
+                10,
+            );
+            r.reduce(
+                BuddyEvent::Status {
+                    session: "s".into(),
+                    status: BuddyStatus::Busy,
+                    detail: None,
+                    progress: None,
+                    target: None,
+                },
+                owner,
+                20,
+            );
+            r.reduce(
+                BuddyEvent::Interaction {
+                    session: "s".into(),
+                    kind: InteractionKind::Drag {
+                        from: ScreenPoint { x: 0.1, y: 0.1 },
+                        to: ScreenPoint { x: 0.5, y: 0.5 },
+                    },
+                    target: TargetRef::default(),
+                    phase: InteractionPhase::Begin,
+                },
+                owner,
+                30,
+            );
+            assert!(
+                r.snapshot(30, None).sessions[0]
+                    .active_interaction
+                    .is_some()
+            );
+            r.reduce(
+                BuddyEvent::Status {
+                    session: "s".into(),
+                    status: BuddyStatus::Waiting,
+                    detail: None,
+                    progress: None,
+                    target: None,
+                },
+                owner,
+                40,
+            );
+            let snap = &r.snapshot(40, None).sessions[0];
+            assert_eq!(snap.status, BuddyStatus::Waiting);
+            assert!(
+                snap.active_interaction.is_none(),
+                "Waiting must clear prior active_interaction for owner={owner:?}"
+            );
+        }
     }
 }
