@@ -72,7 +72,7 @@ jobs:
 
   verify:
     needs: [resolve]
-    if: needs.resolve.outputs.should_release == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.should_release == 'true' }}
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
@@ -82,7 +82,7 @@ jobs:
   portable-sdks:
     name: Package installable Python and Node SDKs
     needs: [resolve]
-    if: needs.resolve.outputs.should_release == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -119,7 +119,7 @@ jobs:
   build-targets:
     name: Build (${{ matrix.target }})
     needs: [resolve]
-    if: needs.resolve.outputs.should_release == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.should_release == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -186,7 +186,7 @@ jobs:
   macos-universal2:
     name: Build macOS universal2 sidecar
     needs: [resolve, build-targets]
-    if: needs.resolve.outputs.should_release == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.build-targets.result == 'success' && needs.resolve.outputs.should_release == 'true' }}
     runs-on: macos-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -215,7 +215,7 @@ jobs:
   crates-publish:
     name: Publish SDK & Daemon to crates.io
     needs: [resolve, verify, release-artifacts]
-    if: needs.resolve.outputs.should_release == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.verify.result == 'success' && needs.release-artifacts.result == 'success' && needs.resolve.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     env:
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
@@ -270,7 +270,7 @@ jobs:
   pypi:
     name: Publish Python SDK via PyPI Trusted Publishing
     # Enable ONLY after the owning organization verifies the package and registers this publisher.
-    if: needs.resolve.outputs.should_release == 'true' && github.repository == 'dcc-mcp/agent-buddy' && vars.PYPI_TRUSTED_PUBLISHING == 'true' && (needs.resolve.outputs.from_release_please == 'true' || (github.ref_type == 'tag' && (!inputs.tag || inputs.tag == github.ref_name)))
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.portable-sdks.result == 'success' && needs.publish.result == 'success' && needs.resolve.outputs.should_release == 'true' && github.repository == 'dcc-mcp/agent-buddy' && vars.PYPI_TRUSTED_PUBLISHING == 'true' && (needs.resolve.outputs.from_release_please == 'true' || (github.ref_type == 'tag' && (!inputs.tag || inputs.tag == github.ref_name))) }}
     needs: [resolve, portable-sdks, publish]
     runs-on: ubuntu-latest
     environment: pypi
@@ -294,7 +294,7 @@ jobs:
   release-artifacts:
     name: Verify the complete draft artifact set
     needs: [resolve, macos-universal2, portable-sdks]
-    if: needs.resolve.outputs.should_release == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.macos-universal2.result == 'success' && needs.portable-sdks.result == 'success' && needs.resolve.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -334,7 +334,7 @@ jobs:
   publish:
     name: Checksums, Minisign & GitHub Release
     needs: [resolve, release-artifacts]
-    if: needs.resolve.outputs.should_release == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.release-artifacts.result == 'success' && needs.resolve.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
