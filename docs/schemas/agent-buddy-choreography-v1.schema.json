@@ -121,7 +121,7 @@
         "dcc_type": { "type": "string" },
         "status": {
           "type": "string",
-          "enum": ["idle", "capture", "search", "busy", "connecting", "done", "failed"]
+          "enum": ["idle", "capture", "search", "busy", "waiting", "connecting", "done", "failed"]
         },
         "detail": { "type": "string" },
         "progress": { "type": "number", "minimum": 0, "maximum": 1 },
@@ -157,7 +157,13 @@
             "read",
             "oops",
             "stretch",
-            "yawn"
+            "yawn",
+            "takeover",
+            "queue",
+            "capture",
+            "verify",
+            "pause",
+            "resume"
           ]
         },
         "text": {

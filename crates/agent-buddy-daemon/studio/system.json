@@ -277,7 +277,6 @@
     "capture": "look",
     "search": "look",
     "busy": "work",
-    "waiting": "look",
     "connecting": "look",
     "done": "happy",
     "failed": "warn"

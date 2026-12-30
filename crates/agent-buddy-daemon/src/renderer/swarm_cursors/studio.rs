@@ -370,7 +370,11 @@ mod tests {
                         role.as_str()
                     }
                 );
-                let art = design["statusArt"][status.as_str()].as_str().unwrap();
+                let art = if status == BuddyStatus::Waiting {
+                    "look"
+                } else {
+                    design["statusArt"][status.as_str()].as_str().unwrap()
+                };
                 let expected: SwarmGoopMood = serde_json::from_value(art.into()).unwrap();
                 assert!(std::ptr::eq(
                     pack.frame(event.mood.unwrap()).unwrap(),

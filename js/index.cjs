@@ -17,9 +17,9 @@ function tags(...values) {
   return Object.freeze(Object.fromEntries(values.map(v => [v.toUpperCase(), v])));
 }
 const BuddyRole = tags("lead", "model", "rig", "skin", "anim", "param", "lookdev", "code");
-const BuddyStatus = tags("idle", "capture", "search", "busy", "connecting", "done", "failed");
+const BuddyStatus = tags("idle", "capture", "search", "busy", "waiting", "connecting", "done", "failed");
 const OravPhase = tags("observe", "reflect", "act", "verify");
-const BuddyGesture = tags("wave", "nod", "shake", "jump", "spin", "bow", "cheer", "think", "love", "shrug", "sleep", "wake", "attention", "run", "dash", "brake", "search", "code", "click", "delete", "clean", "tweak", "keyframe", "build", "read", "oops", "stretch", "yawn");
+const BuddyGesture = tags("wave", "nod", "shake", "jump", "spin", "bow", "cheer", "think", "love", "shrug", "sleep", "wake", "attention", "run", "dash", "brake", "search", "code", "click", "delete", "clean", "tweak", "keyframe", "build", "read", "oops", "stretch", "yawn", "takeover", "queue", "capture", "verify", "pause", "resume");
 const SEMANTIC_ACTIONS = Object.freeze({
   "search": "search",
   "web_search": "search",
@@ -52,6 +52,18 @@ const SEMANTIC_ACTIONS = Object.freeze({
   "download": "dash",
   "handoff": "dash",
   "transfer": "dash",
+  "takeover": "takeover",
+  "human_takeover": "takeover",
+  "human_control": "takeover",
+  "queue": "queue",
+  "queued": "queue",
+  "capture": "capture",
+  "screenshot": "capture",
+  "verify": "verify",
+  "readback": "verify",
+  "pause": "pause",
+  "paused": "pause",
+  "resume_work": "resume",
   "slow_down": "brake",
   "settle": "brake",
   "wait": "brake",
@@ -91,7 +103,7 @@ const SEMANTIC_ACTIONS = Object.freeze({
   "rest": "sleep",
   "sleep": "sleep",
   "wake": "wake",
-  "resume": "wake",
+  "resume": "resume",
   "stretch": "stretch",
   "warmup": "stretch",
   "yawn": "yawn",
