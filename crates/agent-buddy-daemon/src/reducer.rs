@@ -190,6 +190,7 @@ impl SessionRecord {
             BuddyStatus::Busy
                 | BuddyStatus::Capture
                 | BuddyStatus::Search
+                | BuddyStatus::Waiting
                 | BuddyStatus::Connecting
         );
         (
@@ -753,8 +754,10 @@ impl BuddyReducer {
                 // Even owned connections may remain alive indefinitely. Only another
                 // marked status renews the presentation lease, never a cue or a ping.
                 if let Some(tool) = rec.active_tool
-                    && (!matches!(rec.snapshot.status, BuddyStatus::Busy | BuddyStatus::Search)
-                        || now_ms >= tool.expires_at_ms)
+                    && (!matches!(
+                        rec.snapshot.status,
+                        BuddyStatus::Busy | BuddyStatus::Search | BuddyStatus::Waiting
+                    ) || now_ms >= tool.expires_at_ms)
                 {
                     rec.active_tool = None;
                     changed = true;
@@ -966,7 +969,10 @@ impl BuddyReducer {
                                 }
                             }
                             apply_status_update(rec, status, detail, progress, now_ms, &config);
-                            if matches!(status, BuddyStatus::Busy | BuddyStatus::Search) {
+                            if matches!(
+                                status,
+                                BuddyStatus::Busy | BuddyStatus::Search | BuddyStatus::Waiting
+                            ) {
                                 // Spawn staggering can move the status clock forward. It
                                 // cannot extend a producer's actual tool attribution.
                                 rec.active_tool = tool_kind.map(|kind| ActiveTool {
@@ -1230,6 +1236,14 @@ fn accepts_status(current: BuddyStatus, incoming: BuddyStatus, owner: Owner) -> 
         BuddyStatus::Idle => owner.is_some() || current == BuddyStatus::Idle,
         BuddyStatus::Done => current != BuddyStatus::Failed,
         BuddyStatus::Search => current != BuddyStatus::Busy,
+        BuddyStatus::Waiting => matches!(
+            current,
+            BuddyStatus::Busy
+                | BuddyStatus::Search
+                | BuddyStatus::Capture
+                | BuddyStatus::Waiting
+                | BuddyStatus::Connecting
+        ),
         _ => true,
     }
 }

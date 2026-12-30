@@ -48,6 +48,7 @@ impl BodyForm {
         let pose = match (session.status, session.orav_phase) {
             (BuddyStatus::Failed, _) => Pose::Failed,
             (Done, _) => Success,
+            (BuddyStatus::Waiting, _) => Pose::Waiting,
             (Connecting, _) => Waiting,
             (Capture, _) => Searching,
             (_, Some(OravPhase::Verify)) => match session.orav_ok {

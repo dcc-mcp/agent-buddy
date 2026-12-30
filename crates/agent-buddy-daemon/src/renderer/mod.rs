@@ -205,6 +205,13 @@ pub struct BannerColor {
 
 pub const SHARED_CURSOR_ACCENT: BannerColor = color_from_token(theme_tokens::CURSOR_ACCENT);
 
+/// Artwork semantic colors used by the target frame. The frame follows the
+/// current scenario, while the companion body keeps its role palette.
+pub const FRAME_SIGNAL_RGB: (u8, u8, u8) = (0x16, 0xB9, 0xE6);
+pub const FRAME_SUCCESS_RGB: (u8, u8, u8) = (0x04, 0x72, 0x5B);
+pub const FRAME_WARNING_RGB: (u8, u8, u8) = (0xE9, 0xAD, 0x55);
+pub const FRAME_DANGER_RGB: (u8, u8, u8) = (0xE5, 0x65, 0x50);
+
 const fn color_from_token((red, green, blue): (u8, u8, u8)) -> BannerColor {
     BannerColor { red, green, blue }
 }
@@ -2052,7 +2059,10 @@ impl NativeOverlayRenderer {
         let stay_perched = session.active_interaction.is_none()
             && (matches!(
                 status,
-                BuddyStatus::Capture | BuddyStatus::Done | BuddyStatus::Failed
+                BuddyStatus::Capture
+                    | BuddyStatus::Waiting
+                    | BuddyStatus::Done
+                    | BuddyStatus::Failed
             ) || waiting_for_result);
         let element_rect_resolved =
             session
@@ -2292,6 +2302,7 @@ impl NativeOverlayRenderer {
                 BuddyStatus::Idle => SwarmGoopMood::Idle,
                 BuddyStatus::Capture | BuddyStatus::Search => SwarmGoopMood::Look,
                 BuddyStatus::Busy => SwarmGoopMood::Work,
+                BuddyStatus::Waiting => SwarmGoopMood::Shy,
                 BuddyStatus::Connecting => SwarmGoopMood::Shy,
                 BuddyStatus::Done => SwarmGoopMood::Happy,
                 BuddyStatus::Failed => SwarmGoopMood::Warn,
@@ -2591,6 +2602,20 @@ impl NativeOverlayRenderer {
                     None,
                     None,
                 ),
+                (BuddyStatus::Waiting, _) => (
+                    // Human takeover is a safe pause. Keep the companion at the top
+                    // perch and show an explicit wait impression without implying input.
+                    SwarmCursorTool::Pointer,
+                    SwarmCursorEffect::None,
+                    Some(agent_buddy_protocol::skin::SwarmSignalSlot {
+                        impression: agent_buddy_protocol::skin::SwarmCursorImpression::Wait,
+                        badge: Some("Human control".to_owned()),
+                        ..Default::default()
+                    }),
+                    Vec::new(),
+                    None,
+                    None,
+                ),
                 (BuddyStatus::Done, _) => (
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
@@ -2731,6 +2756,8 @@ impl NativeOverlayRenderer {
                 }
                 .to_owned(),
             )
+        } else if status == BuddyStatus::Waiting {
+            Some("Waiting for your input".to_owned())
         } else if status == BuddyStatus::Done {
             Some("Completed".to_owned())
         } else if status == BuddyStatus::Failed {

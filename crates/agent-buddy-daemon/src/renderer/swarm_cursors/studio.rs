@@ -267,8 +267,10 @@ pub(super) fn gesture_pose(
         Oops | Shake => Warn,
         _ if phase < 0.14 => Look,
         Wave | Cheer | Love | Jump | Spin | Wake | Nod => Happy,
-        Code | Click | Tweak | Keyframe | Build | Clean | Delete | Run | Dash => Work,
-        Search | Think | Read | Attention | Shrug | Brake | Stretch | Bow => Look,
+        Code | Click | Tweak | Keyframe | Build | Clean | Delete | Run | Dash | Queue => Work,
+        Search | Think | Read | Attention | Shrug | Brake | Stretch | Bow | Takeover | Capture
+        | Verify | Pause => Look,
+        Resume => Happy,
     }
 }
 

@@ -37,7 +37,7 @@ TOOLS = [
     },
     {
         "name": "buddy_status",
-        "description": "Truth channel: set the session status (busy/search/done/failed/idle). Start and end every task with it.",
+        "description": "Truth channel: set the session status (busy/search/waiting/done/failed/idle). Use waiting while a human controls the pointer or keyboard.",
         "inputSchema": {
             "type": "object",
             "properties": {

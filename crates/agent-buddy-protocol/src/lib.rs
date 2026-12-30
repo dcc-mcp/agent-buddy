@@ -216,7 +216,7 @@ pub fn expand_tilde(path: &str) -> String {
     expanded
 }
 
-/// Seven core companion statuses defined by RFC-0002 §3.1.
+/// Core companion statuses defined by RFC-0002 §3.1 plus human handoff.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuddyStatus {
@@ -225,25 +225,28 @@ pub enum BuddyStatus {
     Capture,
     Search,
     Busy,
+    /// Agent input is paused while a human has the pointer or keyboard.
+    Waiting,
     Connecting,
     Done,
     Failed,
 }
 
 impl BuddyStatus {
-    /// All 7 canonical statuses in ascending priority order.
-    pub const ALL: [Self; 7] = [
+    /// All canonical statuses in ascending priority order.
+    pub const ALL: [Self; 8] = [
         Self::Idle,
         Self::Done,
         Self::Search,
         Self::Busy,
+        Self::Waiting,
         Self::Capture,
         Self::Connecting,
         Self::Failed,
     ];
 
-    /// Numeric priority enforced by the RFC-0002 reducer:
-    /// `Failed (6) > Connecting (5) > Capture (4) > Busy (3) > Search (2) > Done (1) > Idle (0)`.
+    /// Numeric priority used by the reducer:
+    /// `Failed > Connecting > Capture > Waiting > Busy > Search > Done > Idle`.
     #[must_use]
     pub const fn priority(self) -> u8 {
         match self {
@@ -251,9 +254,10 @@ impl BuddyStatus {
             Self::Done => 1,
             Self::Search => 2,
             Self::Busy => 3,
-            Self::Capture => 4,
-            Self::Connecting => 5,
-            Self::Failed => 6,
+            Self::Waiting => 4,
+            Self::Capture => 5,
+            Self::Connecting => 6,
+            Self::Failed => 7,
         }
     }
 
@@ -264,6 +268,7 @@ impl BuddyStatus {
             Self::Capture => "capture",
             Self::Search => "search",
             Self::Busy => "busy",
+            Self::Waiting => "waiting",
             Self::Connecting => "connecting",
             Self::Done => "done",
             Self::Failed => "failed",
@@ -278,6 +283,7 @@ impl BuddyStatus {
             "capture",
             "search",
             "busy",
+            "waiting",
             "connecting",
             "done",
             "failed",
@@ -294,6 +300,7 @@ impl std::str::FromStr for BuddyStatus {
             "capture" => Ok(Self::Capture),
             "search" => Ok(Self::Search),
             "busy" => Ok(Self::Busy),
+            "waiting" => Ok(Self::Waiting),
             "connecting" => Ok(Self::Connecting),
             "done" => Ok(Self::Done),
             "failed" => Ok(Self::Failed),
@@ -439,11 +446,23 @@ pub enum BuddyGesture {
     Stretch,
     /// Wide yawn before resting.
     Yawn,
+    /// Step aside and raise a hand when control has moved to a human.
+    Takeover,
+    /// Stack a small queue of pending work items.
+    Queue,
+    /// Sweep a camera / scan beam across a target.
+    Capture,
+    /// Hold a magnifier over a read-back result.
+    Verify,
+    /// Pause with open palms while waiting for a safe continuation.
+    Pause,
+    /// Return from a pause and invite the next agent turn.
+    Resume,
 }
 
 impl BuddyGesture {
     /// All canonical gestures in declaration order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 34] = [
         Self::Wave,
         Self::Nod,
         Self::Shake,
@@ -472,6 +491,12 @@ impl BuddyGesture {
         Self::Oops,
         Self::Stretch,
         Self::Yawn,
+        Self::Takeover,
+        Self::Queue,
+        Self::Capture,
+        Self::Verify,
+        Self::Pause,
+        Self::Resume,
     ];
 
     /// Canonical wire name for this gesture.
@@ -506,6 +531,12 @@ impl BuddyGesture {
             Self::Oops => "oops",
             Self::Stretch => "stretch",
             Self::Yawn => "yawn",
+            Self::Takeover => "takeover",
+            Self::Queue => "queue",
+            Self::Capture => "capture",
+            Self::Verify => "verify",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
         }
     }
 
@@ -541,6 +572,12 @@ impl BuddyGesture {
             "oops",
             "stretch",
             "yawn",
+            "takeover",
+            "queue",
+            "capture",
+            "verify",
+            "pause",
+            "resume",
         ]
     }
 
@@ -584,6 +621,12 @@ impl std::str::FromStr for BuddyGesture {
             "oops" => Ok(Self::Oops),
             "stretch" => Ok(Self::Stretch),
             "yawn" => Ok(Self::Yawn),
+            "takeover" => Ok(Self::Takeover),
+            "queue" => Ok(Self::Queue),
+            "capture" => Ok(Self::Capture),
+            "verify" => Ok(Self::Verify),
+            "pause" => Ok(Self::Pause),
+            "resume" => Ok(Self::Resume),
             other => Err(format!(
                 "unknown BuddyGesture: {other}; valid values: {}",
                 Self::value_names().join(", ")
@@ -626,6 +669,18 @@ pub const SEMANTIC_ACTIONS: &[(&str, BuddyGesture)] = &[
     ("download", BuddyGesture::Dash),
     ("handoff", BuddyGesture::Dash),
     ("transfer", BuddyGesture::Dash),
+    ("takeover", BuddyGesture::Takeover),
+    ("human_takeover", BuddyGesture::Takeover),
+    ("human_control", BuddyGesture::Takeover),
+    ("queue", BuddyGesture::Queue),
+    ("queued", BuddyGesture::Queue),
+    ("capture", BuddyGesture::Capture),
+    ("screenshot", BuddyGesture::Capture),
+    ("verify", BuddyGesture::Verify),
+    ("readback", BuddyGesture::Verify),
+    ("pause", BuddyGesture::Pause),
+    ("paused", BuddyGesture::Pause),
+    ("resume_work", BuddyGesture::Resume),
     ("slow_down", BuddyGesture::Brake),
     ("settle", BuddyGesture::Brake),
     ("wait", BuddyGesture::Brake),
@@ -665,7 +720,7 @@ pub const SEMANTIC_ACTIONS: &[(&str, BuddyGesture)] = &[
     ("rest", BuddyGesture::Sleep),
     ("sleep", BuddyGesture::Sleep),
     ("wake", BuddyGesture::Wake),
-    ("resume", BuddyGesture::Wake),
+    ("resume", BuddyGesture::Resume),
     ("stretch", BuddyGesture::Stretch),
     ("warmup", BuddyGesture::Stretch),
     ("yawn", BuddyGesture::Yawn),
@@ -1283,6 +1338,7 @@ mod tests {
             BuddyStatus::Failed,
             BuddyStatus::Connecting,
             BuddyStatus::Capture,
+            BuddyStatus::Waiting,
             BuddyStatus::Busy,
             BuddyStatus::Search,
             BuddyStatus::Done,
