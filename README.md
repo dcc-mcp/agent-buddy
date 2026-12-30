@@ -55,6 +55,14 @@ agent-buddy --output json` to inspect the package. If the CLI supports
 `components check-update`, use it to compare with the latest release before
 authorizing `dccmcp components ensure agent-buddy --yes`.
 
+## Windows companion lifecycle
+
+Use `agent-buddy hide` to hide the overlay while leaving background work
+running, `agent-buddy unhide` to restore it, and `agent-buddy quit` to request a
+graceful idle shutdown. Quit refuses while active work is present. Updates stop
+an idle daemon gracefully before replacing binaries and report the result in
+`update apply --json`. See [the lifecycle contract](docs/design/windows-companion-lifecycle.md).
+
 
 ## Start here
 

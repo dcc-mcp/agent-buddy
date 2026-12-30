@@ -7,6 +7,7 @@ pub mod reducer;
 pub mod renderer;
 pub mod update;
 
+use std::fs;
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 use std::time::Duration;
@@ -305,6 +306,9 @@ pub enum CliCommand {
     Ensure(EnsureOptions),
     Status(StatusOptions),
     Emit(EmitOptions),
+    Hide,
+    Unhide,
+    Quit,
     Skin(SkinOptions),
     Update(update::UpdateOptions),
 }
@@ -398,7 +402,8 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(
         "-V" | "--version" => return Ok(CliCommand::Version),
         "-h" | "--help" | "help" => return Ok(CliCommand::Help),
         "manifest" => return Ok(CliCommand::Manifest),
-        "daemon" | "ensure" | "status" | "emit" | "skin" | "update" => (first, &raw[1..]),
+        "daemon" | "ensure" | "status" | "emit" | "hide" | "unhide" | "quit" | "skin"
+        | "update" => (first, &raw[1..]),
         _ if default_to_daemon => ("daemon", &raw[..]),
         other => return Err(format!("unknown subcommand or flag: {other}")),
     };
@@ -408,6 +413,24 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(
         "ensure" => parse_ensure_opts(rest),
         "status" => parse_status_opts(rest),
         "emit" => parse_emit_opts(rest),
+        "hide" => {
+            if !rest.is_empty() {
+                return Err("hide does not accept arguments".into());
+            }
+            Ok(CliCommand::Hide)
+        }
+        "unhide" => {
+            if !rest.is_empty() {
+                return Err("unhide does not accept arguments".into());
+            }
+            Ok(CliCommand::Unhide)
+        }
+        "quit" => {
+            if !rest.is_empty() {
+                return Err("quit does not accept arguments".into());
+            }
+            Ok(CliCommand::Quit)
+        }
         "skin" => parse_skin_opts(rest),
         "update" => update::parse_update_opts(rest),
         _ => unreachable!(),
@@ -929,6 +952,9 @@ pub fn run_cli(bin_name: &str, default_to_daemon: bool) -> i32 {
             code
         }
         CliCommand::Emit(opts) => run_emit(opts),
+        CliCommand::Hide => run_hide(false),
+        CliCommand::Unhide => run_unhide(false),
+        CliCommand::Quit => run_quit(false),
         CliCommand::Skin(opts) => {
             update::maybe_spawn_background_check();
             let code = run_skin(opts);
@@ -999,6 +1025,7 @@ fn print_help(bin_name: &str) {
         {bin_name} status [--endpoint <PATH>] [--http-addr <ADDR>] [--target <KEY=VALUE,...>] [--json]\n    \
         {bin_name} emit [--endpoint <PATH>] (--json <FRAME> | --status <STATUS> --session <ID> [--role <ROLE>] [--detail <TEXT>] [--progress <0..1>] [--label <LABEL>] [--tool-kind mcp|cua])\n    \
         {bin_name} emit --session <ID> (--gesture <GESTURE> | --action <VERB> | --say <TEXT>) [--at <X,Y>] [--hwnd <N>] [--ttl-ms <MS>]\n    \
+        {bin_name} hide | unhide | quit\n    \
         {bin_name} skin list [--json]\n    \
         {bin_name} skin validate <SPEC> [--json]\n    \
         {bin_name} skin show <SPEC> [--json]\n    \
@@ -1039,6 +1066,311 @@ fn print_help(bin_name: &str) {
         roles = BuddyRole::value_names().join(", "),
         gestures = BuddyGesture::value_names().join(", "),
     );
+}
+
+const USER_HIDE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
+fn user_hide_marker_path() -> std::path::PathBuf {
+    agent_buddy_protocol::resolve_runtime_dir().join("buddy-overlay-hidden.json")
+}
+
+fn print_control_result(json_output: bool, value: serde_json::Value, message: &str) -> i32 {
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into())
+        );
+    } else if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        println!("{message}");
+    } else if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
+        eprintln!("error: {error}");
+    }
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        0
+    } else {
+        1
+    }
+}
+
+fn is_session_active(session: &agent_buddy_protocol::SessionSnapshot) -> bool {
+    matches!(
+        session.status,
+        BuddyStatus::Capture
+            | BuddyStatus::Search
+            | BuddyStatus::Busy
+            | BuddyStatus::Waiting
+            | BuddyStatus::Connecting
+    ) || session.active_interaction.is_some()
+}
+
+pub(crate) fn is_guardian_lock_held(endpoint: &str) -> bool {
+    let lock_path = crate::ipc::guardian_lock_path_for_endpoint(endpoint);
+    if !lock_path.exists() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(false)
+            .share_mode(0)
+            .open(&lock_path)
+            .is_err()
+    }
+    #[cfg(not(windows))]
+    {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(false)
+            .open(&lock_path)
+        {
+            Ok(file) => file.try_lock().is_err(),
+            Err(_) => false,
+        }
+    }
+}
+
+/// Wait for the recorded daemon PID (and its guardian lock, if present) to exit
+/// without terminating any process. Returns a retryable timeout error on expiry.
+pub(crate) fn wait_for_daemon_exit(
+    pid: u32,
+    endpoint: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let daemon_alive = pid != 0 && crate::reducer::is_process_alive(pid);
+        let guardian_alive = is_guardian_lock_held(endpoint);
+        if !daemon_alive && !guardian_alive {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("shutdown_timeout".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn run_hide(json_output: bool) -> i32 {
+    let client = BuddyClient::try_connect_admin(resolve_endpoint());
+    if !client.is_connected() {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "hidden": false, "error": "agent-buddy-daemon is not running"
+            }),
+            "DCC Buddy daemon is not running.",
+        );
+    }
+    let Some(ack) = client.hide_overlay(USER_HIDE_TTL_MS, Duration::from_millis(500)) else {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "hidden": false,
+                "error": "timed out waiting for overlay hide confirmation; run `agent-buddy unhide` if the overlay became hidden"
+            }),
+            "DCC Buddy could not confirm overlay hide; run `agent-buddy unhide` if it became hidden.",
+        );
+    };
+    if !ack.ok || !ack.hidden {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "hidden": false, "error": "daemon did not confirm overlay hide",
+                "elapsed_ms": ack.elapsed_ms
+            }),
+            "DCC Buddy could not hide the overlay.",
+        );
+    }
+    let marker = user_hide_marker_path();
+    let persisted = json!({"schema": 1, "token": ack.token, "hidden": true});
+    if let Some(parent) = marker.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(err) = fs::write(&marker, format!("{}\n", persisted)) {
+        let _ = client.unhide_overlay(ack.token, Duration::from_millis(500));
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "hidden": false, "error": format!("failed to persist hide state: {err}")
+            }),
+            "DCC Buddy could not persist its hidden state.",
+        );
+    }
+    print_control_result(
+        json_output,
+        json!({"ok": true, "schema": 1, "token": ack.token, "hidden": true}),
+        "DCC Buddy overlay hidden. Background work is unchanged.",
+    )
+}
+
+fn run_unhide(json_output: bool) -> i32 {
+    let marker = user_hide_marker_path();
+    let client = BuddyClient::try_connect_admin(resolve_endpoint());
+    let token = match fs::read_to_string(&marker) {
+        Ok(raw) => {
+            let parsed = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("token").and_then(|t| t.as_u64()));
+            let Some(token) = parsed else {
+                let _ = fs::remove_file(&marker);
+                return print_control_result(
+                    json_output,
+                    json!({
+                        "ok": false, "hidden": true, "error": "hide state is invalid; restart the daemon to restore visibility"
+                    }),
+                    "DCC Buddy hide state is invalid.",
+                );
+            };
+            token
+        }
+        Err(_) => {
+            if !client.is_connected() {
+                return print_control_result(
+                    json_output,
+                    json!({
+                        "ok": true, "hidden": false, "already_visible": true
+                    }),
+                    "DCC Buddy overlay is already visible.",
+                );
+            }
+            // Also recover if a previous Hide timed out after the daemon applied it.
+            match client.unhide_overlay(0, Duration::from_millis(500)) {
+                Some(ack) if ack.ok && !ack.hidden => {
+                    return print_control_result(
+                        json_output,
+                        json!({"ok": true, "hidden": false}),
+                        "DCC Buddy overlay is visible.",
+                    );
+                }
+                _ => {
+                    return print_control_result(
+                        json_output,
+                        json!({
+                            "ok": false, "hidden": true, "error": "daemon did not confirm overlay restore"
+                        }),
+                        "DCC Buddy could not restore the overlay.",
+                    );
+                }
+            }
+        }
+    };
+    if !client.is_connected() {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "hidden": true, "error": "agent-buddy-daemon is not running"
+            }),
+            "DCC Buddy daemon is not running.",
+        );
+    }
+    match client.unhide_overlay(token, Duration::from_millis(500)) {
+        Some(ack) if ack.ok && !ack.hidden => {}
+        _ => {
+            return print_control_result(
+                json_output,
+                json!({
+                    "ok": false, "hidden": true, "error": "daemon did not confirm overlay restore"
+                }),
+                "DCC Buddy could not restore the overlay.",
+            );
+        }
+    }
+    let _ = fs::remove_file(&marker);
+    print_control_result(
+        json_output,
+        json!({"ok": true, "hidden": false}),
+        "DCC Buddy overlay restored.",
+    )
+}
+
+fn run_quit(json_output: bool) -> i32 {
+    let endpoint = resolve_endpoint();
+    let client = BuddyClient::try_connect_admin(endpoint.clone());
+    if !client.is_connected() {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": true, "stopped": false, "already_stopped": true
+            }),
+            "DCC Buddy daemon is already stopped.",
+        );
+    }
+    let Some(ack) = client.query_ack(None, Duration::from_millis(300)) else {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false,
+                "error": "could not query daemon activity before quitting; retry shortly",
+                "reason": "query_failed"
+            }),
+            "DCC Buddy could not verify whether work is active. Retry shortly.",
+        );
+    };
+    if ack.has_active_work || ack.snapshot.sessions.iter().any(is_session_active) {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false, "error": "active work is in progress",
+                "reason": "active_work"
+            }),
+            "DCC Buddy is busy. Finish or cancel active work before quitting.",
+        );
+    }
+    let Some(quit_ack) = client.quit_if_idle(Duration::from_millis(1_500)) else {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false,
+                "error": "running agent-buddy-daemon did not accept the graceful quit request (it may predate this CLI); stop or restart it manually and retry"
+            }),
+            "The running DCC Buddy daemon did not accept graceful quit (it may predate this CLI). Stop or restart it manually, then retry.",
+        );
+    };
+    if !quit_ack.ok {
+        let reason = quit_ack.reason.unwrap_or_else(|| "quit_refused".to_owned());
+        let (error, message) = if reason == "active_work" {
+            (
+                "active work is in progress",
+                "DCC Buddy is busy. Finish or cancel active work before quitting.",
+            )
+        } else {
+            (
+                "daemon did not accept graceful quit",
+                "DCC Buddy did not accept a graceful quit request.",
+            )
+        };
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false, "error": error, "reason": reason
+            }),
+            message,
+        );
+    }
+    let pid = if quit_ack.pid != 0 {
+        quit_ack.pid
+    } else {
+        probe_daemon(&endpoint).map(|p| p.pid).unwrap_or(0)
+    };
+    match wait_for_daemon_exit(pid, &endpoint, Duration::from_millis(5_000)) {
+        Ok(()) => print_control_result(
+            json_output,
+            json!({"ok": true, "stopped": true}),
+            "DCC Buddy quit cleanly.",
+        ),
+        Err(reason) => print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false, "error": "quit requested but daemon is still running",
+                "reason": reason
+            }),
+            "DCC Buddy quit is still in progress. Retry after the graceful shutdown window.",
+        ),
+    }
 }
 
 fn run_stdio_loop(core: Arc<DaemonCore>) -> io::Result<()> {
@@ -2313,6 +2645,8 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                 };
                 let core = DaemonCore::for_desktop(renderer);
                 let (shutdown_tx, shutdown_rx) = watch::channel(false);
+                let (quit_tx, mut quit_rx) = watch::channel(false);
+                core.attach_graceful_quit(quit_tx);
 
                 let (http_listener, local_addr) = match bind_http(&opts.http_addr).await {
                     Ok(pair) => pair,
@@ -2380,6 +2714,10 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                     _ = ctx.shutdown() => {
                         tracing::info!("received sidecarkit shutdown/eviction signal");
                         ctx.recommended_exit_code()
+                    }
+                    _ = quit_rx.changed() => {
+                        tracing::info!("received atomic graceful quit request");
+                        0
                     }
                     res = ipc_tasks.join_next() => {
                         eprintln!("{bin_name}: IPC server stopped unexpectedly: {res:?}");
@@ -2608,6 +2946,29 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("app_unavailable")
+        );
+    }
+
+    #[test]
+    fn cli_parses_hide_unhide_and_quit_lifecycle_commands() {
+        assert_eq!(
+            parse_cli_args(vec!["agent-buddy".into(), "hide".into()], false).unwrap(),
+            CliCommand::Hide
+        );
+        assert_eq!(
+            parse_cli_args(vec!["agent-buddy".into(), "unhide".into()], false).unwrap(),
+            CliCommand::Unhide
+        );
+        assert_eq!(
+            parse_cli_args(vec!["agent-buddy".into(), "quit".into()], false).unwrap(),
+            CliCommand::Quit
+        );
+        assert!(
+            parse_cli_args(
+                vec!["agent-buddy".into(), "quit".into(), "--force".into()],
+                false
+            )
+            .is_err()
         );
     }
 

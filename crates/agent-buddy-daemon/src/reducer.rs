@@ -430,7 +430,7 @@ impl Actor {
 const PID_LIVENESS_SWEEP_MS: u64 = 500;
 
 #[cfg(windows)]
-fn is_process_alive(pid: u32) -> bool {
+pub(crate) fn is_process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -458,7 +458,7 @@ fn is_process_alive(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-fn is_process_alive(pid: u32) -> bool {
+pub(crate) fn is_process_alive(pid: u32) -> bool {
     if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
@@ -473,7 +473,7 @@ fn is_process_alive(pid: u32) -> bool {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn is_process_alive(_pid: u32) -> bool {
+pub(crate) fn is_process_alive(_pid: u32) -> bool {
     false
 }
 
@@ -510,6 +510,8 @@ pub struct BuddyReducer {
     last_spawn_at_ms: Option<u64>,
     // Correlation tokens are unique only within a client connection.
     active_yields: HashMap<(Owner, u64), YieldLease>,
+    // Daemon-owned persistent user hide state (not tied to any IPC connection).
+    user_hidden: Option<(u64, u64)>,
     recent_events: VecDeque<TimestampedBuddyEvent>,
     /// Earliest pending planner replan deadline: either a session-start arrival
     /// notice expiring or a dispatched child passing its reveal delay. Both are
@@ -537,6 +539,7 @@ impl BuddyReducer {
             pending_spawns: VecDeque::new(),
             last_spawn_at_ms: None,
             active_yields: HashMap::new(),
+            user_hidden: None,
             recent_events: VecDeque::with_capacity(config.recent_events_capacity),
             replan_deadline_ms: None,
             replan_republish_pending: false,
@@ -549,7 +552,50 @@ impl BuddyReducer {
     }
 
     pub fn is_yielded(&self) -> bool {
-        !self.active_yields.is_empty()
+        self.user_hidden.is_some() || !self.active_yields.is_empty()
+    }
+
+    pub fn is_user_hidden(&self) -> bool {
+        self.user_hidden.is_some()
+    }
+
+    pub(crate) fn user_hidden_state(&self) -> Option<(u64, u64)> {
+        self.user_hidden
+    }
+
+    pub(crate) fn restore_user_hidden_state(&mut self, state: Option<(u64, u64)>) {
+        if self.user_hidden != state {
+            self.user_hidden = state;
+            self.seq = self.seq.saturating_add(1);
+        }
+    }
+
+    /// True when any visible or queued (stagger-pending) session has active work
+    /// or an open interaction.
+    pub fn has_active_work(&self) -> bool {
+        let is_active = |status: BuddyStatus, interaction: bool| {
+            matches!(
+                status,
+                BuddyStatus::Capture
+                    | BuddyStatus::Search
+                    | BuddyStatus::Busy
+                    | BuddyStatus::Waiting
+                    | BuddyStatus::Connecting
+            ) || interaction
+        };
+        self.sessions
+            .values()
+            .chain(self.pending_spawns.iter())
+            .any(|actor| {
+                let vis = actor.visible();
+                is_active(vis.status, vis.active_interaction.is_some())
+                    || actor.work.values().any(|rec| {
+                        is_active(
+                            rec.snapshot.status,
+                            rec.snapshot.active_interaction.is_some(),
+                        )
+                    })
+            })
     }
 
     /// Connection ownership is presentation context; the public scalar snapshot
@@ -807,11 +853,17 @@ impl BuddyReducer {
             !actor.work.is_empty()
         });
 
-        // 3. Sweep expired YieldOverlay leases.
+        // 3. Sweep expired YieldOverlay leases and persistent user hide TTL.
         let before_yields = self.active_yields.len();
         self.active_yields
             .retain(|_, lease| now_ms < lease.deadline_ms);
         if self.active_yields.len() != before_yields {
+            changed = true;
+        }
+        if let Some((_, deadline_ms)) = self.user_hidden
+            && now_ms >= deadline_ms
+        {
+            self.user_hidden = None;
             changed = true;
         }
 
@@ -1089,6 +1141,39 @@ impl BuddyReducer {
         self.refresh_replan_deadline(now_ms);
 
         (stamped, publish_event)
+    }
+
+    /// Record a daemon-owned persistent user hide state with a bounded TTL.
+    /// Unlike `YieldOverlay`, this survives caller disconnect.
+    pub fn set_user_hidden(&mut self, token: u64, ttl_ms: u64, now_ms: u64) {
+        let _ = self.tick(now_ms);
+        let ttl = if ttl_ms == 0 {
+            DEFAULT_YIELD_TTL_MS
+        } else {
+            ttl_ms
+        };
+        self.user_hidden = Some((token, now_ms.saturating_add(ttl)));
+        self.seq = self.seq.saturating_add(1);
+    }
+
+    /// Release the daemon-owned persistent user hide state.
+    /// Matches `token` when non-zero, or unconditionally clears when `token == 0`.
+    pub fn clear_user_hidden(&mut self, token: u64, now_ms: u64) -> bool {
+        let should_clear = match self.user_hidden {
+            Some((current, _)) => token == 0 || current == token,
+            None => false,
+        };
+        let removed = if should_clear {
+            self.user_hidden = None;
+            true
+        } else {
+            false
+        };
+        let _ = self.tick(now_ms);
+        if removed {
+            self.seq = self.seq.saturating_add(1);
+        }
+        removed
     }
 
     /// Record an active `YieldOverlay` lease with fail-safe TTL.

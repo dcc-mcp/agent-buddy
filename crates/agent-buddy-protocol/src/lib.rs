@@ -960,6 +960,31 @@ pub struct YieldOverlayAck {
 pub struct QuerySnapshotAck {
     pub token: u64,
     pub snapshot: DaemonSnapshot,
+    /// True when any visible or queued-pending session still has active work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_active_work: bool,
+}
+
+/// Synchronous acknowledgment returned by [`BuddyCommand::HideOverlay`] and
+/// [`BuddyCommand::UnhideOverlay`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserHideAck {
+    pub token: u64,
+    pub ok: bool,
+    pub hidden: bool,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+/// Synchronous acknowledgment returned by [`BuddyCommand::QuitIfIdle`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuitAck {
+    pub token: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub pid: u32,
 }
 
 /// Synchronous response returned by [`BuddyCommand::Ping`].
@@ -1067,6 +1092,28 @@ pub enum BuddyCommand {
     },
     /// Restores a previously yielded overlay early.
     RestoreOverlay {
+        #[serde(default = "default_protocol_version")]
+        protocol_version: u32,
+        token: u64,
+    },
+    /// Requests a daemon-owned persistent user hide (not tied to the caller's connection).
+    HideOverlay {
+        #[serde(default = "default_protocol_version")]
+        protocol_version: u32,
+        token: u64,
+        #[serde(default = "default_yield_ttl_ms")]
+        ttl_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+    },
+    /// Releases a daemon-owned persistent user hide across processes.
+    UnhideOverlay {
+        #[serde(default = "default_protocol_version")]
+        protocol_version: u32,
+        token: u64,
+    },
+    /// Atomically checks for active work and initiates graceful shutdown if idle.
+    QuitIfIdle {
         #[serde(default = "default_protocol_version")]
         protocol_version: u32,
         token: u64,
@@ -1579,6 +1626,7 @@ mod tests {
         let qack = QuerySnapshotAck {
             token: 77,
             snapshot: snap,
+            has_active_work: false,
         };
         let qack_dec: QuerySnapshotAck =
             serde_json::from_str(&serde_json::to_string(&qack).unwrap()).unwrap();

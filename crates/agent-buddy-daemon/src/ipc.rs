@@ -4,15 +4,15 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
     BuddyCommand, BuddyEvent, DEFAULT_ENDPOINT, DaemonSnapshot, MAX_FRAME_BYTES, PROTOCOL_VERSION,
-    PongAck, PresentationFrame, QuerySnapshotAck, TimestampedBuddyEvent, YieldOverlayAck,
-    resolve_lock_path, resolve_runtime_dir,
+    PongAck, PresentationFrame, QuerySnapshotAck, QuitAck, TimestampedBuddyEvent, UserHideAck,
+    YieldOverlayAck, resolve_lock_path, resolve_runtime_dir,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -50,6 +50,29 @@ pub struct DaemonCore {
     next_owner: AtomicU64,
     // Keep publications in reducer order while allowing snapshot queries during rendering.
     publication: Mutex<()>,
+    shutting_down: AtomicBool,
+    graceful_quit_tx: Mutex<Option<watch::Sender<bool>>>,
+}
+
+struct HandledCommand {
+    response: Option<String>,
+    deferred_quit: Option<watch::Sender<bool>>,
+}
+
+impl HandledCommand {
+    fn none() -> Self {
+        Self {
+            response: None,
+            deferred_quit: None,
+        }
+    }
+
+    fn reply(json: String) -> Self {
+        Self {
+            response: Some(json),
+            deferred_quit: None,
+        }
+    }
 }
 
 impl DaemonCore {
@@ -78,7 +101,59 @@ impl DaemonCore {
             pid: std::process::id(),
             next_owner: AtomicU64::new(1),
             publication: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
+            graceful_quit_tx: Mutex::new(None),
         })
+    }
+
+    pub fn attach_graceful_quit(&self, tx: watch::Sender<bool>) {
+        if let Ok(mut guard) = self.graceful_quit_tx.lock() {
+            *guard = Some(tx);
+        }
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub fn has_active_work(&self) -> bool {
+        let mut guard = self
+            .reducer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.tick_for_query(now_ms());
+        guard.has_active_work()
+    }
+
+    /// Atomically verify idle state (including queued spawns) and stop admitting
+    /// new work, returning the shutdown sender so callers can signal exit after
+    /// flushing the `QuitAck` response.
+    fn prepare_graceful_shutdown(&self) -> Result<watch::Sender<bool>, &'static str> {
+        let mut guard = self
+            .reducer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Use tick_for_query so any expired hide/yield lease is republished if quit is refused.
+        guard.tick_for_query(now_ms());
+        if guard.has_active_work() {
+            return Err("active_work");
+        }
+        let tx = self
+            .graceful_quit_tx
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or("unsupported")?;
+        self.shutting_down.store(true, Ordering::Release);
+        Ok(tx)
+    }
+
+    /// Atomically verify idle state (including queued spawns) and stop admitting
+    /// new work before signalling graceful daemon shutdown.
+    pub fn try_begin_graceful_shutdown(&self) -> Result<(), &'static str> {
+        let tx = self.prepare_graceful_shutdown()?;
+        let _ = tx.send(true);
+        Ok(())
     }
 
     pub fn set_http_addr(&self, addr: Option<String>) {
@@ -96,13 +171,18 @@ impl DaemonCore {
     }
 
     pub fn snapshot(&self, session: Option<&str>) -> DaemonSnapshot {
+        self.snapshot_with_activity(session).0
+    }
+
+    pub fn snapshot_with_activity(&self, session: Option<&str>) -> (DaemonSnapshot, bool) {
         let now = now_ms();
         let mut guard = self
             .reducer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.tick_for_query(now);
-        guard.snapshot(now, session)
+        let active = guard.has_active_work();
+        (guard.snapshot(now, session), active)
     }
 
     pub fn tick_timers(&self) {
@@ -150,7 +230,11 @@ impl DaemonCore {
     /// Process a single JSONL frame and return `Some(response_jsonl)` for
     /// synchronous commands (`YieldOverlay`, `Query`, `Ping`).
     pub fn handle_jsonl(&self, line: &str) -> Result<Option<String>, serde_json::Error> {
-        self.handle_command(serde_json::from_str(line)?, None, false)
+        let handled = self.handle_command(serde_json::from_str(line)?, None, false)?;
+        if let Some(tx) = handled.deferred_quit {
+            let _ = tx.send(true);
+        }
+        Ok(handled.response)
     }
 
     fn handle_command(
@@ -158,15 +242,19 @@ impl DaemonCore {
         envelope: PresentationFrame,
         owner: Option<u64>,
         owner_transport: bool,
-    ) -> Result<Option<String>, serde_json::Error> {
+    ) -> Result<HandledCommand, serde_json::Error> {
         let tool_kind = envelope.active_tool();
         match envelope.frame.command {
             BuddyCommand::Emit { event, .. } => {
                 self.update_and_publish(|guard, now| {
+                    if self.shutting_down.load(Ordering::Acquire) {
+                        tracing::debug!("dropping emit frame during graceful shutdown");
+                        return None;
+                    }
                     let (event, publish) = guard.reduce_presented(event, owner, now, tool_kind);
                     publish.then_some(event)
                 });
-                Ok(None)
+                Ok(HandledCommand::none())
             }
             BuddyCommand::YieldOverlay { request, .. } => {
                 let start = Instant::now();
@@ -187,24 +275,112 @@ impl DaemonCore {
                 };
                 let mut json = serde_json::to_string(&ack)?;
                 json.push('\n');
-                Ok(Some(json))
+                Ok(HandledCommand::reply(json))
             }
             BuddyCommand::RestoreOverlay { token, .. } => {
                 self.update_and_publish(|guard, now| {
                     guard.restore_yield_for(owner, token, now);
                     None
                 });
-                Ok(None)
+                Ok(HandledCommand::none())
             }
-            BuddyCommand::Query { token, session, .. } => {
-                let snap = self.snapshot(session.as_deref());
-                let ack = QuerySnapshotAck {
+            BuddyCommand::HideOverlay {
+                token,
+                ttl_ms,
+                timeout_ms,
+                ..
+            } => {
+                let start = Instant::now();
+                let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+                let previous_user_hidden = {
+                    let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+                    let prev = guard.user_hidden_state();
+                    guard.set_user_hidden(token, ttl_ms, now_ms());
+                    prev
+                };
+                let budget = Duration::from_millis(timeout_ms.unwrap_or(250).clamp(1, 5_000));
+                let hidden = self
+                    .renderer
+                    .yield_overlay(None, budget.saturating_sub(start.elapsed()));
+                if !hidden {
+                    let should_restore = {
+                        let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+                        guard.restore_user_hidden_state(previous_user_hidden);
+                        !guard.is_yielded()
+                    };
+                    if should_restore {
+                        self.renderer.restore_overlay();
+                    }
+                }
+                let ack = UserHideAck {
                     token,
-                    snapshot: snap,
+                    ok: hidden,
+                    hidden,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
                 };
                 let mut json = serde_json::to_string(&ack)?;
                 json.push('\n');
-                Ok(Some(json))
+                Ok(HandledCommand::reply(json))
+            }
+            BuddyCommand::UnhideOverlay { token, .. } => {
+                let start = Instant::now();
+                self.update_and_publish(|guard, now| {
+                    guard.clear_user_hidden(token, now);
+                    None
+                });
+                let still_hidden = self
+                    .reducer
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_user_hidden();
+                let ack = UserHideAck {
+                    token,
+                    ok: !still_hidden,
+                    hidden: still_hidden,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                };
+                let mut json = serde_json::to_string(&ack)?;
+                json.push('\n');
+                Ok(HandledCommand::reply(json))
+            }
+            BuddyCommand::QuitIfIdle { token, .. } => {
+                let (ack, deferred_quit) = match self.prepare_graceful_shutdown() {
+                    Ok(tx) => (
+                        QuitAck {
+                            token,
+                            ok: true,
+                            reason: None,
+                            pid: self.pid,
+                        },
+                        Some(tx),
+                    ),
+                    Err(reason) => (
+                        QuitAck {
+                            token,
+                            ok: false,
+                            reason: Some(reason.to_owned()),
+                            pid: self.pid,
+                        },
+                        None,
+                    ),
+                };
+                let mut json = serde_json::to_string(&ack)?;
+                json.push('\n');
+                Ok(HandledCommand {
+                    response: Some(json),
+                    deferred_quit,
+                })
+            }
+            BuddyCommand::Query { token, session, .. } => {
+                let (snap, has_active_work) = self.snapshot_with_activity(session.as_deref());
+                let ack = QuerySnapshotAck {
+                    token,
+                    snapshot: snap,
+                    has_active_work,
+                };
+                let mut json = serde_json::to_string(&ack)?;
+                json.push('\n');
+                Ok(HandledCommand::reply(json))
             }
             BuddyCommand::Ping { token } => {
                 let ack = PongAck {
@@ -221,7 +397,7 @@ impl DaemonCore {
                 }
                 let mut json = serde_json::to_string(&pong)?;
                 json.push('\n');
-                Ok(Some(json))
+                Ok(HandledCommand::reply(json))
             }
         }
     }
@@ -434,7 +610,7 @@ impl<'a> IpcConnection<'a> {
         }
     }
 
-    fn handle(&mut self, line: &str) -> Result<Option<String>, serde_json::Error> {
+    fn handle(&mut self, line: &str) -> Result<HandledCommand, serde_json::Error> {
         let envelope: PresentationFrame = serde_json::from_str(line)?;
         if envelope.frame.connection_owned
             && matches!(
@@ -501,17 +677,30 @@ where
             continue;
         }
         match connection.handle(line) {
-            Ok(Some(resp)) => {
-                if let Err(err) = writer.write_all(resp.as_bytes()).await {
-                    tracing::debug!("ipc client write error: {err}");
-                    break;
+            Ok(handled) => {
+                if let Some(resp) = handled.response {
+                    if let Err(err) = writer.write_all(resp.as_bytes()).await {
+                        tracing::debug!("ipc client write error: {err}");
+                        if let Some(tx) = handled.deferred_quit {
+                            let _ = tx.send(true);
+                        }
+                        break;
+                    }
+                    if let Err(err) = writer.flush().await {
+                        tracing::debug!("ipc client flush error: {err}");
+                        if let Some(tx) = handled.deferred_quit {
+                            let _ = tx.send(true);
+                        }
+                        break;
+                    }
                 }
-                if let Err(err) = writer.flush().await {
-                    tracing::debug!("ipc client flush error: {err}");
+                // Signal graceful shutdown only after QuitAck has been written and flushed
+                // so the daemon does not exit before the client receives its acknowledgement.
+                if let Some(tx) = handled.deferred_quit {
+                    let _ = tx.send(true);
                     break;
                 }
             }
-            Ok(None) => {}
             Err(err) => {
                 tracing::warn!("ipc invalid JSONL frame: {err}");
             }

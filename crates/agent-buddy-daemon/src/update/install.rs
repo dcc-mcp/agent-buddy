@@ -7,6 +7,8 @@ use std::io::{self, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use agent_buddy_client::BuddyClient;
+use agent_buddy_protocol::resolve_endpoint;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -47,6 +49,7 @@ pub struct ApplyReport {
     pub skills_updated: Vec<RefreshedSkill>,
     pub reload_required: bool,
     pub daemon_restart_recommended: bool,
+    pub daemon_stopped_before_update: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_error: Option<String>,
 }
@@ -624,11 +627,11 @@ pub(crate) fn validate_daemon_bin_override_for_update_in(
     Ok(())
 }
 
-fn replace_binaries_transactional(
+fn preflight_staged_binaries(
     staged_dir: &Path,
     current_exe: &Path,
     expected_version: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<(PathBuf, PathBuf), String> {
     let ext = std::env::consts::EXE_SUFFIX;
     let cli_name = format!("agent-buddy{ext}");
     let daemon_name = format!("agent-buddy-daemon{ext}");
@@ -641,9 +644,7 @@ fn replace_binaries_transactional(
 
     validate_daemon_bin_override_for_update_in(current_exe, agent_buddy_protocol::config_env)?;
 
-    replace_pair_with_rollback(&staged_cli, &staged_daemon, current_exe, |p| {
-        self_replace::self_replace(p)
-    })
+    Ok((staged_cli, staged_daemon))
 }
 
 pub(crate) fn replace_pair_with_rollback(
@@ -793,6 +794,50 @@ pub(crate) fn replace_pair_with_rollback(
     ])
 }
 
+fn stop_daemon_before_update() -> Result<bool, String> {
+    let endpoint = resolve_endpoint();
+    let client = BuddyClient::try_connect_admin(endpoint.clone());
+    if !client.is_connected() {
+        return Ok(false);
+    }
+    let Some(ack) = client.query_ack(None, Duration::from_millis(300)) else {
+        return Err(
+            "could not query agent-buddy-daemon activity before update; retry shortly".to_owned(),
+        );
+    };
+    if ack.has_active_work || ack.snapshot.sessions.iter().any(crate::is_session_active) {
+        return Err(
+            "active agent-buddy-daemon work prevents update; finish or cancel it and retry"
+                .to_owned(),
+        );
+    }
+    let Some(quit_ack) = client.quit_if_idle(Duration::from_millis(1_500)) else {
+        return Err(
+            "running agent-buddy-daemon did not accept the graceful shutdown request before update (it may predate this CLI); stop or restart that daemon manually and retry"
+                .to_owned(),
+        );
+    };
+    if !quit_ack.ok {
+        return match quit_ack.reason.as_deref() {
+            Some("active_work") => Err(
+                "active agent-buddy-daemon work prevents update; finish or cancel it and retry"
+                    .to_owned(),
+            ),
+            _ => Err("agent-buddy-daemon did not accept graceful shutdown before update".into()),
+        };
+    }
+    let pid = if quit_ack.pid != 0 {
+        quit_ack.pid
+    } else {
+        crate::probe_daemon(&endpoint).map(|p| p.pid).unwrap_or(0)
+    };
+    // Allow headroom for the guardian's 2s health-check loop to observe child exit.
+    crate::wait_for_daemon_exit(pid, &endpoint, Duration::from_millis(5_000)).map_err(|_| {
+        "agent-buddy-daemon did not exit within the graceful shutdown window".to_owned()
+    })?;
+    Ok(true)
+}
+
 /// Execute `agent-buddy update apply [--json]`.
 pub fn run_update_apply(json: bool) -> i32 {
     match apply_latest_update() {
@@ -816,6 +861,11 @@ pub fn run_update_apply(json: bool) -> i32 {
             } else if !report.updated {
                 println!("agent-buddy v{} is already up to date.", report.version);
             } else {
+                if report.daemon_stopped_before_update {
+                    println!(
+                        "Stopped the idle agent-buddy-daemon gracefully before replacing binaries."
+                    );
+                }
                 if !report.binaries_updated.is_empty() {
                     println!(
                         "Updated DCC Buddy from v{} to v{} ({}).",
@@ -903,6 +953,7 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
             skills_updated: Vec::new(),
             reload_required: false,
             daemon_restart_recommended: false,
+            daemon_stopped_before_update: false,
             skills_error: None,
         });
     }
@@ -934,12 +985,19 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
         extract_tar_gz_safely(&archive_bytes, staging.path())?;
     }
 
-    let binaries_updated = if needs_binary_update {
+    let (daemon_stopped_before_update, binaries_updated) = if needs_binary_update {
         let current_exe = std::env::current_exe()
             .map_err(|e| format!("failed resolving current executable path: {e}"))?;
-        replace_binaries_transactional(staging.path(), &current_exe, &latest_ver_str)?
+        // Complete non-mutating staged binary and override validation before stopping the daemon.
+        let (staged_cli, staged_daemon) =
+            preflight_staged_binaries(staging.path(), &current_exe, &latest_ver_str)?;
+        let stopped = stop_daemon_before_update()?;
+        let updated = replace_pair_with_rollback(&staged_cli, &staged_daemon, &current_exe, |p| {
+            self_replace::self_replace(p)
+        })?;
+        (stopped, updated)
     } else {
-        Vec::new()
+        (false, Vec::new())
     };
 
     let bundled_skills = staging.path().join("skills");
@@ -956,6 +1014,7 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
         policy,
         binaries_updated,
         daemon_running,
+        daemon_stopped_before_update,
         sync_result,
     ))
 }
@@ -966,6 +1025,7 @@ fn finalize_apply_after_binary_swap(
     policy: UpdatePolicy,
     binaries_updated: Vec<String>,
     daemon_restart_recommended: bool,
+    daemon_stopped_before_update: bool,
     sync_result: Result<SkillSyncReport, String>,
 ) -> ApplyReport {
     let (skills_refreshed, skills_updated, skills_error) = match sync_result {
@@ -989,6 +1049,7 @@ fn finalize_apply_after_binary_swap(
         skills_updated,
         reload_required: skills_refreshed > 0,
         daemon_restart_recommended,
+        daemon_stopped_before_update,
         skills_error,
     }
 }
@@ -1226,6 +1287,7 @@ mod tests {
             UpdatePolicy::Ask,
             Vec::new(),
             false,
+            false,
             Ok(SkillSyncReport {
                 skills_refreshed: 1,
                 updated: vec![skill_sync::RefreshedSkill {
@@ -1251,6 +1313,7 @@ mod tests {
             UpdatePolicy::Ask,
             vec!["agent-buddy".to_owned(), "agent-buddy-daemon".to_owned()],
             false,
+            false,
             Err("permission denied syncing ~/.claude/skills/agent-buddy-driver".to_owned()),
         );
         assert!(report.updated);
@@ -1273,6 +1336,7 @@ mod tests {
             "0.4.0",
             UpdatePolicy::Auto,
             vec!["agent-buddy".to_owned(), "agent-buddy-daemon".to_owned()],
+            true,
             true,
             Ok(SkillSyncReport {
                 skills_refreshed: 1,

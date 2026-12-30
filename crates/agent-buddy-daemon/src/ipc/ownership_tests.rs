@@ -20,7 +20,7 @@ fn only_the_last_matching_restore_releases_the_renderer() {
     let mut second = super::IpcConnection::new(&core);
     let mut updates = core.subscribe();
     for pipe in [&mut first, &mut second] {
-        let response = pipe.handle(YIELD).unwrap().unwrap();
+        let response = pipe.handle(YIELD).unwrap().response.unwrap();
         let ack: agent_buddy_protocol::YieldOverlayAck = serde_json::from_str(&response).unwrap();
         assert_eq!(ack.token, 7);
         assert!(ack.yielded);
@@ -183,6 +183,7 @@ fn dispatch_is_private_and_lasts_only_for_the_emitting_claim() {
         let query = stream
             .handle(r#"{"cmd":"query","token":1}"#)
             .unwrap()
+            .response
             .unwrap();
         assert!(!query.contains("tool_kind"));
         let _: agent_buddy_protocol::QuerySnapshotAck = serde_json::from_str(&query).unwrap();
@@ -586,4 +587,247 @@ fn idle_family_preserves_unrelated_active_roots_on_the_window_and_desktop() {
     );
     assert!(plan[&42].iter().any(|e| e.agent_id == "child"));
     assert!(plan.contains_key(&0));
+}
+
+#[test]
+fn persistent_user_hide_survives_connection_drop_and_unhides_across_connections() {
+    use crate::ipc::IpcConnection;
+
+    let core = DaemonCore::new(Arc::new(HeadlessRenderer::new()));
+    let mut hide_conn = IpcConnection::new(&core);
+    let hide_resp = hide_conn
+        .handle(r#"{"cmd":"hide_overlay","token":42,"ttl_ms":60000,"timeout_ms":250}"#)
+        .unwrap()
+        .response
+        .expect("hide_overlay must return an ack");
+    let hide_ack: agent_buddy_protocol::UserHideAck = serde_json::from_str(&hide_resp).unwrap();
+    assert!(hide_ack.ok);
+    assert!(hide_ack.hidden);
+    assert_eq!(hide_ack.token, 42);
+    drop(hide_conn);
+
+    // Must remain hidden after the CLI connection closes.
+    assert!(core.snapshot(None).yielded);
+
+    // Wrong token on another connection must NOT clear user hide.
+    let mut wrong_conn = IpcConnection::new(&core);
+    let wrong_resp = wrong_conn
+        .handle(r#"{"cmd":"unhide_overlay","token":999}"#)
+        .unwrap()
+        .response
+        .expect("unhide_overlay must return an ack");
+    let wrong_ack: agent_buddy_protocol::UserHideAck = serde_json::from_str(&wrong_resp).unwrap();
+    assert!(!wrong_ack.ok);
+    assert!(wrong_ack.hidden);
+    assert!(core.snapshot(None).yielded);
+
+    // Matching token on a different connection restores the overlay.
+    let mut unhide_conn = IpcConnection::new(&core);
+    let unhide_resp = unhide_conn
+        .handle(r#"{"cmd":"unhide_overlay","token":42}"#)
+        .unwrap()
+        .response
+        .expect("unhide_overlay must return an ack");
+    let unhide_ack: agent_buddy_protocol::UserHideAck = serde_json::from_str(&unhide_resp).unwrap();
+    assert!(unhide_ack.ok);
+    assert!(!unhide_ack.hidden);
+    assert!(!core.snapshot(None).yielded);
+}
+
+#[test]
+fn query_reports_active_work_for_queued_pending_spawns() {
+    use crate::reducer::{BuddyReducer, ReducerConfig};
+
+    let mut r = BuddyReducer::new(ReducerConfig::default());
+    // First session appears immediately and becomes idle.
+    r.reduce(
+        BuddyEvent::SessionStart {
+            session: "a".into(),
+            role: BuddyRole::Lead,
+            label: "A".into(),
+            parent: None,
+            dcc_type: None,
+            target: None,
+        },
+        None,
+        1_000,
+    );
+    r.reduce(
+        BuddyEvent::Status {
+            session: "a".into(),
+            status: BuddyStatus::Idle,
+            detail: None,
+            progress: None,
+            target: None,
+        },
+        None,
+        1_001,
+    );
+    assert!(!r.has_active_work());
+
+    // Second session within spawn stagger stays queued in pending_spawns.
+    r.reduce(
+        BuddyEvent::SessionStart {
+            session: "b".into(),
+            role: BuddyRole::Lead,
+            label: "B".into(),
+            parent: None,
+            dcc_type: None,
+            target: None,
+        },
+        None,
+        1_010,
+    );
+    r.reduce(
+        BuddyEvent::Status {
+            session: "b".into(),
+            status: BuddyStatus::Busy,
+            detail: Some("queued work".into()),
+            progress: None,
+            target: None,
+        },
+        None,
+        1_011,
+    );
+    let snap = r.snapshot(1_011, None);
+    assert_eq!(snap.sessions.len(), 1, "queued session must stay hidden");
+    assert!(
+        r.has_active_work(),
+        "queued active session must block quit/update"
+    );
+}
+
+#[test]
+fn quit_if_idle_refuses_active_work_and_blocks_subsequent_emits() {
+    let core = DaemonCore::new(Arc::new(HeadlessRenderer::new()));
+    let (quit_tx, quit_rx) = watch::channel(false);
+    core.attach_graceful_quit(quit_tx);
+
+    let emit_status = |st: BuddyStatus| {
+        agent_buddy_protocol::BuddyCommand::Emit {
+            protocol_version: agent_buddy_protocol::PROTOCOL_VERSION,
+            event: BuddyEvent::Status {
+                session: "s".into(),
+                status: st,
+                detail: None,
+                progress: None,
+                target: None,
+            },
+        }
+        .to_jsonl()
+        .unwrap()
+    };
+
+    core.handle_jsonl(&emit_status(BuddyStatus::Busy)).unwrap();
+    let busy_resp = core
+        .handle_jsonl(r#"{"cmd":"quit_if_idle","token":7}"#)
+        .unwrap()
+        .expect("quit_if_idle must return an ack");
+    let busy_ack: agent_buddy_protocol::QuitAck = serde_json::from_str(&busy_resp).unwrap();
+    assert!(!busy_ack.ok);
+    assert_eq!(busy_ack.reason.as_deref(), Some("active_work"));
+    assert!(!*quit_rx.borrow());
+
+    let end_session = agent_buddy_protocol::BuddyCommand::Emit {
+        protocol_version: agent_buddy_protocol::PROTOCOL_VERSION,
+        event: BuddyEvent::SessionEnd {
+            session: "s".into(),
+        },
+    }
+    .to_jsonl()
+    .unwrap();
+    core.handle_jsonl(&end_session).unwrap();
+    let idle_resp = core
+        .handle_jsonl(r#"{"cmd":"quit_if_idle","token":8}"#)
+        .unwrap()
+        .expect("quit_if_idle must return an ack");
+    let idle_ack: agent_buddy_protocol::QuitAck = serde_json::from_str(&idle_resp).unwrap();
+    assert!(idle_ack.ok);
+    assert!(*quit_rx.borrow());
+
+    // Subsequent emits after shutdown acceptance must not be admitted.
+    core.handle_jsonl(&emit_status(BuddyStatus::Busy)).unwrap();
+    assert!(!core.has_active_work());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_ipc_delivers_quit_ack_before_signalling_shutdown() {
+    #[cfg(windows)]
+    let ep = format!(r"\\.\pipe\buddy-quit-ack-{}", std::process::id());
+    #[cfg(not(windows))]
+    let directory = SocketDir::new();
+    #[cfg(not(windows))]
+    let ep = directory.0.join("s").display().to_string();
+
+    let core = DaemonCore::new(Arc::new(HeadlessRenderer::new()));
+    let (quit_tx, mut quit_rx) = watch::channel(false);
+    core.attach_graceful_quit(quit_tx);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let server = tokio::spawn(serve_ipc(ep.clone(), Arc::clone(&core), stop_rx));
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let client = loop {
+        let c = BuddyClient::try_connect_to(&ep);
+        if c.is_connected() {
+            break c;
+        }
+        assert!(Instant::now() < deadline, "daemon never started listening");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+
+    let emit_busy = agent_buddy_protocol::BuddyCommand::Emit {
+        protocol_version: agent_buddy_protocol::PROTOCOL_VERSION,
+        event: BuddyEvent::Status {
+            session: "s".into(),
+            status: BuddyStatus::Busy,
+            detail: None,
+            progress: None,
+            target: None,
+        },
+    }
+    .to_jsonl()
+    .unwrap();
+    core.handle_jsonl(&emit_busy).unwrap();
+
+    let busy_ack = client
+        .quit_if_idle(Duration::from_secs(1))
+        .expect("busy quit_if_idle must receive QuitAck over IPC");
+    assert!(!busy_ack.ok);
+    assert_eq!(busy_ack.reason.as_deref(), Some("active_work"));
+    assert!(!*quit_rx.borrow());
+
+    let end_session = agent_buddy_protocol::BuddyCommand::Emit {
+        protocol_version: agent_buddy_protocol::PROTOCOL_VERSION,
+        event: BuddyEvent::SessionEnd {
+            session: "s".into(),
+        },
+    }
+    .to_jsonl()
+    .unwrap();
+    core.handle_jsonl(&end_session).unwrap();
+
+    let daemon_exit = tokio::spawn(async move {
+        quit_rx.changed().await.unwrap();
+        let _ = stop_tx.send(true);
+        server.await.unwrap().unwrap();
+    });
+
+    let idle_client = client.clone();
+    let idle_ack =
+        tokio::task::spawn_blocking(move || idle_client.quit_if_idle(Duration::from_secs(2)))
+            .await
+            .unwrap()
+            .expect("idle quit_if_idle must receive QuitAck before server shuts down");
+    assert!(idle_ack.ok);
+    assert_eq!(idle_ack.reason, None);
+    assert_eq!(idle_ack.pid, std::process::id());
+
+    tokio::time::timeout(Duration::from_secs(2), daemon_exit)
+        .await
+        .expect("daemon did not exit after QuitAck")
+        .unwrap();
+
+    assert!(core.is_shutting_down());
+    core.handle_jsonl(&emit_busy).unwrap();
+    assert!(!core.has_active_work());
 }
