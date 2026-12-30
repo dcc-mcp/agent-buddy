@@ -787,6 +787,17 @@ impl BuddyClient {
     /// In headless/disconnected mode, immediately returns `yielded: true` so CUA
     /// `pixels_only` captures proceed with zero delay.
     pub fn yield_overlay(&self, hwnd: Option<u64>, timeout: Duration) -> YieldOverlayAck {
+        self.yield_overlay_with_ttl(hwnd, timeout, DEFAULT_YIELD_TTL_MS)
+    }
+
+    /// Yield the overlay for a caller-selected bounded TTL. This is used by the
+    /// user-facing Hide command. CUA capture callers should use [`Self::yield_overlay`].
+    pub fn yield_overlay_with_ttl(
+        &self,
+        hwnd: Option<u64>,
+        timeout: Duration,
+        ttl_ms: u64,
+    ) -> YieldOverlayAck {
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         if !self.is_connected() {
             return YieldOverlayAck {
@@ -810,7 +821,7 @@ impl BuddyClient {
             request: YieldOverlayRequest {
                 hwnd,
                 token,
-                ttl_ms: DEFAULT_YIELD_TTL_MS,
+                ttl_ms: ttl_ms.max(1),
                 timeout_ms: Some(req_timeout_ms),
             },
         };

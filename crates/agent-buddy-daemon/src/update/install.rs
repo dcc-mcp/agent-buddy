@@ -7,6 +7,8 @@ use std::io::{self, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use agent_buddy_client::BuddyClient;
+use agent_buddy_protocol::{BuddyStatus, resolve_endpoint, resolve_runtime_dir};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -47,6 +49,7 @@ pub struct ApplyReport {
     pub skills_updated: Vec<RefreshedSkill>,
     pub reload_required: bool,
     pub daemon_restart_recommended: bool,
+    pub daemon_stopped_before_update: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_error: Option<String>,
 }
@@ -793,6 +796,47 @@ pub(crate) fn replace_pair_with_rollback(
     ])
 }
 
+fn stop_daemon_before_update() -> Result<bool, String> {
+    let endpoint = resolve_endpoint();
+    let client = BuddyClient::try_connect_to(endpoint.clone());
+    if !client.is_connected() {
+        return Ok(false);
+    }
+    if let Some(snapshot) = client.query(None, Duration::from_millis(300)) {
+        let active = snapshot.sessions.iter().any(|session| {
+            matches!(
+                session.status,
+                BuddyStatus::Capture
+                    | BuddyStatus::Search
+                    | BuddyStatus::Busy
+                    | BuddyStatus::Waiting
+                    | BuddyStatus::Connecting
+            ) || session.active_interaction.is_some()
+        });
+        if active {
+            return Err(
+                "active agent-buddy-daemon work prevents update; finish or cancel it and retry"
+                    .to_owned(),
+            );
+        }
+    }
+    if !crate::request_sidecar_eviction_for_endpoint(
+        &endpoint,
+        &resolve_runtime_dir(),
+        sidecarkit::ShutdownReason::AdminStop,
+    ) {
+        return Err("agent-buddy-daemon did not accept graceful shutdown before update".into());
+    }
+    let deadline = std::time::Instant::now() + Duration::from_millis(2_000);
+    while std::time::Instant::now() < deadline {
+        if crate::probe_daemon(&endpoint).is_none() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    Err("agent-buddy-daemon did not exit within the graceful shutdown window".into())
+}
+
 /// Execute `agent-buddy update apply [--json]`.
 pub fn run_update_apply(json: bool) -> i32 {
     match apply_latest_update() {
@@ -816,6 +860,11 @@ pub fn run_update_apply(json: bool) -> i32 {
             } else if !report.updated {
                 println!("agent-buddy v{} is already up to date.", report.version);
             } else {
+                if report.daemon_stopped_before_update {
+                    println!(
+                        "Stopped the idle agent-buddy-daemon gracefully before replacing binaries."
+                    );
+                }
                 if !report.binaries_updated.is_empty() {
                     println!(
                         "Updated DCC Buddy from v{} to v{} ({}).",
@@ -903,6 +952,7 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
             skills_updated: Vec::new(),
             reload_required: false,
             daemon_restart_recommended: false,
+            daemon_stopped_before_update: false,
             skills_error: None,
         });
     }
@@ -934,6 +984,11 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
         extract_tar_gz_safely(&archive_bytes, staging.path())?;
     }
 
+    let daemon_stopped_before_update = if needs_binary_update {
+        stop_daemon_before_update()?
+    } else {
+        false
+    };
     let binaries_updated = if needs_binary_update {
         let current_exe = std::env::current_exe()
             .map_err(|e| format!("failed resolving current executable path: {e}"))?;
@@ -956,6 +1011,7 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
         policy,
         binaries_updated,
         daemon_running,
+        daemon_stopped_before_update,
         sync_result,
     ))
 }
@@ -966,6 +1022,7 @@ fn finalize_apply_after_binary_swap(
     policy: UpdatePolicy,
     binaries_updated: Vec<String>,
     daemon_restart_recommended: bool,
+    daemon_stopped_before_update: bool,
     sync_result: Result<SkillSyncReport, String>,
 ) -> ApplyReport {
     let (skills_refreshed, skills_updated, skills_error) = match sync_result {
@@ -989,6 +1046,7 @@ fn finalize_apply_after_binary_swap(
         skills_updated,
         reload_required: skills_refreshed > 0,
         daemon_restart_recommended,
+        daemon_stopped_before_update,
         skills_error,
     }
 }
@@ -1226,6 +1284,7 @@ mod tests {
             UpdatePolicy::Ask,
             Vec::new(),
             false,
+            false,
             Ok(SkillSyncReport {
                 skills_refreshed: 1,
                 updated: vec![skill_sync::RefreshedSkill {
@@ -1251,6 +1310,7 @@ mod tests {
             UpdatePolicy::Ask,
             vec!["agent-buddy".to_owned(), "agent-buddy-daemon".to_owned()],
             false,
+            false,
             Err("permission denied syncing ~/.claude/skills/agent-buddy-driver".to_owned()),
         );
         assert!(report.updated);
@@ -1273,6 +1333,7 @@ mod tests {
             "0.4.0",
             UpdatePolicy::Auto,
             vec!["agent-buddy".to_owned(), "agent-buddy-daemon".to_owned()],
+            true,
             true,
             Ok(SkillSyncReport {
                 skills_refreshed: 1,
