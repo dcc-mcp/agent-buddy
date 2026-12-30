@@ -1092,6 +1092,68 @@ fn print_control_result(json_output: bool, value: serde_json::Value, message: &s
     }
 }
 
+fn is_session_active(session: &agent_buddy_protocol::SessionSnapshot) -> bool {
+    matches!(
+        session.status,
+        BuddyStatus::Capture
+            | BuddyStatus::Search
+            | BuddyStatus::Busy
+            | BuddyStatus::Waiting
+            | BuddyStatus::Connecting
+    ) || session.active_interaction.is_some()
+}
+
+pub(crate) fn is_guardian_lock_held(endpoint: &str) -> bool {
+    let lock_path = crate::ipc::guardian_lock_path_for_endpoint(endpoint);
+    if !lock_path.exists() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(false)
+            .share_mode(0)
+            .open(&lock_path)
+            .is_err()
+    }
+    #[cfg(not(windows))]
+    {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(false)
+            .open(&lock_path)
+        {
+            Ok(file) => file.try_lock().is_err(),
+            Err(_) => false,
+        }
+    }
+}
+
+/// Wait for the recorded daemon PID (and its guardian lock, if present) to exit
+/// without terminating any process. Returns a retryable timeout error on expiry.
+pub(crate) fn wait_for_daemon_exit(
+    pid: u32,
+    endpoint: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let daemon_alive = pid != 0 && crate::reducer::is_process_alive(pid);
+        let guardian_alive = is_guardian_lock_held(endpoint);
+        if !daemon_alive && !guardian_alive {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("shutdown_timeout".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
 fn run_hide(json_output: bool) -> i32 {
     let client = BuddyClient::try_connect();
     if !client.is_connected() {
@@ -1103,8 +1165,16 @@ fn run_hide(json_output: bool) -> i32 {
             "DCC Buddy daemon is not running.",
         );
     }
-    let ack = client.yield_overlay_with_ttl(None, Duration::from_millis(250), USER_HIDE_TTL_MS);
-    if !ack.yielded {
+    let Some(ack) = client.hide_overlay(USER_HIDE_TTL_MS, Duration::from_millis(500)) else {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "hidden": false, "error": "daemon did not confirm overlay hide"
+            }),
+            "DCC Buddy could not hide the overlay.",
+        );
+    };
+    if !ack.ok || !ack.hidden {
         return print_control_result(
             json_output,
             json!({
@@ -1115,12 +1185,12 @@ fn run_hide(json_output: bool) -> i32 {
         );
     }
     let marker = user_hide_marker_path();
-    let value = json!({"schema": 1, "token": ack.token, "hidden": true});
+    let persisted = json!({"schema": 1, "token": ack.token, "hidden": true});
     if let Some(parent) = marker.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Err(err) = fs::write(&marker, format!("{}\n", value)) {
-        let _ = client.restore_overlay(ack.token);
+    if let Err(err) = fs::write(&marker, format!("{}\n", persisted)) {
+        let _ = client.unhide_overlay(ack.token, Duration::from_millis(500));
         return print_control_result(
             json_output,
             json!({
@@ -1131,7 +1201,7 @@ fn run_hide(json_output: bool) -> i32 {
     }
     print_control_result(
         json_output,
-        value,
+        json!({"ok": true, "schema": 1, "token": ack.token, "hidden": true}),
         "DCC Buddy overlay hidden. Background work is unchanged.",
     )
 }
@@ -1161,7 +1231,7 @@ fn run_unhide(json_output: bool) -> i32 {
         );
     };
     let client = BuddyClient::try_connect();
-    if !client.is_connected() || !client.restore_overlay(token) {
+    if !client.is_connected() {
         return print_control_result(
             json_output,
             json!({
@@ -1169,6 +1239,18 @@ fn run_unhide(json_output: bool) -> i32 {
             }),
             "DCC Buddy daemon is not running.",
         );
+    }
+    match client.unhide_overlay(token, Duration::from_millis(500)) {
+        Some(ack) if ack.ok && !ack.hidden => {}
+        _ => {
+            return print_control_result(
+                json_output,
+                json!({
+                    "ok": false, "hidden": true, "error": "daemon did not confirm overlay restore"
+                }),
+                "DCC Buddy could not restore the overlay.",
+            );
+        }
     }
     let _ = fs::remove_file(&marker);
     print_control_result(
@@ -1190,33 +1272,28 @@ fn run_quit(json_output: bool) -> i32 {
             "DCC Buddy daemon is already stopped.",
         );
     }
-    if let Some(snapshot) = client.query(None, Duration::from_millis(300)) {
-        let active = snapshot.sessions.iter().any(|session| {
-            matches!(
-                session.status,
-                BuddyStatus::Capture
-                    | BuddyStatus::Search
-                    | BuddyStatus::Busy
-                    | BuddyStatus::Waiting
-                    | BuddyStatus::Connecting
-            ) || session.active_interaction.is_some()
-        });
-        if active {
-            return print_control_result(
-                json_output,
-                json!({
-                    "ok": false, "stopped": false, "error": "active work is in progress",
-                    "reason": "active_work"
-                }),
-                "DCC Buddy is busy. Finish or cancel active work before quitting.",
-            );
-        }
+    let Some(ack) = client.query_ack(None, Duration::from_millis(300)) else {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false,
+                "error": "could not query daemon activity before quitting; retry shortly",
+                "reason": "query_failed"
+            }),
+            "DCC Buddy could not verify whether work is active. Retry shortly.",
+        );
+    };
+    if ack.has_active_work || ack.snapshot.sessions.iter().any(is_session_active) {
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false, "error": "active work is in progress",
+                "reason": "active_work"
+            }),
+            "DCC Buddy is busy. Finish or cancel active work before quitting.",
+        );
     }
-    if !request_sidecar_eviction_for_endpoint(
-        &endpoint,
-        &agent_buddy_protocol::resolve_runtime_dir(),
-        sidecarkit::ShutdownReason::AdminStop,
-    ) {
+    let Some(quit_ack) = client.quit_if_idle(Duration::from_millis(1_500)) else {
         return print_control_result(
             json_output,
             json!({
@@ -1224,26 +1301,48 @@ fn run_quit(json_output: bool) -> i32 {
             }),
             "DCC Buddy did not accept a graceful quit request.",
         );
+    };
+    if !quit_ack.ok {
+        let reason = quit_ack.reason.unwrap_or_else(|| "quit_refused".to_owned());
+        let (error, message) = if reason == "active_work" {
+            (
+                "active work is in progress",
+                "DCC Buddy is busy. Finish or cancel active work before quitting.",
+            )
+        } else {
+            (
+                "daemon did not accept graceful quit",
+                "DCC Buddy did not accept a graceful quit request.",
+            )
+        };
+        return print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false, "error": error, "reason": reason
+            }),
+            message,
+        );
     }
-    let deadline = std::time::Instant::now() + Duration::from_millis(2_000);
-    while std::time::Instant::now() < deadline {
-        if probe_daemon(&endpoint).is_none() {
-            return print_control_result(
-                json_output,
-                json!({"ok": true, "stopped": true}),
-                "DCC Buddy quit cleanly.",
-            );
-        }
-        std::thread::sleep(Duration::from_millis(40));
+    let pid = if quit_ack.pid != 0 {
+        quit_ack.pid
+    } else {
+        probe_daemon(&endpoint).map(|p| p.pid).unwrap_or(0)
+    };
+    match wait_for_daemon_exit(pid, &endpoint, Duration::from_millis(2_000)) {
+        Ok(()) => print_control_result(
+            json_output,
+            json!({"ok": true, "stopped": true}),
+            "DCC Buddy quit cleanly.",
+        ),
+        Err(reason) => print_control_result(
+            json_output,
+            json!({
+                "ok": false, "stopped": false, "error": "quit requested but daemon is still running",
+                "reason": reason
+            }),
+            "DCC Buddy quit is still in progress. Retry after the graceful shutdown window.",
+        ),
     }
-    print_control_result(
-        json_output,
-        json!({
-            "ok": false, "stopped": false, "error": "quit requested but daemon is still running",
-            "reason": "shutdown_timeout"
-        }),
-        "DCC Buddy quit is still in progress. Retry after the graceful shutdown window.",
-    )
 }
 
 fn run_stdio_loop(core: Arc<DaemonCore>) -> io::Result<()> {
@@ -2518,6 +2617,8 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                 };
                 let core = DaemonCore::for_desktop(renderer);
                 let (shutdown_tx, shutdown_rx) = watch::channel(false);
+                let (quit_tx, mut quit_rx) = watch::channel(false);
+                core.attach_graceful_quit(quit_tx);
 
                 let (http_listener, local_addr) = match bind_http(&opts.http_addr).await {
                     Ok(pair) => pair,
@@ -2585,6 +2686,10 @@ fn run_daemon(opts: DaemonOptions, bin_name: &str) -> i32 {
                     _ = ctx.shutdown() => {
                         tracing::info!("received sidecarkit shutdown/eviction signal");
                         ctx.recommended_exit_code()
+                    }
+                    _ = quit_rx.changed() => {
+                        tracing::info!("received atomic graceful quit request");
+                        0
                     }
                     res = ipc_tasks.join_next() => {
                         eprintln!("{bin_name}: IPC server stopped unexpectedly: {res:?}");

@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 use agent_buddy_protocol::{
     resolve_endpoint, BuddyCommand, BuddyEvent, BuddyGesture, BuddyRole, BuddyStatus,
     DaemonSnapshot, GizmoMode, InteractionKind, InteractionPhase, MarqueeShape, OravPhase, PongAck,
-    PresentationFrame, QuerySnapshotAck, ScreenPoint, TargetRef, ToolKind, YieldOverlayAck,
-    YieldOverlayRequest, DEFAULT_QUERY_TIMEOUT_MS, DEFAULT_YIELD_TIMEOUT_MS, DEFAULT_YIELD_TTL_MS,
-    ENV_DISABLE, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    PresentationFrame, QuerySnapshotAck, QuitAck, ScreenPoint, TargetRef, ToolKind, UserHideAck,
+    YieldOverlayAck, YieldOverlayRequest, DEFAULT_QUERY_TIMEOUT_MS, DEFAULT_YIELD_TIMEOUT_MS,
+    DEFAULT_YIELD_TTL_MS, ENV_DISABLE, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
@@ -965,8 +965,99 @@ impl BuddyClient {
         inner.tx.try_send(frame).is_ok()
     }
 
+    /// Requests a daemon-owned persistent user hide (survives CLI disconnect).
+    pub fn hide_overlay(&self, ttl_ms: u64, timeout: Duration) -> Option<UserHideAck> {
+        if !self.is_connected() {
+            return None;
+        }
+        let inner = self.current_inner()?;
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        let req_timeout_ms = timeout.as_millis().clamp(1, 5_000) as u64;
+        let cmd = BuddyCommand::HideOverlay {
+            protocol_version: PROTOCOL_VERSION,
+            token,
+            ttl_ms: ttl_ms.max(1),
+            timeout_ms: Some(req_timeout_ms),
+        };
+        let frame = cmd.to_jsonl().ok()?;
+        let mut sync = inner.sync.lock().ok()?;
+        let transport = sync.transport.as_mut()?;
+        if transport.write_frame_timeout(&frame, timeout).is_err() {
+            self.retire(&inner, &mut sync);
+            return None;
+        }
+        match Self::read_matching_ack(&mut **transport, token, "token", timeout) {
+            Ok(Some(val)) => serde_json::from_value(val).ok(),
+            Ok(None) => None,
+            Err(_) => {
+                self.retire(&inner, &mut sync);
+                None
+            }
+        }
+    }
+
+    /// Releases a daemon-owned persistent user hide across processes and waits for acknowledgement.
+    pub fn unhide_overlay(&self, token: u64, timeout: Duration) -> Option<UserHideAck> {
+        if !self.is_connected() {
+            return None;
+        }
+        let inner = self.current_inner()?;
+        let cmd = BuddyCommand::UnhideOverlay {
+            protocol_version: PROTOCOL_VERSION,
+            token,
+        };
+        let frame = cmd.to_jsonl().ok()?;
+        let mut sync = inner.sync.lock().ok()?;
+        let transport = sync.transport.as_mut()?;
+        if transport.write_frame_timeout(&frame, timeout).is_err() {
+            self.retire(&inner, &mut sync);
+            return None;
+        }
+        match Self::read_matching_ack(&mut **transport, token, "token", timeout) {
+            Ok(Some(val)) => serde_json::from_value(val).ok(),
+            Ok(None) => None,
+            Err(_) => {
+                self.retire(&inner, &mut sync);
+                None
+            }
+        }
+    }
+
+    /// Atomically asks the connected daemon to begin graceful shutdown if no work is active.
+    pub fn quit_if_idle(&self, timeout: Duration) -> Option<QuitAck> {
+        if !self.is_connected() {
+            return None;
+        }
+        let inner = self.current_inner()?;
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        let cmd = BuddyCommand::QuitIfIdle {
+            protocol_version: PROTOCOL_VERSION,
+            token,
+        };
+        let frame = cmd.to_jsonl().ok()?;
+        let mut sync = inner.sync.lock().ok()?;
+        let transport = sync.transport.as_mut()?;
+        if transport.write_frame_timeout(&frame, timeout).is_err() {
+            self.retire(&inner, &mut sync);
+            return None;
+        }
+        match Self::read_matching_ack(&mut **transport, token, "token", timeout) {
+            Ok(Some(val)) => serde_json::from_value(val).ok(),
+            Ok(None) => None,
+            Err(_) => {
+                self.retire(&inner, &mut sync);
+                None
+            }
+        }
+    }
+
     /// Queries the live reduced daemon state snapshot within `timeout`.
     pub fn query(&self, session: Option<&str>, timeout: Duration) -> Option<DaemonSnapshot> {
+        self.query_ack(session, timeout).map(|ack| ack.snapshot)
+    }
+
+    /// Queries the live daemon snapshot together with `has_active_work` (including queued spawns).
+    pub fn query_ack(&self, session: Option<&str>, timeout: Duration) -> Option<QuerySnapshotAck> {
         if !self.is_connected() {
             return None;
         }
@@ -985,10 +1076,7 @@ impl BuddyClient {
             return None;
         }
         match Self::read_matching_ack(&mut **transport, token, "token", timeout) {
-            Ok(Some(val)) => {
-                let ack: QuerySnapshotAck = serde_json::from_value(val).ok()?;
-                Some(ack.snapshot)
-            }
+            Ok(Some(val)) => serde_json::from_value(val).ok(),
             Ok(None) => None,
             Err(_) => {
                 self.retire(&inner, &mut sync);
@@ -1554,6 +1642,7 @@ mod tests {
                 sessions: vec![],
                 recent_events: vec![],
             },
+            has_active_work: false,
         })
         .unwrap()
             + "\n";

@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agent_buddy_client::BuddyClient;
-use agent_buddy_protocol::{BuddyStatus, resolve_endpoint, resolve_runtime_dir};
+use agent_buddy_protocol::resolve_endpoint;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -627,11 +627,11 @@ pub(crate) fn validate_daemon_bin_override_for_update_in(
     Ok(())
 }
 
-fn replace_binaries_transactional(
+fn preflight_staged_binaries(
     staged_dir: &Path,
     current_exe: &Path,
     expected_version: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<(PathBuf, PathBuf), String> {
     let ext = std::env::consts::EXE_SUFFIX;
     let cli_name = format!("agent-buddy{ext}");
     let daemon_name = format!("agent-buddy-daemon{ext}");
@@ -644,9 +644,7 @@ fn replace_binaries_transactional(
 
     validate_daemon_bin_override_for_update_in(current_exe, agent_buddy_protocol::config_env)?;
 
-    replace_pair_with_rollback(&staged_cli, &staged_daemon, current_exe, |p| {
-        self_replace::self_replace(p)
-    })
+    Ok((staged_cli, staged_daemon))
 }
 
 pub(crate) fn replace_pair_with_rollback(
@@ -802,39 +800,38 @@ fn stop_daemon_before_update() -> Result<bool, String> {
     if !client.is_connected() {
         return Ok(false);
     }
-    if let Some(snapshot) = client.query(None, Duration::from_millis(300)) {
-        let active = snapshot.sessions.iter().any(|session| {
-            matches!(
-                session.status,
-                BuddyStatus::Capture
-                    | BuddyStatus::Search
-                    | BuddyStatus::Busy
-                    | BuddyStatus::Waiting
-                    | BuddyStatus::Connecting
-            ) || session.active_interaction.is_some()
-        });
-        if active {
-            return Err(
+    let Some(ack) = client.query_ack(None, Duration::from_millis(300)) else {
+        return Err(
+            "could not query agent-buddy-daemon activity before update; retry shortly".to_owned(),
+        );
+    };
+    if ack.has_active_work || ack.snapshot.sessions.iter().any(crate::is_session_active) {
+        return Err(
+            "active agent-buddy-daemon work prevents update; finish or cancel it and retry"
+                .to_owned(),
+        );
+    }
+    let Some(quit_ack) = client.quit_if_idle(Duration::from_millis(1_500)) else {
+        return Err("agent-buddy-daemon did not accept graceful shutdown before update".into());
+    };
+    if !quit_ack.ok {
+        return match quit_ack.reason.as_deref() {
+            Some("active_work") => Err(
                 "active agent-buddy-daemon work prevents update; finish or cancel it and retry"
                     .to_owned(),
-            );
-        }
+            ),
+            _ => Err("agent-buddy-daemon did not accept graceful shutdown before update".into()),
+        };
     }
-    if !crate::request_sidecar_eviction_for_endpoint(
-        &endpoint,
-        &resolve_runtime_dir(),
-        sidecarkit::ShutdownReason::AdminStop,
-    ) {
-        return Err("agent-buddy-daemon did not accept graceful shutdown before update".into());
-    }
-    let deadline = std::time::Instant::now() + Duration::from_millis(2_000);
-    while std::time::Instant::now() < deadline {
-        if crate::probe_daemon(&endpoint).is_none() {
-            return Ok(true);
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    Err("agent-buddy-daemon did not exit within the graceful shutdown window".into())
+    let pid = if quit_ack.pid != 0 {
+        quit_ack.pid
+    } else {
+        crate::probe_daemon(&endpoint).map(|p| p.pid).unwrap_or(0)
+    };
+    crate::wait_for_daemon_exit(pid, &endpoint, Duration::from_millis(2_000)).map_err(|_| {
+        "agent-buddy-daemon did not exit within the graceful shutdown window".to_owned()
+    })?;
+    Ok(true)
 }
 
 /// Execute `agent-buddy update apply [--json]`.
@@ -984,17 +981,19 @@ fn apply_latest_update() -> Result<ApplyReport, String> {
         extract_tar_gz_safely(&archive_bytes, staging.path())?;
     }
 
-    let daemon_stopped_before_update = if needs_binary_update {
-        stop_daemon_before_update()?
-    } else {
-        false
-    };
-    let binaries_updated = if needs_binary_update {
+    let (daemon_stopped_before_update, binaries_updated) = if needs_binary_update {
         let current_exe = std::env::current_exe()
             .map_err(|e| format!("failed resolving current executable path: {e}"))?;
-        replace_binaries_transactional(staging.path(), &current_exe, &latest_ver_str)?
+        // Complete non-mutating staged binary and override validation before stopping the daemon.
+        let (staged_cli, staged_daemon) =
+            preflight_staged_binaries(staging.path(), &current_exe, &latest_ver_str)?;
+        let stopped = stop_daemon_before_update()?;
+        let updated = replace_pair_with_rollback(&staged_cli, &staged_daemon, &current_exe, |p| {
+            self_replace::self_replace(p)
+        })?;
+        (stopped, updated)
     } else {
-        Vec::new()
+        (false, Vec::new())
     };
 
     let bundled_skills = staging.path().join("skills");

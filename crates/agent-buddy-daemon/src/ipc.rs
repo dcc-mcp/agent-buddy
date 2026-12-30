@@ -4,15 +4,15 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
     BuddyCommand, BuddyEvent, DEFAULT_ENDPOINT, DaemonSnapshot, MAX_FRAME_BYTES, PROTOCOL_VERSION,
-    PongAck, PresentationFrame, QuerySnapshotAck, TimestampedBuddyEvent, YieldOverlayAck,
-    resolve_lock_path, resolve_runtime_dir,
+    PongAck, PresentationFrame, QuerySnapshotAck, QuitAck, TimestampedBuddyEvent, UserHideAck,
+    YieldOverlayAck, resolve_lock_path, resolve_runtime_dir,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -50,6 +50,8 @@ pub struct DaemonCore {
     next_owner: AtomicU64,
     // Keep publications in reducer order while allowing snapshot queries during rendering.
     publication: Mutex<()>,
+    shutting_down: AtomicBool,
+    graceful_quit_tx: Mutex<Option<watch::Sender<bool>>>,
 }
 
 impl DaemonCore {
@@ -78,7 +80,57 @@ impl DaemonCore {
             pid: std::process::id(),
             next_owner: AtomicU64::new(1),
             publication: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
+            graceful_quit_tx: Mutex::new(None),
         })
+    }
+
+    pub fn attach_graceful_quit(&self, tx: watch::Sender<bool>) {
+        if let Ok(mut guard) = self.graceful_quit_tx.lock() {
+            *guard = Some(tx);
+        }
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub fn has_active_work(&self) -> bool {
+        let mut guard = self
+            .reducer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.tick_for_query(now_ms());
+        guard.has_active_work()
+    }
+
+    /// Atomically verify idle state (including queued spawns) and stop admitting
+    /// new work before signalling graceful daemon shutdown.
+    pub fn try_begin_graceful_shutdown(&self) -> Result<(), &'static str> {
+        let tx = {
+            let mut guard = self
+                .reducer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.tick(now_ms());
+            if guard.has_active_work() {
+                return Err("active_work");
+            }
+            let tx = self
+                .graceful_quit_tx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if tx.is_none() {
+                return Err("unsupported");
+            }
+            self.shutting_down.store(true, Ordering::Release);
+            tx
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(true);
+        }
+        Ok(())
     }
 
     pub fn set_http_addr(&self, addr: Option<String>) {
@@ -96,13 +148,18 @@ impl DaemonCore {
     }
 
     pub fn snapshot(&self, session: Option<&str>) -> DaemonSnapshot {
+        self.snapshot_with_activity(session).0
+    }
+
+    pub fn snapshot_with_activity(&self, session: Option<&str>) -> (DaemonSnapshot, bool) {
         let now = now_ms();
         let mut guard = self
             .reducer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.tick_for_query(now);
-        guard.snapshot(now, session)
+        let active = guard.has_active_work();
+        (guard.snapshot(now, session), active)
     }
 
     pub fn tick_timers(&self) {
@@ -163,6 +220,10 @@ impl DaemonCore {
         match envelope.frame.command {
             BuddyCommand::Emit { event, .. } => {
                 self.update_and_publish(|guard, now| {
+                    if self.shutting_down.load(Ordering::Acquire) {
+                        tracing::debug!("dropping emit frame during graceful shutdown");
+                        return None;
+                    }
                     let (event, publish) = guard.reduce_presented(event, owner, now, tool_kind);
                     publish.then_some(event)
                 });
@@ -196,11 +257,82 @@ impl DaemonCore {
                 });
                 Ok(None)
             }
+            BuddyCommand::HideOverlay {
+                token,
+                ttl_ms,
+                timeout_ms,
+                ..
+            } => {
+                let start = Instant::now();
+                let _publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+                {
+                    let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.set_user_hidden(token, ttl_ms, now_ms());
+                }
+                let budget = Duration::from_millis(timeout_ms.unwrap_or(250).clamp(1, 5_000));
+                let hidden = self
+                    .renderer
+                    .yield_overlay(None, budget.saturating_sub(start.elapsed()));
+                if !hidden {
+                    let mut guard = self.reducer.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.clear_user_hidden(token, now_ms());
+                }
+                let ack = UserHideAck {
+                    token,
+                    ok: hidden,
+                    hidden,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                };
+                let mut json = serde_json::to_string(&ack)?;
+                json.push('\n');
+                Ok(Some(json))
+            }
+            BuddyCommand::UnhideOverlay { token, .. } => {
+                let start = Instant::now();
+                self.update_and_publish(|guard, now| {
+                    guard.clear_user_hidden(token, now);
+                    None
+                });
+                let still_hidden = self
+                    .reducer
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_user_hidden();
+                let ack = UserHideAck {
+                    token,
+                    ok: !still_hidden,
+                    hidden: still_hidden,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                };
+                let mut json = serde_json::to_string(&ack)?;
+                json.push('\n');
+                Ok(Some(json))
+            }
+            BuddyCommand::QuitIfIdle { token, .. } => {
+                let ack = match self.try_begin_graceful_shutdown() {
+                    Ok(()) => QuitAck {
+                        token,
+                        ok: true,
+                        reason: None,
+                        pid: self.pid,
+                    },
+                    Err(reason) => QuitAck {
+                        token,
+                        ok: false,
+                        reason: Some(reason.to_owned()),
+                        pid: self.pid,
+                    },
+                };
+                let mut json = serde_json::to_string(&ack)?;
+                json.push('\n');
+                Ok(Some(json))
+            }
             BuddyCommand::Query { token, session, .. } => {
-                let snap = self.snapshot(session.as_deref());
+                let (snap, has_active_work) = self.snapshot_with_activity(session.as_deref());
                 let ack = QuerySnapshotAck {
                     token,
                     snapshot: snap,
+                    has_active_work,
                 };
                 let mut json = serde_json::to_string(&ack)?;
                 json.push('\n');
