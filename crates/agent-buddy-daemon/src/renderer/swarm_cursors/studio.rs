@@ -267,8 +267,10 @@ pub(super) fn gesture_pose(
         Oops | Shake => Warn,
         _ if phase < 0.14 => Look,
         Wave | Cheer | Love | Jump | Spin | Wake | Nod => Happy,
-        Code | Click | Tweak | Keyframe | Build | Clean | Delete | Run | Dash => Work,
-        Search | Think | Read | Attention | Shrug | Brake | Stretch | Bow => Look,
+        Code | Click | Tweak | Keyframe | Build | Clean | Delete | Run | Dash | Queue => Work,
+        Search | Think | Read | Attention | Shrug | Brake | Stretch | Bow | Takeover | Capture
+        | Verify | Pause => Look,
+        Resume => Happy,
     }
 }
 
@@ -368,7 +370,11 @@ mod tests {
                         role.as_str()
                     }
                 );
-                let art = design["statusArt"][status.as_str()].as_str().unwrap();
+                let art = if status == BuddyStatus::Waiting {
+                    "look"
+                } else {
+                    design["statusArt"][status.as_str()].as_str().unwrap()
+                };
                 let expected: SwarmGoopMood = serde_json::from_value(art.into()).unwrap();
                 assert!(std::ptr::eq(
                     pack.frame(event.mood.unwrap()).unwrap(),

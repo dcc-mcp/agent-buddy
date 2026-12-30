@@ -205,6 +205,13 @@ pub struct BannerColor {
 
 pub const SHARED_CURSOR_ACCENT: BannerColor = color_from_token(theme_tokens::CURSOR_ACCENT);
 
+/// Artwork semantic colors used by the target frame. The frame follows the
+/// current scenario, while the companion body keeps its role palette.
+pub const FRAME_SIGNAL_RGB: (u8, u8, u8) = (0x16, 0xB9, 0xE6);
+pub const FRAME_SUCCESS_RGB: (u8, u8, u8) = (0x04, 0x72, 0x5B);
+pub const FRAME_WARNING_RGB: (u8, u8, u8) = (0xE9, 0xAD, 0x55);
+pub const FRAME_DANGER_RGB: (u8, u8, u8) = (0xE5, 0x65, 0x50);
+
 const fn color_from_token((red, green, blue): (u8, u8, u8)) -> BannerColor {
     BannerColor { red, green, blue }
 }
@@ -2052,7 +2059,10 @@ impl NativeOverlayRenderer {
         let stay_perched = session.active_interaction.is_none()
             && (matches!(
                 status,
-                BuddyStatus::Capture | BuddyStatus::Done | BuddyStatus::Failed
+                BuddyStatus::Capture
+                    | BuddyStatus::Waiting
+                    | BuddyStatus::Done
+                    | BuddyStatus::Failed
             ) || waiting_for_result);
         let element_rect_resolved =
             session
@@ -2256,6 +2266,9 @@ impl NativeOverlayRenderer {
 
         let (x, y, space, latch_anchor) = if let Some((px, py, sp)) = explicit_point {
             (px, py, sp, None)
+        } else if stay_perched && status == BuddyStatus::Waiting {
+            // Waiting companions return to the top perch even for non-Lead specialists.
+            (0.90, 0.08, SwarmCursorSpace::WindowNormalized, None)
         } else if is_sub {
             // Helper sub-agents without their own work point gather around their parent's live
             // work point (`x = NaN` follow sentinel, `y` = orbit slot) instead of lining up in
@@ -2276,7 +2289,8 @@ impl NativeOverlayRenderer {
             (f64::NAN, 0.0, SwarmCursorSpace::WindowNormalized, None)
         };
 
-        let silent_rpc_only = session.active_interaction.is_none()
+        let silent_rpc_only = status != BuddyStatus::Waiting
+            && session.active_interaction.is_none()
             && session.expression.is_none()
             && session
                 .detail
@@ -2292,6 +2306,7 @@ impl NativeOverlayRenderer {
                 BuddyStatus::Idle => SwarmGoopMood::Idle,
                 BuddyStatus::Capture | BuddyStatus::Search => SwarmGoopMood::Look,
                 BuddyStatus::Busy => SwarmGoopMood::Work,
+                BuddyStatus::Waiting => SwarmGoopMood::Shy,
                 BuddyStatus::Connecting => SwarmGoopMood::Shy,
                 BuddyStatus::Done => SwarmGoopMood::Happy,
                 BuddyStatus::Failed => SwarmGoopMood::Warn,
@@ -2591,6 +2606,20 @@ impl NativeOverlayRenderer {
                     None,
                     None,
                 ),
+                (BuddyStatus::Waiting, _) => (
+                    // Human takeover is a safe pause. Keep the companion at the top
+                    // perch and show an explicit wait impression without implying input.
+                    SwarmCursorTool::Pointer,
+                    SwarmCursorEffect::None,
+                    Some(agent_buddy_protocol::skin::SwarmSignalSlot {
+                        impression: agent_buddy_protocol::skin::SwarmCursorImpression::Wait,
+                        badge: Some("Human control".to_owned()),
+                        ..Default::default()
+                    }),
+                    Vec::new(),
+                    None,
+                    None,
+                ),
                 (BuddyStatus::Done, _) => (
                     SwarmCursorTool::Pointer,
                     SwarmCursorEffect::None,
@@ -2731,6 +2760,8 @@ impl NativeOverlayRenderer {
                 }
                 .to_owned(),
             )
+        } else if status == BuddyStatus::Waiting {
+            Some("Waiting for your input".to_owned())
         } else if status == BuddyStatus::Done {
             Some("Completed".to_owned())
         } else if status == BuddyStatus::Failed {
@@ -5392,6 +5423,44 @@ mod tests {
             "the older lead's cue must not be discarded by the work election"
         );
         assert_eq!(desktop.bubble.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn waiting_specialist_perches_and_ignores_retained_polling_detail() {
+        let session = SessionSnapshot {
+            session: "code-1".into(),
+            role: BuddyRole::Code,
+            parent: None,
+            label: "Code".into(),
+            dcc_type: Some("blender".into()),
+            status: BuddyStatus::Waiting,
+            detail: Some("get_state".into()),
+            progress: None,
+            orav_phase: None,
+            orav_ok: None,
+            active_interaction: None,
+            expression: None,
+            target: Some(TargetRef {
+                hwnd: Some(42),
+                element_ref: Some("btn".into()),
+                rect: Some(ScreenRect {
+                    x: 100.0,
+                    y: 200.0,
+                    width: 80.0,
+                    height: 30.0,
+                }),
+                coord_space: Some(CoordSpace::ScreenPhysical),
+                ..TargetRef::default()
+            }),
+            spawned_at_ms: 0,
+            updated_at_ms: 100,
+        };
+        let event = NativeOverlayRenderer::session_to_cursor_event(&session, 100);
+        assert!(event.x.is_finite() && event.y.is_finite());
+        assert_eq!((event.x, event.y), (0.90, 0.08));
+        assert_eq!(event.mood, Some(SwarmGoopMood::Shy));
+        assert_eq!(event.verb.as_deref(), Some("Waiting for your input"));
+        assert!(event.signal.is_some());
     }
 }
 

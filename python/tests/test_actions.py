@@ -29,7 +29,7 @@ class ActionTests(unittest.TestCase):
             self.assertIs(gesture_for_action(g.value), g)
 
     def test_core_work_verbs_are_covered(self):
-        for verb in ("search", "click", "delete", "clean", "keyframe", "tweak", "run", "build", "rest"):
+        for verb in ("search", "click", "delete", "clean", "keyframe", "tweak", "run", "build", "rest", "takeover", "queue", "capture", "verify", "pause"):
             self.assertIsNotNone(gesture_for_action(verb), verb)
 
     def test_mcp_lists_tools_and_degrades_without_daemon(self):

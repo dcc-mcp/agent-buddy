@@ -9,12 +9,13 @@ export function resolveEndpoint(endpoint?: string): string;
 
 type Tags<T extends string> = { readonly [V in T as Uppercase<V>]: V };
 export type BuddyRole = "lead" | "model" | "rig" | "skin" | "anim" | "param" | "lookdev" | "code";
-export type BuddyStatus = "idle" | "capture" | "search" | "busy" | "connecting" | "done" | "failed";
+export type BuddyStatus = "idle" | "capture" | "search" | "busy" | "waiting" | "connecting" | "done" | "failed";
 export type OravPhase = "observe" | "reflect" | "act" | "verify";
 export type BuddyGesture =
   | "wave" | "nod" | "shake" | "jump" | "spin" | "bow" | "cheer"
   | "think" | "love" | "shrug" | "sleep" | "wake" | "attention"
-  | "run" | "dash" | "brake" | "search" | "code" | "click" | "delete" | "clean" | "tweak" | "keyframe" | "build" | "read" | "oops" | "stretch" | "yawn";
+  | "run" | "dash" | "brake" | "search" | "code" | "click" | "delete" | "clean" | "tweak" | "keyframe" | "build" | "read" | "oops" | "stretch" | "yawn"
+  | "takeover" | "queue" | "capture" | "verify" | "pause" | "resume";
 export const BuddyRole: Tags<BuddyRole>;
 export const BuddyStatus: Tags<BuddyStatus>;
 export const OravPhase: Tags<OravPhase>;

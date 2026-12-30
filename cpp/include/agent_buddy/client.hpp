@@ -41,13 +41,14 @@ inline constexpr const char* kDefaultEndpoint = "~/.dcc-mcp/buddy.sock";
 #endif
 
 enum class BuddyRole { Lead, Model, Rig, Skin, Anim, Param, Lookdev, Code };
-enum class BuddyStatus { Idle, Capture, Search, Busy, Connecting, Done, Failed };
+enum class BuddyStatus { Idle, Capture, Search, Busy, Waiting, Connecting, Done, Failed };
 enum class BuddyToolKind { Mcp, Cua };
 enum class OravPhase { Observe, Reflect, Act, Verify };
 enum class InteractionPhase { Begin, Update, End, Cancel };
 enum class BuddyGesture {
   Wave, Nod, Shake, Jump, Spin, Bow, Cheer, Think, Love, Shrug, Sleep, Wake, Attention,
-  Run, Dash, Brake, Search, Code, Click, Delete, Clean, Tweak, Keyframe, Build, Read, Oops, Stretch, Yawn
+  Run, Dash, Brake, Search, Code, Click, Delete, Clean, Tweak, Keyframe, Build, Read, Oops, Stretch, Yawn,
+  Takeover, Queue, Capture, Verify, Pause, Resume
 };
 struct ScreenPoint { double x = 0.0, y = 0.0; };
 struct YieldOverlayAck { uint64_t token = 0; bool yielded = true; uint64_t elapsed_ms = 0; };
@@ -65,7 +66,7 @@ inline const char* to_string(BuddyRole value) {
   return detail::wire_name(value, names);
 }
 inline const char* to_string(BuddyStatus value) {
-  constexpr const char* names[] = {"idle", "capture", "search", "busy", "connecting", "done", "failed"};
+  constexpr const char* names[] = {"idle", "capture", "search", "busy", "waiting", "connecting", "done", "failed"};
   return detail::wire_name(value, names);
 }
 inline const char* to_string(OravPhase value) {
@@ -79,7 +80,8 @@ inline const char* to_string(InteractionPhase value) {
 inline const char* to_string(BuddyGesture value) {
   constexpr const char* names[] = {"wave", "nod",   "shake", "jump",     "spin",  "bow",  "cheer",
                                    "think", "love",  "shrug", "sleep",    "wake",  "attention",
-                                   "run", "dash", "brake", "search", "code", "click", "delete", "clean", "tweak", "keyframe", "build", "read", "oops", "stretch", "yawn"};
+                                   "run", "dash", "brake", "search", "code", "click", "delete", "clean", "tweak", "keyframe", "build", "read", "oops", "stretch", "yawn",
+                                   "takeover", "queue", "capture", "verify", "pause", "resume"};
   return detail::wire_name(value, names);
 }
 

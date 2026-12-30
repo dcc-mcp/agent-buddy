@@ -15,8 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use agent_buddy_protocol::skin::{
-    SwarmBodyShape, SwarmCursorEffect, SwarmCursorEvent, SwarmCursorLod, SwarmDockMode,
-    SwarmOverlaySettings,
+    SwarmBodyShape, SwarmCursorEffect, SwarmCursorEvent, SwarmCursorLod, SwarmCursorTool,
+    SwarmDockMode, SwarmGoopMood, SwarmOverlaySettings,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -1296,6 +1296,46 @@ fn local_status_entry(scene: &SwarmSceneState) -> bool {
         })
 }
 
+/// Select the target-frame hue from the current semantic scenario.
+///
+/// Role colors remain on the body and cursor. The frame is safety feedback, so
+/// terminal outcomes and human handoff take precedence over the role palette.
+fn semantic_frame_rgb(scene: &SwarmSceneState) -> (u8, u8, u8) {
+    let Some(cursor) = scene
+        .cursors
+        .values()
+        .filter(|c| c.mood != SwarmGoopMood::Idle && c.merge_age.is_none())
+        .max_by_key(|c| {
+            let has_interaction = c.tool != SwarmCursorTool::Pointer || c.highlight_rect.is_some();
+            (
+                u8::from(has_interaction),
+                u8::from(c.parent_id.is_some()),
+                c.last_event_at,
+            )
+        })
+    else {
+        return scene.skin.primary_rgb();
+    };
+
+    use agent_buddy_protocol::skin::SwarmCursorImpression;
+    if let Some(signal) = &cursor.signal {
+        match signal.impression {
+            SwarmCursorImpression::Warn => return crate::renderer::FRAME_DANGER_RGB,
+            SwarmCursorImpression::Done => return crate::renderer::FRAME_SUCCESS_RGB,
+            SwarmCursorImpression::Wait if signal.badge.as_deref() == Some("Human control") => {
+                return crate::renderer::FRAME_WARNING_RGB;
+            }
+            _ => {}
+        }
+    }
+    match cursor.mood {
+        SwarmGoopMood::Warn => crate::renderer::FRAME_DANGER_RGB,
+        SwarmGoopMood::Happy => crate::renderer::FRAME_SUCCESS_RGB,
+        SwarmGoopMood::Look | SwarmGoopMood::Shy => crate::renderer::FRAME_SIGNAL_RGB,
+        SwarmGoopMood::Work | SwarmGoopMood::Blink | SwarmGoopMood::Idle => cursor.rgb,
+    }
+}
+
 fn run_overlay_thread(
     config: SwarmOverlayConfig,
     review: Option<WindowReview>,
@@ -1894,9 +1934,9 @@ fn run_overlay_thread(
             canvas.clear_rects(&prev_dirty);
         }
 
-        // 0. Agent-colored breathing 4-edge target window border (slim micro-glow when maximized!).
-        // Follows the currently acting agent's role hue (e.g. orange LookDev, purple Maya Agent,
-        // red Animator, cyan Blender Agent) with smooth color transitions.
+        // 0. Scenario-colored breathing 4-edge target window border.
+        // Work keeps the acting role hue. Observation, handoff, success and failure use
+        // Artwork semantic colors, with smooth transitions between scenarios.
         if show_frame {
             let (raw_alpha, wave) = if quality.breathing_border_hz == 0 {
                 (crate::renderer::TARGET_FRAME_ALPHA_MIN, 0.5)
@@ -1928,26 +1968,7 @@ fn run_overlay_thread(
                 let raw_t = (24.0 * scale).min(min_dim * 0.022);
                 (raw_t.round() as i32).clamp(8, 36)
             };
-            let acting_rgb = scene
-                .cursors
-                .values()
-                .filter(|c| {
-                    c.mood != agent_buddy_protocol::skin::SwarmGoopMood::Idle
-                        && c.merge_age.is_none()
-                })
-                .max_by_key(|c| {
-                    let has_interaction = c.tool
-                        != agent_buddy_protocol::skin::SwarmCursorTool::Pointer
-                        || c.highlight_rect.is_some();
-                    let is_active_child = c.parent_id.is_some();
-                    (
-                        u8::from(has_interaction),
-                        u8::from(is_active_child),
-                        c.last_event_at,
-                    )
-                })
-                .map(|c| c.rgb)
-                .unwrap_or_else(|| scene.skin.primary_rgb());
+            let acting_rgb = semantic_frame_rgb(&scene);
             let target_rgb = [
                 f32::from(acting_rgb.0),
                 f32::from(acting_rgb.1),

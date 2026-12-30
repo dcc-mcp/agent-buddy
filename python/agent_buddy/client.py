@@ -62,19 +62,20 @@ class BuddyToolKind(str, enum.Enum):
 
 
 class BuddyStatus(str, enum.Enum):
-    """Seven core companion statuses defined by RFC-0002 section 3.1."""
+    """Core companion statuses plus explicit human handoff."""
 
     IDLE = "idle"
     CAPTURE = "capture"
     SEARCH = "search"
     BUSY = "busy"
+    WAITING = "waiting"
     CONNECTING = "connecting"
     DONE = "done"
     FAILED = "failed"
 
     @property
     def priority(self) -> int:
-        """RFC-0002 priority rank (`failed=6 > connecting=5 > capture=4 > busy=3 > search=2 > done=1 > idle=0`)."""
+        """Priority rank with human handoff below capture and above active work."""
         return _STATUS_PRIORITY[self]
 
 
@@ -83,9 +84,10 @@ _STATUS_PRIORITY: Dict[BuddyStatus, int] = {
     BuddyStatus.DONE: 1,
     BuddyStatus.SEARCH: 2,
     BuddyStatus.BUSY: 3,
-    BuddyStatus.CAPTURE: 4,
-    BuddyStatus.CONNECTING: 5,
-    BuddyStatus.FAILED: 6,
+    BuddyStatus.WAITING: 4,
+    BuddyStatus.CAPTURE: 5,
+    BuddyStatus.CONNECTING: 6,
+    BuddyStatus.FAILED: 7,
 }
 
 
@@ -145,6 +147,12 @@ class BuddyGesture(str, enum.Enum):
     OOPS = "oops"
     STRETCH = "stretch"
     YAWN = "yawn"
+    TAKEOVER = "takeover"
+    QUEUE = "queue"
+    CAPTURE = "capture"
+    VERIFY = "verify"
+    PAUSE = "pause"
+    RESUME = "resume"
 
 
 SEMANTIC_ACTIONS: Dict[str, str] = {
@@ -179,6 +187,18 @@ SEMANTIC_ACTIONS: Dict[str, str] = {
     "download": "dash",
     "handoff": "dash",
     "transfer": "dash",
+    "takeover": "takeover",
+    "human_takeover": "takeover",
+    "human_control": "takeover",
+    "queue": "queue",
+    "queued": "queue",
+    "capture": "capture",
+    "screenshot": "capture",
+    "verify": "verify",
+    "readback": "verify",
+    "pause": "pause",
+    "paused": "pause",
+    "resume_work": "resume",
     "slow_down": "brake",
     "settle": "brake",
     "wait": "brake",
@@ -218,7 +238,7 @@ SEMANTIC_ACTIONS: Dict[str, str] = {
     "rest": "sleep",
     "sleep": "sleep",
     "wake": "wake",
-    "resume": "wake",
+    "resume": "resume",
     "stretch": "stretch",
     "warmup": "stretch",
     "yawn": "yawn",
@@ -1554,6 +1574,15 @@ class BuddySession:
         tool_kind: Optional[BuddyToolKind] = None,
     ) -> bool:
         return self.status(BuddyStatus.BUSY, detail=detail, progress=progress, target=target, tool_kind=tool_kind)
+
+    def waiting(
+        self,
+        detail: Optional[str] = "Waiting for your input",
+        *,
+        target: Optional[TargetLike] = None,
+    ) -> bool:
+        """Show a human-control pause without claiming that work completed."""
+        return self.status(BuddyStatus.WAITING, detail=detail, target=target)
 
     def search(
         self,

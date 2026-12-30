@@ -78,9 +78,9 @@ The CLI uses the native IPC transport. No window handle, host-specific SDK, netw
 
 `emit --status` and `emit --role` accept the following canonical values (case-insensitive). These canonical names are the preferred, stable values; a few backwards-compatible aliases are also accepted for roles (for example `master`/`orchestrator` for `lead`, `sculpt` for `model`, `animation` for `anim`, `render` for `lookdev`, `script`/`docs` for `code`). An invalid value exits with code 2 and prints the full candidate list. The canonical lists are available from `agent-buddy manifest` under `enums` and from `agent-buddy --help`.
 
-- **Status** (`--status`): `idle`, `capture`, `search`, `busy`, `connecting`, `done`, `failed`
+- **Status** (`--status`): `idle`, `capture`, `search`, `busy`, `waiting`, `connecting`, `done`, `failed`. `waiting` means human control is active and agent input is paused.
 - **Role** (`--role`, optional, defaults to `lead`): `lead`, `model`, `rig`, `skin`, `anim`, `param`, `lookdev`, `code`
-- **Gesture** (`--gesture`) includes social cues such as `wave` and `cheer`, travel cues such as `dash` and `brake`, and work cues such as `search`, `code`, `tweak` and `keyframe`. Run `agent-buddy manifest` for all 28 gestures.
+- **Gesture** (`--gesture`) includes social cues such as `wave` and `cheer`, travel cues such as `dash` and `brake`, work cues such as `search`, `code`, `tweak` and `keyframe`, plus `takeover`, `queue`, `capture`, `verify`, `pause` and `resume`. Run `agent-buddy manifest` for the complete list.
 
 ### Concurrent window activity
 

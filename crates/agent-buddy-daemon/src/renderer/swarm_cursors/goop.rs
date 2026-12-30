@@ -996,6 +996,34 @@ impl CompanionNode {
                 gesture_squash = 1.0 + gesture_wave * 0.10;
                 gesture_dy = gesture_wave * base_r * 0.05;
             }
+            Some(BuddyGesture::Takeover) => {
+                // Open a clear space for the human, then settle at the side.
+                gesture_dx = -face * base_r * (0.16 + gesture_wave * 0.20);
+                gesture_dy = -gesture_wave * base_r * 0.10;
+                gesture_stretch = 1.0 + gesture_wave * 0.08;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
+            Some(BuddyGesture::Queue) => {
+                // A compact stack-like bob communicates pending work without input.
+                let bob = (c.gesture_age * 12.0).sin().abs();
+                gesture_dy = -bob * base_r * 0.14;
+                gesture_dx = (c.gesture_age * 6.0).sin() * base_r * 0.08;
+            }
+            Some(BuddyGesture::Capture | BuddyGesture::Verify) => {
+                // Slow scan / read-back motion with a small magnifier-like lean.
+                gesture_dx = (c.gesture_age * 4.0).sin() * base_r * 0.20;
+                gesture_dy = -gesture_wave * base_r * 0.06;
+            }
+            Some(BuddyGesture::Pause) => {
+                gesture_dy = -gesture_wave * base_r * 0.08;
+                gesture_squash = 1.0 + gesture_wave * 0.05;
+                gesture_stretch = 1.0 / gesture_squash;
+            }
+            Some(BuddyGesture::Resume) => {
+                gesture_dy = -gesture_wave * base_r * 0.34;
+                gesture_stretch = 1.0 + gesture_wave * 0.12;
+                gesture_squash = 1.0 / gesture_stretch;
+            }
             None => {}
         }
         // Settle every one-shot without a last-frame jump. Keep the gesture

@@ -96,10 +96,10 @@ class TestBuddyClientV2(unittest.TestCase):
         else:
             self.assertEqual(DEFAULT_ENDPOINT, "~/.dcc-mcp/buddy.sock")
 
-    def test_seven_core_statuses_and_eight_roles(self) -> None:
+    def test_statuses_and_eight_roles(self) -> None:
         self.assertEqual(
             [s.value for s in BuddyStatus],
-            ["idle", "capture", "search", "busy", "connecting", "done", "failed"],
+            ["idle", "capture", "search", "busy", "waiting", "connecting", "done", "failed"],
         )
         self.assertEqual(
             [r.value for r in BuddyRole],
@@ -315,12 +315,12 @@ class TestBuddyClientV2(unittest.TestCase):
             ),
         )
 
-        # Wait for emit worker to flush all 17 frames (1 + 7 + 5 + 1 + 1 + 1 + 1 restore)
+        # Wait for emit worker to flush all 18 frames (1 + 8 + 5 + 1 + 1 + 1 + 1 restore)
         deadline = time.monotonic() + 2.0
-        while len(emit_t.frames) < 17 and time.monotonic() < deadline:
+        while len(emit_t.frames) < 18 and time.monotonic() < deadline:
             time.sleep(0.01)
 
-        self.assertEqual(len(emit_t.frames), 17)
+        self.assertEqual(len(emit_t.frames), 18)
         first = json.loads(emit_t.frames[0])
         self.assertEqual(first["cmd"], "emit")
         self.assertEqual(first["protocol_version"], 2)
