@@ -882,6 +882,15 @@ pub fn discover_available_skins(resolved: &ResolvedCuaConfig) -> Vec<DiscoveredS
             path: None,
         });
     }
+    for (key, role) in &super::cursor_contract::bundled_contract().roles {
+        out.push(DiscoveredSkin {
+            id: format!("cursor:{key}"),
+            name: role.name.clone(),
+            kind: format!("cursor_{}", role.kind),
+            source: "artwork_cursor_contract".to_owned(),
+            path: Some(PathBuf::from(&role.source)),
+        });
+    }
     for (alias, label) in [
         ("voxy", "Voxy (legacy vector)"),
         ("mint", "Voxy Studio Mint"),
