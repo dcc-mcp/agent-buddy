@@ -1,0 +1,929 @@
+{
+  "schema_version": 1,
+  "version": "0.1.0",
+  "name": "DCC Buddy shared state-driven cursor pack",
+  "studio_version": "0.2.0-rc.1",
+  "baseline_commit": "29a830a3b32e3745afbcadd706adbb9e85d6ba18",
+  "logical_size": 32,
+  "logical_anchor": [
+    4,
+    4
+  ],
+  "native_cursor_sizes": [
+    24,
+    32,
+    48,
+    64,
+    96,
+    128
+  ],
+  "shared_assets": {
+    "takeover": {
+      "path": "studio/cursors/variants/shared/takeover.png",
+      "sha256": "8f0d7b100f70ba106f0215c6654225029aea8d0cf1197bb8f7d62e24504615d5",
+      "width": 128,
+      "height": 128
+    },
+    "preview": {
+      "path": "studio/cursors/preview.png",
+      "sha256": "56906dc54f0c7adf742f72f5c8fe9f1022ddfe045281d3163f05a9d789701362"
+    }
+  },
+  "state_contract": {
+    "runtime_actions": [
+      "idle",
+      "observe",
+      "click",
+      "drag",
+      "scroll",
+      "text",
+      "key",
+      "navigate",
+      "app",
+      "transfer",
+      "record",
+      "system"
+    ],
+    "presentation_overrides": [
+      "waiting",
+      "done",
+      "failed",
+      "takeover"
+    ],
+    "takeover": "hide Agent portrait; always preserve native user cursor ownership",
+    "feedback": {
+      "click": "display click pose for 150ms then restore confirmed semantic state",
+      "done": "show completion only after confirmed result receipt",
+      "failed": "show warning only when reported by runtime",
+      "working": "progress arc follows confirmed execution; no synthetic progress"
+    }
+  },
+  "presentation_policy": {
+    "preferred_path": "transparent_source_raster",
+    "cua_v2_fallback": {
+      "profile": "cua-driver-actions-v2",
+      "canvas": [
+        128,
+        128
+      ],
+      "authored_hotspot": [
+        55,
+        30
+      ],
+      "compiler_version": "0.86.0",
+      "fidelity_note": "approximate vector representation of raster source; not pixel-identical"
+    },
+    "missing_or_unsupported": "fallback to native host safe pointer without altering permissions or routing"
+  },
+  "roles": {
+    "classic": {
+      "id": "voxy.l",
+      "name": "小L · 方糖",
+      "kind": "studio_profile",
+      "source": "studio/pets/classic",
+      "accent": "#16B9E6",
+      "slots": {
+        "idle": {
+          "path": "studio/pets/classic/idle.png",
+          "sha256": "ffedfdc03b6873d2719da89d2b3ff7f8f4bc0fb52d81fe38a1620d748daad258"
+        },
+        "look": {
+          "path": "studio/pets/classic/look.png",
+          "sha256": "038a762034ecc72150330461639f5c86f878e864e2148a6b58e235ec41209c5b"
+        },
+        "work": {
+          "path": "studio/pets/classic/work.png",
+          "sha256": "9019dc521ee1f524896338a5070e043f010b53f9c1cd3d5c486d8c76480b8ef3"
+        },
+        "happy": {
+          "path": "studio/pets/classic/happy.png",
+          "sha256": "605277f8464e9b6eddffae60a28fb1e8cbc32ccdaa367115e1528b811a2016fa"
+        },
+        "warn": {
+          "path": "studio/pets/classic/warn.png",
+          "sha256": "59c179452d3c530eac80323e00964e5bcca3158a0f7db43a23db8249c6d73022"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "fold": {
+      "id": "voxy.x",
+      "name": "小X · 折角团",
+      "kind": "studio_profile",
+      "source": "studio/pets/fold",
+      "accent": "#62C6D2",
+      "slots": {
+        "idle": {
+          "path": "studio/pets/fold/idle.png",
+          "sha256": "f06a9a8f9bedc85cda31cf4a11e1498f1c38895f33c7b83aef60069a549f2aae"
+        },
+        "look": {
+          "path": "studio/pets/fold/look.png",
+          "sha256": "21bb8686153b57e99b90e21013f8b541279392ee2a29bc955c575d8673ade670"
+        },
+        "work": {
+          "path": "studio/pets/fold/work.png",
+          "sha256": "7b31f0d11aab43b85490298e07cb476e417209193ee413a36778d9f0c5161fec"
+        },
+        "happy": {
+          "path": "studio/pets/fold/happy.png",
+          "sha256": "d850f2990ab762b12c7c593555a46ae5f2a764abfa1f8a592bb642f96e9e0fd1"
+        },
+        "warn": {
+          "path": "studio/pets/fold/warn.png",
+          "sha256": "9df5c946d0e87d6f3fd8405fdf178f604de0c55eaf75a6096076e60bb7d7ee82"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "chick": {
+      "id": "voxy.c",
+      "name": "小C",
+      "kind": "studio_profile",
+      "source": "studio/pets/chick",
+      "accent": "#FFD258",
+      "slots": {
+        "idle": {
+          "path": "studio/pets/chick/idle.png",
+          "sha256": "e7291fe3017fed17fa9c2b50e605cddd738c0feee3663bab393964f4c014ad95"
+        },
+        "look": {
+          "path": "studio/pets/chick/look.png",
+          "sha256": "524de1dfbbbd1dbf72b20765cc19ad0be1d1b705a22bc2a2b2c019495c35c494"
+        },
+        "work": {
+          "path": "studio/pets/chick/work.png",
+          "sha256": "7996f0f337ba62cb9f9bb54333b274b836aa507d2f5963690df967117c05349f"
+        },
+        "happy": {
+          "path": "studio/pets/chick/happy.png",
+          "sha256": "8c45f8eb9c49df17e80ba6787de473f3f9c8c76c2285da185a73879393ec3dce"
+        },
+        "warn": {
+          "path": "studio/pets/chick/warn.png",
+          "sha256": "a3fac61433f7c2b8491f6d07374edb54a9e66e81f3026d86fc7cf9af962dadc9"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "model": {
+      "id": "voxy.team.model",
+      "name": "拓扑方糖",
+      "kind": "studio_profile",
+      "source": "studio/specialists/model",
+      "accent": "#3B82F6",
+      "slots": {
+        "idle": {
+          "path": "studio/specialists/model/idle.png",
+          "sha256": "bce502469eadeb4b36663ebe72f2c2880fb4fae67027f9a789a5228bb9c9a66b"
+        },
+        "look": {
+          "path": "studio/specialists/model/look.png",
+          "sha256": "2c1517a1f64325c5dea372806abb8c6023e9ee668510e4dc9c3f08402cd0ca97"
+        },
+        "work": {
+          "path": "studio/specialists/model/work.png",
+          "sha256": "f44d4c911b442d5a5164caf17ebb3f4748a0eb79d43c9119d885ba24e9ad9520"
+        },
+        "happy": {
+          "path": "studio/specialists/model/happy.png",
+          "sha256": "00fb0a935c9f33005744762a7611d24800610e6e3572351cee4f5a15b90abaed"
+        },
+        "warn": {
+          "path": "studio/specialists/model/warn.png",
+          "sha256": "ba6a7c08947132826792d50bad25cfe1204387a7f326b6cc819afc2be7587542"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "rig": {
+      "id": "voxy.team.rig",
+      "name": "关节豆",
+      "kind": "studio_profile",
+      "source": "studio/specialists/rig",
+      "accent": "#8B5CF6",
+      "slots": {
+        "idle": {
+          "path": "studio/specialists/rig/idle.png",
+          "sha256": "e838ca37092756953b007c9595643728eba1f393fc11281693b26e85654929cb"
+        },
+        "look": {
+          "path": "studio/specialists/rig/look.png",
+          "sha256": "58c350b40171050c8e252989ee60b0363b42061fec4380d418b7b851124f9ee0"
+        },
+        "work": {
+          "path": "studio/specialists/rig/work.png",
+          "sha256": "4b3baeadeb4087bde9aeb31dd23426e64d41d1280c8844b08c84a6b8d1ba476a"
+        },
+        "happy": {
+          "path": "studio/specialists/rig/happy.png",
+          "sha256": "7b0fc2236138503a4318dff48110d8cf0c070732a14b7b44ae4062eb56311ebc"
+        },
+        "warn": {
+          "path": "studio/specialists/rig/warn.png",
+          "sha256": "4c8c2dce8fa9031f5595a502affd6e4a7d5c82a72f92d98ad001419ac0bbaa3a"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "skin": {
+      "id": "voxy.team.skin",
+      "name": "笔尖团",
+      "kind": "studio_profile",
+      "source": "studio/specialists/skin",
+      "accent": "#10B981",
+      "slots": {
+        "idle": {
+          "path": "studio/specialists/skin/idle.png",
+          "sha256": "d82b0957a575eb1e416af404a50c853a8843a41a380956f2da44efcbc9dec867"
+        },
+        "look": {
+          "path": "studio/specialists/skin/look.png",
+          "sha256": "b71971495a97e8ab6d23fb28ca49b31301fb763e7b0244316d6347678e84009f"
+        },
+        "work": {
+          "path": "studio/specialists/skin/work.png",
+          "sha256": "ede29bea604af44b6295c6d5271cd1950803605460e6f1ab59079c88e9029be2"
+        },
+        "happy": {
+          "path": "studio/specialists/skin/happy.png",
+          "sha256": "074c6de4061e2e8b69bbfbd9d7cc291e6b6111c715cf3b05473b9f62519305fc"
+        },
+        "warn": {
+          "path": "studio/specialists/skin/warn.png",
+          "sha256": "1302da426aacb2efbb9c6a31d2171e198d43c36f318897deac807b8be762ca76"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "anim": {
+      "id": "voxy.team.anim",
+      "name": "帧章",
+      "kind": "studio_profile",
+      "source": "studio/specialists/anim",
+      "accent": "#F43F5E",
+      "slots": {
+        "idle": {
+          "path": "studio/specialists/anim/idle.png",
+          "sha256": "62845437ab2a257789865e8fb65aaf944bd195ed1f7e489859b90643ed6502c1"
+        },
+        "look": {
+          "path": "studio/specialists/anim/look.png",
+          "sha256": "018602168872b46f626342ad9effc26835d21565ae188113ece38e09e2e1f58c"
+        },
+        "work": {
+          "path": "studio/specialists/anim/work.png",
+          "sha256": "dc912a29e9d397eac551d8f27d00490220cbfc65d2ffd1dcfbf55a11faa2ab33"
+        },
+        "happy": {
+          "path": "studio/specialists/anim/happy.png",
+          "sha256": "59044c32c51afea64f6c64d4d1a823950ccffca3999675ce2414f7db94311c32"
+        },
+        "warn": {
+          "path": "studio/specialists/anim/warn.png",
+          "sha256": "64cdfbaffff6ffcc5f7fea6a492143bbc87282e477b6b301aaafeb7ad578196e"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "param": {
+      "id": "voxy.team.param",
+      "name": "刻度团",
+      "kind": "studio_profile",
+      "source": "studio/specialists/param",
+      "accent": "#F59E0B",
+      "slots": {
+        "idle": {
+          "path": "studio/specialists/param/idle.png",
+          "sha256": "a9c01ecee882f8360fa69bec085cf1b8d2faf90842defabe453727c03d81e323"
+        },
+        "look": {
+          "path": "studio/specialists/param/look.png",
+          "sha256": "12da6646bf43853b574ae5bd8a759819439be581a45012cb5b6712bd92372cf0"
+        },
+        "work": {
+          "path": "studio/specialists/param/work.png",
+          "sha256": "05a4efbdf0bfd84210f14f20b82c4bbeacb96519ac31bf582daa93670ae09c24"
+        },
+        "happy": {
+          "path": "studio/specialists/param/happy.png",
+          "sha256": "eef3e2c3a716be3234e47ee7f7f4d3ad9ed568abdbf6bde9db3c4eb1664a4f00"
+        },
+        "warn": {
+          "path": "studio/specialists/param/warn.png",
+          "sha256": "8e5010baffe98258f3e2690aaa9750d25c82267d81469e5410b75275e3136559"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "lookdev": {
+      "id": "voxy.team.lookdev",
+      "name": "灯滴",
+      "kind": "studio_profile",
+      "source": "studio/specialists/lookdev",
+      "accent": "#F97316",
+      "slots": {
+        "idle": {
+          "path": "studio/specialists/lookdev/idle.png",
+          "sha256": "f7f7dcdb005c38c97692a79bd7f4c28b51c936a11fce9f0709d14f04d4fb988c"
+        },
+        "look": {
+          "path": "studio/specialists/lookdev/look.png",
+          "sha256": "f9ea61415ceb734aaf1b4489b3fc88ec050af21a6dc54cafee8c7808327e5911"
+        },
+        "work": {
+          "path": "studio/specialists/lookdev/work.png",
+          "sha256": "d64914251f5eb5e14b81f585a969e88a95842642c39eb73571c7e3872c90c595"
+        },
+        "happy": {
+          "path": "studio/specialists/lookdev/happy.png",
+          "sha256": "30d3567bfd09cd123c9edb23a12eb7bb44da6e5364e4c32a47ec9bfa64b71c10"
+        },
+        "warn": {
+          "path": "studio/specialists/lookdev/warn.png",
+          "sha256": "9182bf104d6ee6c41838261853d0436e4bfade20a46855e5495df33dbcf3bc12"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "code": {
+      "id": "voxy.team.code",
+      "name": "折页团",
+      "kind": "studio_profile",
+      "source": "studio/specialists/code",
+      "accent": "#EC4899",
+      "slots": {
+        "idle": {
+          "path": "studio/specialists/code/idle.png",
+          "sha256": "3b01df9df53803c11a597302a1496a550e63e57cf0b7e9830b66227198203e61"
+        },
+        "look": {
+          "path": "studio/specialists/code/look.png",
+          "sha256": "c0c810a3293fd0bc0b29a102342bac6d6b79ed07343421f291bc2d70b1aa60e9"
+        },
+        "work": {
+          "path": "studio/specialists/code/work.png",
+          "sha256": "4580e86f487d7e70a8a11bee44f66c70899f0744490200e5d9c1ceef82cfde59"
+        },
+        "happy": {
+          "path": "studio/specialists/code/happy.png",
+          "sha256": "af929ff5bca3853a3eab3bd13cf48bd344c92624d128f3b56853c791d1a2c08e"
+        },
+        "warn": {
+          "path": "studio/specialists/code/warn.png",
+          "sha256": "3222ccc42e3e7271298c12a5157c4649f15fe3cf835e240d86d7d34ba1d82e83"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "look",
+        "click": "happy",
+        "drag": "work",
+        "scroll": "look",
+        "text": "work",
+        "key": "work",
+        "navigate": "look",
+        "app": "work",
+        "transfer": "work",
+        "record": "work",
+        "system": "work",
+        "waiting": "look",
+        "done": "happy",
+        "failed": "warn",
+        "takeover": "takeover"
+      }
+    },
+    "portrait-x": {
+      "id": "voxy.x",
+      "name": "小X·头像",
+      "kind": "portrait_variant",
+      "variant": "portrait",
+      "source": "studio/cursors/variants/portrait-x",
+      "source_board_sha256": "a331ce78eb778fe861f0cc1d30d1f6c580196a44c99bb574ab60564999c80e4b",
+      "accent": "#62C6D2",
+      "sources": {
+        "idle": {
+          "path": "studio/cursors/variants/portrait-x/idle.png",
+          "sha256": "4878106884692570a7aeacc5654822f26bd85b278bae6f457c563591ff82523e"
+        },
+        "observe": {
+          "path": "studio/cursors/variants/portrait-x/observe.png",
+          "sha256": "ceeff415327a6180f51fa1592608ebb198aa3caf033f18819a534143ee705a82"
+        },
+        "click": {
+          "path": "studio/cursors/variants/portrait-x/click.png",
+          "sha256": "726f7771f586c5df31ed2b5f49b72bbdf78016ca2e9b91d656a93628de58a42f"
+        },
+        "app": {
+          "path": "studio/cursors/variants/portrait-x/app.png",
+          "sha256": "ffba77f25908c723c82ac568dbc3caf3abc96117ef3c6362eee0f58475638a84"
+        },
+        "done": {
+          "path": "studio/cursors/variants/portrait-x/done.png",
+          "sha256": "5b608ce32ac3d6ea870ea49005c9f5553cc140c0fafae1f7ce38fb976c37e18b"
+        },
+        "failed": {
+          "path": "studio/cursors/variants/portrait-x/failed.png",
+          "sha256": "c537262e2ff76819572901ea87c1f621a8079385562ffc1765052b3717c7a227"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "observe",
+        "click": "click",
+        "drag": "app",
+        "scroll": "observe",
+        "text": "app",
+        "key": "app",
+        "navigate": "observe",
+        "app": "app",
+        "transfer": "app",
+        "record": "app",
+        "system": "app",
+        "waiting": "observe",
+        "done": "done",
+        "failed": "failed",
+        "takeover": "takeover"
+      },
+      "provenance": {
+        "idle": {
+          "crop": [
+            226,
+            152,
+            371,
+            301
+          ],
+          "source_tip": [
+            2,
+            2
+          ],
+          "scale": 0.56
+        },
+        "observe": {
+          "crop": [
+            492,
+            149,
+            654,
+            301
+          ],
+          "source_tip": [
+            21,
+            5
+          ],
+          "scale": 0.56
+        },
+        "click": {
+          "crop": [
+            769,
+            136,
+            961,
+            301
+          ],
+          "source_tip": [
+            25,
+            25
+          ],
+          "scale": 0.56
+        },
+        "app": {
+          "crop": [
+            1075,
+            147,
+            1230,
+            310
+          ],
+          "source_tip": [
+            6,
+            7
+          ],
+          "scale": 0.56
+        },
+        "done": {
+          "crop": [
+            1361,
+            151,
+            1544,
+            301
+          ],
+          "source_tip": [
+            2,
+            2
+          ],
+          "scale": 0.56
+        }
+      }
+    },
+    "portrait-l": {
+      "id": "voxy.l",
+      "name": "小L·头像",
+      "kind": "portrait_variant",
+      "variant": "portrait",
+      "source": "studio/cursors/variants/portrait-l",
+      "source_board_sha256": "a331ce78eb778fe861f0cc1d30d1f6c580196a44c99bb574ab60564999c80e4b",
+      "accent": "#16B9E6",
+      "sources": {
+        "idle": {
+          "path": "studio/cursors/variants/portrait-l/idle.png",
+          "sha256": "89cad0e7681aa8f186147f5b42fb0e1e64ea4e4e26e2b3db830328dbe3a03740"
+        },
+        "observe": {
+          "path": "studio/cursors/variants/portrait-l/observe.png",
+          "sha256": "9c9df0eaf3299e5f6c1e5923168ecd4469e8fcaf8ba1d8cd44e39908eff53534"
+        },
+        "click": {
+          "path": "studio/cursors/variants/portrait-l/click.png",
+          "sha256": "a272050ff68fa9a386e13c73d52d60d36a55e09c7e07d63d8aacd179561ac64d"
+        },
+        "app": {
+          "path": "studio/cursors/variants/portrait-l/app.png",
+          "sha256": "74f44a855806906d804970bdf799e16b244d250145d2c47ae9e59ccddd451d77"
+        },
+        "done": {
+          "path": "studio/cursors/variants/portrait-l/done.png",
+          "sha256": "da4f5b5ec479eed32e5f45a31d28c46527085664a9786085102e42428ff5837b"
+        },
+        "failed": {
+          "path": "studio/cursors/variants/portrait-l/failed.png",
+          "sha256": "1cb803f061099975fc35ea03934fb63af14ec7cf195baebf5af1d88cc0255256"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "observe",
+        "click": "click",
+        "drag": "app",
+        "scroll": "observe",
+        "text": "app",
+        "key": "app",
+        "navigate": "observe",
+        "app": "app",
+        "transfer": "app",
+        "record": "app",
+        "system": "app",
+        "waiting": "observe",
+        "done": "done",
+        "failed": "failed",
+        "takeover": "takeover"
+      },
+      "provenance": {
+        "idle": {
+          "crop": [
+            226,
+            354,
+            374,
+            502
+          ],
+          "source_tip": [
+            2,
+            2
+          ],
+          "scale": 0.5384615384615384
+        },
+        "observe": {
+          "crop": [
+            492,
+            351,
+            660,
+            504
+          ],
+          "source_tip": [
+            22,
+            6
+          ],
+          "scale": 0.5384615384615384
+        },
+        "click": {
+          "crop": [
+            769,
+            342,
+            955,
+            503
+          ],
+          "source_tip": [
+            26,
+            24
+          ],
+          "scale": 0.5384615384615384
+        },
+        "app": {
+          "crop": [
+            1078,
+            354,
+            1235,
+            515
+          ],
+          "source_tip": [
+            3,
+            3
+          ],
+          "scale": 0.5384615384615384
+        },
+        "done": {
+          "crop": [
+            1360,
+            354,
+            1547,
+            503
+          ],
+          "source_tip": [
+            3,
+            2
+          ],
+          "scale": 0.5384615384615384
+        }
+      }
+    },
+    "portrait-tuanzi": {
+      "id": "voxy.x.pet",
+      "name": "团子·头像",
+      "kind": "portrait_variant",
+      "variant": "portrait",
+      "source": "studio/cursors/variants/portrait-tuanzi",
+      "source_board_sha256": "a331ce78eb778fe861f0cc1d30d1f6c580196a44c99bb574ab60564999c80e4b",
+      "accent": "#E9AD55",
+      "sources": {
+        "idle": {
+          "path": "studio/cursors/variants/portrait-tuanzi/idle.png",
+          "sha256": "694065bdd5dfbb091bc7a6a06133e588c9681ae29731c3fbf396875682f278d0"
+        },
+        "observe": {
+          "path": "studio/cursors/variants/portrait-tuanzi/observe.png",
+          "sha256": "7e91bc14dff8bc0ba580ba9cd252fb9fb30d5097f9cdecd10e1690ace9243def"
+        },
+        "click": {
+          "path": "studio/cursors/variants/portrait-tuanzi/click.png",
+          "sha256": "d735e6ef98b7365e38b6ebf0cfceb246852c37dfbdc541fd384d119754a6c940"
+        },
+        "app": {
+          "path": "studio/cursors/variants/portrait-tuanzi/app.png",
+          "sha256": "7b4b81b3d0c3884bd0ab211e76a6cf84fa5e75951e89a013fa3e2a14eac49798"
+        },
+        "done": {
+          "path": "studio/cursors/variants/portrait-tuanzi/done.png",
+          "sha256": "aae543ed25cdc405842e15ad63409bb4986b1d6d08f00518fafb4505c45f06ce"
+        },
+        "failed": {
+          "path": "studio/cursors/variants/portrait-tuanzi/failed.png",
+          "sha256": "d9396be559d18d659395976f702225945091f1fe9a3715805f554f9a2e9a2cb0"
+        }
+      },
+      "states": {
+        "idle": "idle",
+        "observe": "observe",
+        "click": "click",
+        "drag": "app",
+        "scroll": "observe",
+        "text": "app",
+        "key": "app",
+        "navigate": "observe",
+        "app": "app",
+        "transfer": "app",
+        "record": "app",
+        "system": "app",
+        "waiting": "observe",
+        "done": "done",
+        "failed": "failed",
+        "takeover": "takeover"
+      },
+      "provenance": {
+        "idle": {
+          "crop": [
+            227,
+            560,
+            372,
+            702
+          ],
+          "source_tip": [
+            2,
+            2
+          ],
+          "scale": 0.56
+        },
+        "observe": {
+          "crop": [
+            493,
+            560,
+            657,
+            702
+          ],
+          "source_tip": [
+            23,
+            4
+          ],
+          "scale": 0.56
+        },
+        "click": {
+          "crop": [
+            770,
+            544,
+            957,
+            702
+          ],
+          "source_tip": [
+            25,
+            25
+          ],
+          "scale": 0.56
+        },
+        "app": {
+          "crop": [
+            1080,
+            560,
+            1233,
+            714
+          ],
+          "source_tip": [
+            2,
+            2
+          ],
+          "scale": 0.56
+        },
+        "done": {
+          "crop": [
+            1361,
+            560,
+            1543,
+            701
+          ],
+          "source_tip": [
+            3,
+            2
+          ],
+          "scale": 0.56
+        }
+      }
+    }
+  },
+  "expected_matrix": {
+    "profile_count": 13,
+    "windows_cur_count": 208,
+    "windows_native_checks": 1248
+  },
+  "verification_baseline": {
+    "source_pack_sha256": "22829455f39dc9d5134c7c6a0038dab46594f340182fad2a868e4c1a695bc869",
+    "profile_count": 13,
+    "windows_cur_count": 208,
+    "windows_native_checks_passed": 1248,
+    "cua_v2_themes_compiled": 13,
+    "cua_v2_stills_passed": 156,
+    "cua_v2_compiler_note": "Historical receipt from the external source pack; .cua-theme compilation is not implemented in this repository.",
+    "unverified_platforms": [
+      "macos_native",
+      "dcc_skydive_live",
+      "desktop_mixed_dpi_live"
+    ]
+  }
+}

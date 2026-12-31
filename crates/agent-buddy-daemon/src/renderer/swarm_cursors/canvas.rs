@@ -1087,6 +1087,41 @@ impl<'a> Canvas<'a> {
         );
     }
 
+    /// Draw a verified shared cursor contract sprite so its scaled NW hotspot
+    /// lands exactly at `(tip_x, tip_y)` at any DPI scale.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_contract_cursor(
+        &mut self,
+        sprite_w: u32,
+        sprite_h: u32,
+        rgba: &[u8],
+        tip_x: f32,
+        tip_y: f32,
+        logical_size: u32,
+        logical_anchor: [u32; 2],
+        scale: f32,
+        opacity: f32,
+    ) {
+        if logical_size == 0 || scale <= 0.0 {
+            return;
+        }
+        let draw_size = logical_size as f32 * scale;
+        let half = draw_size * 0.5;
+        let anchor_x = draw_size * (logical_anchor[0] as f32 / logical_size as f32);
+        let anchor_y = draw_size * (logical_anchor[1] as f32 / logical_size as f32);
+        self.draw_sprite_rgba(
+            sprite_w,
+            sprite_h,
+            rgba,
+            tip_x - anchor_x + half,
+            tip_y - anchor_y + half,
+            half,
+            half,
+            false,
+            opacity,
+        );
+    }
+
     /// Bilinearly-sampled sub-rectangle blitter from an RGBA8888 sprite atlas (zero per-frame slicing).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_sprite_region_rgba(

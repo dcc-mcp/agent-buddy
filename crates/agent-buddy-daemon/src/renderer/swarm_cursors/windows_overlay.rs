@@ -2171,9 +2171,18 @@ fn run_overlay_thread(
             }
         }
 
-        // 3. Draw cursors: skin-driven SDF companion mode (default: Voxy) OR classic pointer mode
+        // 3. Draw cursors: shared Artwork cursor contract mode (`cursor:<role>`),
+        //    skin-driven SDF companion mode (default: Voxy), OR classic pointer mode.
         let mut layouts = Vec::with_capacity(active_count);
-        if companion && !translated {
+        if let Some(role_key) = super::cursor_contract::role_key_for_skin_id(&scene.skin.id) {
+            draw_contract_cursor_scene(
+                &mut canvas,
+                &cursors_vec,
+                role_key,
+                cursor_scale,
+                scene.reduced_motion,
+            );
+        } else if companion && !translated {
             layouts = draw_goop_scene_with_context(
                 &mut canvas,
                 &cursors_vec,
@@ -2400,6 +2409,80 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn draw_contract_cursor_scene(
+    canvas: &mut Canvas<'_>,
+    cursors: &[&super::state::ActiveSwarmCursor],
+    role_key: &str,
+    cursor_scale: f32,
+    scene_reduced_motion: bool,
+) {
+    use super::cursor_contract::{
+        CLICK_POSE_MS, CursorState, bundled_contract, cached_verified_cursor_sprite,
+    };
+    use agent_buddy_protocol::BuddyGesture;
+    use agent_buddy_protocol::skin::{SwarmCursorImpression, SwarmCursorTool};
+
+    let contract = bundled_contract();
+    for cursor in cursors {
+        let impression = cursor.signal.as_ref().map(|s| s.impression);
+        let takeover = matches!(cursor.gesture, Some(BuddyGesture::Takeover));
+        let reported_failed = cursor.mood == SwarmGoopMood::Warn
+            || matches!(impression, Some(SwarmCursorImpression::Warn));
+        let confirmed_done = cursor.mood == SwarmGoopMood::Happy
+            || matches!(impression, Some(SwarmCursorImpression::Done));
+        let waiting = matches!(impression, Some(SwarmCursorImpression::Wait));
+
+        let raw_state = CursorState::from_runtime(
+            cursor.tool,
+            cursor.activity,
+            impression,
+            takeover,
+            confirmed_done,
+            reported_failed,
+            waiting,
+        );
+        let base_state = CursorState::from_runtime(
+            if matches!(cursor.tool, SwarmCursorTool::Click) {
+                SwarmCursorTool::Pointer
+            } else {
+                cursor.tool
+            },
+            cursor.activity,
+            impression,
+            takeover,
+            confirmed_done,
+            reported_failed,
+            waiting,
+        );
+        let click_elapsed_ms = cursor
+            .pulse
+            .map_or(CLICK_POSE_MS, |p| (p.age_secs * 1000.0).round() as u64);
+        let effective_state = raw_state.effective(
+            base_state,
+            click_elapsed_ms,
+            cursor.reduced_motion || scene_reduced_motion,
+        );
+
+        let Some(asset) = contract.resolve_asset(role_key, effective_state) else {
+            continue;
+        };
+        let Some(sprite) = cached_verified_cursor_sprite(&asset) else {
+            continue;
+        };
+        canvas.draw_contract_cursor(
+            sprite.width,
+            sprite.height,
+            &sprite.rgba,
+            cursor.x as f32,
+            cursor.y as f32,
+            asset.logical_size,
+            asset.logical_anchor,
+            cursor_scale,
+            cursor.opacity,
+        );
     }
 }
 

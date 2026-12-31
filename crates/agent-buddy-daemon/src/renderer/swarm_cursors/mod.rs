@@ -12,6 +12,7 @@ pub(crate) mod canvas;
 #[cfg(any(windows, test))]
 mod chick;
 pub mod config;
+pub(crate) mod cursor_contract;
 #[cfg(any(windows, test))]
 mod footprint;
 #[cfg(windows)]

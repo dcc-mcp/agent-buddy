@@ -734,6 +734,14 @@ pub fn load_skin_spec_with_paths(
     if let Some(preset) = SwarmSkinSpec::from_preset_name(trimmed) {
         return Ok(preset);
     }
+    if let Some(cursor_role) = trimmed
+        .strip_prefix("cursor:")
+        .or_else(|| trimmed.strip_prefix("CURSOR:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return super::cursor_contract::build_skin_spec_for_role(cursor_role);
+    }
     if let Some(codex_id) = trimmed
         .strip_prefix("codex:")
         .or_else(|| trimmed.strip_prefix("CODEX:"))
@@ -880,6 +888,15 @@ pub fn discover_available_skins(resolved: &ResolvedCuaConfig) -> Vec<DiscoveredS
             kind: "custom_sprite".to_owned(),
             source: "builtin".to_owned(),
             path: None,
+        });
+    }
+    for (key, role) in &super::cursor_contract::bundled_contract().roles {
+        out.push(DiscoveredSkin {
+            id: format!("cursor:{key}"),
+            name: role.name.clone(),
+            kind: format!("cursor_{}", role.kind),
+            source: "artwork_cursor_contract".to_owned(),
+            path: Some(PathBuf::from(&role.source)),
         });
     }
     for (alias, label) in [
