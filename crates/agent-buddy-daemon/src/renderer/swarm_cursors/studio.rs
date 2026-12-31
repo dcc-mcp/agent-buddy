@@ -141,6 +141,18 @@ pub(super) fn portrait_available(skin: &SwarmSkinSpec) -> bool {
 
 #[cfg(any(windows, test))]
 impl Pack {
+    pub(super) fn slot_png_bytes(&self, slot: &str) -> Option<&'static [u8]> {
+        let idx = match slot {
+            "idle" => 0,
+            "look" => 1,
+            "work" => 2,
+            "happy" => 3,
+            "warn" => 4,
+            _ => return None,
+        };
+        Some(self.png[idx])
+    }
+
     pub fn portrait(&self, pose: Pose) -> Option<&'static DecodedSprite> {
         macro_rules! frame {
             ($key:literal, $suffix:literal) => {{

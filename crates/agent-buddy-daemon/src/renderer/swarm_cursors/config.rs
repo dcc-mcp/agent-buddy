@@ -734,6 +734,14 @@ pub fn load_skin_spec_with_paths(
     if let Some(preset) = SwarmSkinSpec::from_preset_name(trimmed) {
         return Ok(preset);
     }
+    if let Some(cursor_role) = trimmed
+        .strip_prefix("cursor:")
+        .or_else(|| trimmed.strip_prefix("CURSOR:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return super::cursor_contract::build_skin_spec_for_role(cursor_role);
+    }
     if let Some(codex_id) = trimmed
         .strip_prefix("codex:")
         .or_else(|| trimmed.strip_prefix("CODEX:"))

@@ -1089,7 +1089,6 @@ impl<'a> Canvas<'a> {
 
     /// Draw a verified shared cursor contract sprite so its scaled NW hotspot
     /// lands exactly at `(tip_x, tip_y)` at any DPI scale.
-    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn draw_contract_cursor(
         &mut self,

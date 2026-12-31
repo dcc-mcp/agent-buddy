@@ -11,13 +11,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-#[cfg(test)]
-use agent_buddy_protocol::skin::{SwarmCursorEffect, SwarmCursorImpression, SwarmCursorTool};
+use agent_buddy_protocol::skin::{
+    SWARM_SKIN_SCHEMA, SwarmBodyShape, SwarmCursorEffect, SwarmCursorImpression, SwarmCursorTool,
+    SwarmSkinBrand, SwarmSkinEffects, SwarmSkinGeometry, SwarmSkinMotion, SwarmSkinPalette,
+    SwarmSkinParticles, SwarmSkinPet, SwarmSkinSpec, SwarmSkinSprites, SwarmSplitPolicy,
+};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Deserialize;
-#[cfg(test)]
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
+#[cfg(any(windows, test))]
 use super::sprites::{DecodedSprite, decode_png_bytes};
 
 /// Pinned contract JSON bundled with the daemon for zero-I/O portable lookup.
@@ -25,7 +29,6 @@ pub(crate) const BUNDLED_CONTRACT_JSON: &str =
     include_str!("../../../studio/cursors/contract.json");
 
 /// Duration of the transient click pose before restoring the semantic state.
-#[cfg(test)]
 pub(crate) const CLICK_POSE_MS: u64 = 150;
 
 /// Canonical 16-state vocabulary from the shared Artwork cursor contract:
@@ -94,7 +97,6 @@ impl CursorState {
         }
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn hides_portrait(self) -> bool {
         matches!(self, Self::Takeover)
@@ -106,7 +108,6 @@ impl CursorState {
     /// - `takeover` always hides the Agent portrait and returns native ownership.
     /// - `failed` is selected only when reported by the runtime.
     /// - `done` is selected only after a confirmed completion receipt.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn from_runtime(
         tool: SwarmCursorTool,
@@ -152,7 +153,6 @@ impl CursorState {
     }
 
     /// Apply click-pose timing and reduced-motion rules without moving the hotspot.
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn effective(
         self,
@@ -212,7 +212,6 @@ impl CursorRole {
         self.slots.get(slot).or_else(|| self.sources.get(slot))
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_portrait_variant(&self) -> bool {
         self.kind == "portrait_variant" || self.variant.as_deref() == Some("portrait")
@@ -233,7 +232,6 @@ pub(crate) struct CursorContract {
     pub(crate) roles: BTreeMap<String, CursorRole>,
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedCursorAsset {
     pub(crate) role_key: String,
@@ -285,7 +283,6 @@ fn validate_sha256_hex(digest: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
@@ -356,7 +353,7 @@ impl CursorContract {
     }
 
     /// Dynamically iterate all registered role keys without hardcoding.
-    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn role_keys(&self) -> impl Iterator<Item = &str> {
         self.roles.keys().map(String::as_str)
     }
@@ -365,7 +362,6 @@ impl CursorContract {
     ///
     /// Returns `None` on unknown role or unmapped state so callers fall back
     /// cleanly to the host's safe native pointer.
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn resolve_asset(
         &self,
@@ -409,7 +405,6 @@ impl CursorContract {
     }
 
     /// Verify a candidate byte slice matches the contract's declared SHA-256.
-    #[cfg(test)]
     pub(crate) fn verify_bytes(expected_sha256: &str, bytes: &[u8]) -> Result<(), String> {
         let actual = sha256_hex(bytes);
         if !actual.eq_ignore_ascii_case(expected_sha256) {
@@ -469,8 +464,99 @@ pub(crate) fn bundled_contract() -> &'static CursorContract {
     &CONTRACT
 }
 
+/// Return the cursor-contract role key for a `cursor:<role>` skin ID, if it
+/// exists in the bundled contract manifest.
+#[allow(dead_code)]
+#[must_use]
+pub(crate) fn role_key_for_skin_id(skin_id: &str) -> Option<&str> {
+    let key = skin_id
+        .strip_prefix("cursor:")
+        .or_else(|| skin_id.strip_prefix("CURSOR:"))?;
+    if bundled_contract().roles.contains_key(key) {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+/// Build a portable [`SwarmSkinSpec`] for an advertised `cursor:<role>` entry
+/// so `skin show`, `skin validate`, and `default_skin` all resolve cleanly.
+pub(crate) fn build_skin_spec_for_role(role_key: &str) -> Result<SwarmSkinSpec, String> {
+    let contract = bundled_contract();
+    let role = contract
+        .roles
+        .get(role_key)
+        .ok_or_else(|| format!("unknown cursor contract role '{role_key}'"))?;
+
+    if !role.is_portrait_variant()
+        && let Some(pack) = super::studio::Pack::find(role_key)
+    {
+        let mut skin = pack.skin.clone();
+        skin.id = format!("cursor:{role_key}");
+        skin.name = role.name.clone();
+        return Ok(skin);
+    }
+
+    let encode_state = |state: CursorState| -> Result<String, String> {
+        let asset = contract.resolve_asset(role_key, state).ok_or_else(|| {
+            format!(
+                "cursor role '{role_key}' missing state '{}'",
+                state.as_str()
+            )
+        })?;
+        let bytes = bundled_cursor_variant_bytes(&asset.path).ok_or_else(|| {
+            format!(
+                "cursor role '{role_key}' asset '{}' is not bundled",
+                asset.path
+            )
+        })?;
+        CursorContract::verify_bytes(&asset.sha256, bytes)?;
+        Ok(format!(
+            "data:image/png;base64,{}",
+            BASE64_STANDARD.encode(bytes)
+        ))
+    };
+
+    let mut palette = SwarmSkinPalette::default();
+    if let Some(accent) = role.accent.as_deref() {
+        palette.primary = accent.to_owned();
+    }
+    let sprites = SwarmSkinSprites {
+        idle: Some(encode_state(CursorState::Idle)?),
+        look: Some(encode_state(CursorState::Observe)?),
+        work: Some(encode_state(CursorState::App)?),
+        happy: Some(encode_state(CursorState::Done)?),
+        warn: Some(encode_state(CursorState::Failed)?),
+        flip_with_gaze: false,
+        accent_ring: false,
+        scale: 1.0,
+    };
+    let particles = SwarmSkinParticles {
+        count: 0,
+        ..Default::default()
+    };
+
+    Ok(SwarmSkinSpec {
+        schema: SWARM_SKIN_SCHEMA.to_owned(),
+        id: format!("cursor:{role_key}"),
+        name: role.name.clone(),
+        author: Some("DCC-MCP".to_owned()),
+        version: Some(contract.version.clone()),
+        body_shape: SwarmBodyShape::CustomSprite,
+        palette,
+        geometry: SwarmSkinGeometry::default(),
+        particles,
+        swarm_split: SwarmSplitPolicy::default(),
+        motion: SwarmSkinMotion::default(),
+        effects: SwarmSkinEffects::default(),
+        sprites: Some(sprites),
+        sprite_atlas: None,
+        pet: SwarmSkinPet::default(),
+        brand: SwarmSkinBrand::default(),
+    })
+}
+
 /// Return bundled PNG bytes for the shared takeover cursor or any portrait variant.
-#[cfg(test)]
 #[must_use]
 pub(crate) fn bundled_cursor_variant_bytes(path: &str) -> Option<&'static [u8]> {
     match path {
@@ -535,14 +621,58 @@ pub(crate) fn bundled_cursor_variant_bytes(path: &str) -> Option<&'static [u8]> 
     }
 }
 
+/// Resolve bundled PNG bytes for either a cursor variant asset or a reused
+/// `studio/pets/<key>/<slot>.png` asset without duplicating embedded bytes.
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn bundled_asset_bytes(path: &str) -> Option<&'static [u8]> {
+    if let Some(bytes) = bundled_cursor_variant_bytes(path) {
+        return Some(bytes);
+    }
+    let rest = path
+        .strip_prefix("studio/pets/")
+        .or_else(|| path.strip_prefix("studio/specialists/"))?;
+    let (pack_key, file_name) = rest.split_once('/')?;
+    let slot = file_name.strip_suffix(".png")?;
+    super::studio::Pack::find(pack_key)?.slot_png_bytes(slot)
+}
+
 /// Decode and SHA-256 verify a bundled cursor asset, returning `None` on any
 /// missing, tampered, or corrupt input so callers fall back to the native pointer.
-#[cfg(test)]
+#[cfg(any(windows, test))]
 #[must_use]
 pub(crate) fn decode_verified_cursor_asset(asset: &ResolvedCursorAsset) -> Option<DecodedSprite> {
-    let bytes = bundled_cursor_variant_bytes(&asset.path)?;
+    let bytes = bundled_asset_bytes(&asset.path)?;
     CursorContract::verify_bytes(&asset.sha256, bytes).ok()?;
     decode_png_bytes(bytes, 256)
+}
+
+/// Decode, verify, and cache a bundled cursor sprite in-process so 60fps
+/// rendering never re-decodes PNG bytes per frame.
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn cached_verified_cursor_sprite(
+    asset: &ResolvedCursorAsset,
+) -> Option<&'static DecodedSprite> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static CACHE: LazyLock<Mutex<HashMap<String, Option<&'static DecodedSprite>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let key = format!("{}:{}", asset.path, asset.sha256);
+    if let Ok(guard) = CACHE.lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        return *cached;
+    }
+
+    let decoded = decode_verified_cursor_asset(asset)
+        .map(|sprite| -> &'static DecodedSprite { Box::leak(Box::new(sprite)) });
+    if let Ok(mut guard) = CACHE.lock() {
+        guard.insert(key, decoded);
+    }
+    decoded
 }
 
 #[cfg(test)]
@@ -780,5 +910,67 @@ mod tests {
             (8..20).any(|x| (10..22).any(|y| alpha_at(x, y) > 0)),
             "expected visible cursor pixels near anchored NW tip"
         );
+    }
+
+    #[test]
+    fn advertised_cursor_skin_ids_load_and_validate_without_file_paths() {
+        use super::super::config::load_skin_spec_with_paths;
+
+        let contract = bundled_contract();
+        for key in contract.role_keys() {
+            let spec_id = format!("cursor:{key}");
+            let skin = load_skin_spec_with_paths(&spec_id, &[], &[])
+                .unwrap_or_else(|e| panic!("failed to load {spec_id}: {e}"));
+            assert_eq!(skin.id, spec_id);
+            assert_eq!(role_key_for_skin_id(&skin.id), Some(key));
+            let sprites = skin.sprites.as_ref().expect("cursor skin has sprites");
+            assert!(sprites.idle.is_some());
+            assert!(sprites.look.is_some());
+            assert!(sprites.work.is_some());
+            assert!(sprites.happy.is_some());
+            assert!(sprites.warn.is_some());
+
+            // Must round-trip through SwarmSkinSpec::from_json_str (`skin validate`).
+            let json = serde_json::to_string(&skin).expect("serialize cursor skin");
+            let parsed = SwarmSkinSpec::from_json_str(&json).expect("validate cursor skin json");
+            assert_eq!(parsed.id, spec_id);
+        }
+
+        // Unknown cursor:<role> must fail closed with a clear contract error.
+        let err = load_skin_spec_with_paths("cursor:nonexistent-role", &[], &[])
+            .expect_err("unknown cursor role must fail");
+        assert!(
+            err.contains("unknown cursor contract role"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(role_key_for_skin_id("cursor:nonexistent-role"), None);
+    }
+
+    #[test]
+    fn cached_sprite_loader_covers_portrait_and_studio_profile_roles() {
+        let contract = bundled_contract();
+        for (role_key, state) in [
+            ("portrait-l", CursorState::Idle),
+            ("portrait-x", CursorState::Click),
+            ("classic", CursorState::Observe),
+            ("portrait-tuanzi", CursorState::Takeover),
+        ] {
+            let asset = contract
+                .resolve_asset(role_key, state)
+                .expect("asset resolves");
+            let sprite = cached_verified_cursor_sprite(&asset)
+                .unwrap_or_else(|| panic!("expected cached sprite for {role_key}.{state:?}"));
+            assert!(sprite.width > 0 && sprite.height > 0);
+            // Calling again hits the exact same cached &'static DecodedSprite.
+            let second = cached_verified_cursor_sprite(&asset).expect("cache hit");
+            assert!(std::ptr::eq(sprite, second));
+        }
+
+        // Tampered digest must return None.
+        let mut tampered = contract
+            .resolve_asset("classic", CursorState::Idle)
+            .expect("classic idle");
+        tampered.sha256 = "f".repeat(64);
+        assert!(cached_verified_cursor_sprite(&tampered).is_none());
     }
 }
