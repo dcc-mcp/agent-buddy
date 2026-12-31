@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use agent_buddy_protocol::skin::{
-    SWARM_SKIN_SCHEMA, SwarmBodyShape, SwarmCursorEffect, SwarmCursorImpression, SwarmCursorTool,
-    SwarmSkinBrand, SwarmSkinEffects, SwarmSkinGeometry, SwarmSkinMotion, SwarmSkinPalette,
-    SwarmSkinParticles, SwarmSkinPet, SwarmSkinSpec, SwarmSkinSprites, SwarmSplitPolicy,
+    SWARM_SKIN_SCHEMA, SwarmBodyShape, SwarmSkinBrand, SwarmSkinEffects, SwarmSkinGeometry,
+    SwarmSkinMotion, SwarmSkinPalette, SwarmSkinParticles, SwarmSkinPet, SwarmSkinSpec,
+    SwarmSkinSprites, SwarmSplitPolicy,
 };
+#[cfg(any(windows, test))]
+use agent_buddy_protocol::skin::{SwarmCursorEffect, SwarmCursorImpression, SwarmCursorTool};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Deserialize;
@@ -29,6 +31,7 @@ pub(crate) const BUNDLED_CONTRACT_JSON: &str =
     include_str!("../../../studio/cursors/contract.json");
 
 /// Duration of the transient click pose before restoring the semantic state.
+#[cfg(any(windows, test))]
 pub(crate) const CLICK_POSE_MS: u64 = 150;
 
 /// Canonical 16-state vocabulary from the shared Artwork cursor contract:
@@ -108,6 +111,7 @@ impl CursorState {
     /// - `takeover` always hides the Agent portrait and returns native ownership.
     /// - `failed` is selected only when reported by the runtime.
     /// - `done` is selected only after a confirmed completion receipt.
+    #[cfg(any(windows, test))]
     #[must_use]
     pub(crate) fn from_runtime(
         tool: SwarmCursorTool,
@@ -153,6 +157,7 @@ impl CursorState {
     }
 
     /// Apply click-pose timing and reduced-motion rules without moving the hotspot.
+    #[cfg(any(windows, test))]
     #[must_use]
     pub(crate) const fn effective(
         self,
