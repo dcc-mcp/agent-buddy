@@ -154,7 +154,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.resolve.outputs.sha }}
-      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab # v0.9.40
+      - uses: vx-org/vx@b09980f7592946d0206a01e7063594b4a892d4a9 # v0.9.42
         with:
           version: "0.9.40"
           cache-key-prefix: "vx-tools-v0.9.40"
@@ -223,7 +223,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.resolve.outputs.sha }}
-      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab # v0.9.40
+      - uses: vx-org/vx@b09980f7592946d0206a01e7063594b4a892d4a9 # v0.9.42
         with:
           version: "0.9.40"
           cache-key-prefix: "vx-tools-v0.9.40"
@@ -287,7 +287,7 @@ jobs:
         run: |
           mkdir python-dist
           cp "sdk-artifacts/agent_buddy-${TAG#v}-py3-none-any.whl" "sdk-artifacts/agent_buddy-${TAG#v}.tar.gz" python-dist/
-      - uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e # v1.13.0
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: python-dist/
 
