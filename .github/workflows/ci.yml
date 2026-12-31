@@ -11,6 +11,9 @@ on:
       ref:
         type: string
         required: false
+      full_ci:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -20,14 +23,61 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Select platform validation scope
+    runs-on: ubuntu-latest
+    outputs:
+      rust_run: ${{ steps.scope.outputs.rust_run }}
+      rust_os: ${{ steps.scope.outputs.rust_os }}
+      python_run: ${{ steps.scope.outputs.python_run }}
+      python_os: ${{ steps.scope.outputs.python_os }}
+      node_run: ${{ steps.scope.outputs.node_run }}
+      node_os: ${{ steps.scope.outputs.node_os }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' && inputs.full_ci != true && inputs.ref == ''
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Verify and select platform scope
+        id: scope
+        env:
+          FULL_CI: ${{ github.event_name != 'pull_request' || inputs.full_ci == true || inputs.ref != '' }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$FULL_CI" == "true" ]]; then
+            for lane in rust python node; do
+              echo "${lane}_run=true" >> "$GITHUB_OUTPUT"
+              printf '%s_os=%s\n' "$lane" '["ubuntu-latest","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+            done
+          else
+            python scripts/test_ci_scope.py
+            python scripts/ci_scope.py
+          fi
+
+  docs:
+    name: Design and portability contracts (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test docs/tests/*.test.cjs
+
   rust:
+    needs: scope
+    if: needs.scope.outputs.rust_run == 'true'
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.scope.outputs.rust_os) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,13 +126,15 @@ jobs:
         run: vx cargo package --workspace --locked
 
   python:
+    needs: scope
+    if: needs.scope.outputs.python_run == 'true'
     name: Python (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.scope.outputs.python_os) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,13 +158,15 @@ jobs:
         run: vx just test-python
 
   node:
+    needs: scope
+    if: needs.scope.outputs.node_run == 'true'
     name: Node.js SDK & Pack (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.scope.outputs.node_os) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -122,9 +176,6 @@ jobs:
           node-version: "22"
       - name: Run Node.js SDK unit tests
         run: npm --prefix js test
-      - name: Check design and portability contracts
-        if: matrix.os == 'ubuntu-latest'
-        run: node --test docs/tests/*.test.cjs
       - name: Verify npm pack
         if: matrix.os == 'ubuntu-latest'
         working-directory: js
