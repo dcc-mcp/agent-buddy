@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(agent_buddy VERSION 0.3.11 LANGUAGES CXX) # x-release-please-version
+project(agent_buddy VERSION 0.3.12 LANGUAGES CXX) # x-release-please-version
 
 include(GNUInstallDirs)
 add_library(agent_buddy INTERFACE)

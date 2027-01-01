@@ -18,6 +18,23 @@
 - **SDK coverage:** Node and C++ gained the previously missing typed helpers (`emitInteraction`, `focus`, `spotlight`, `express`, `say`); C++ also gained an `InteractionPhase` enum.
 - **Schemas:** [`docs/schemas/agent-buddy-skin-v1.schema.json`](docs/schemas/agent-buddy-skin-v1.schema.json) and [`docs/schemas/agent-buddy-choreography-v1.schema.json`](docs/schemas/agent-buddy-choreography-v1.schema.json) document both contracts. See [Build your own companion](docs/EXTENSIBILITY.md).
 
+## [0.3.12](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.11...v0.3.12) (2026-12-31)
+
+
+### Features
+
+* **cursor:** adopt shared Artwork Buddy cursor contract ([b15b291](https://github.com/dcc-mcp/agent-buddy/commit/b15b2917865c076e9bf9c33baf33dfec234bf4dc))
+* **cursor:** adopt shared Artwork Buddy cursor contract ([4bbab2a](https://github.com/dcc-mcp/agent-buddy/commit/4bbab2a35641b3c419f39d3f3a4b7675ca42e148))
+
+
+### Bug Fixes
+
+* add graceful companion hide quit and update lifecycle ([#63](https://github.com/dcc-mcp/agent-buddy/issues/63)) ([d52777d](https://github.com/dcc-mcp/agent-buddy/commit/d52777dfb03f4050fad4b8c84fcdc9ed7f6f8404))
+* **ci:** prevent skipped release-please ancestor from skipping repair jobs ([2aa8081](https://github.com/dcc-mcp/agent-buddy/commit/2aa80817e7dc59e4b1a519d2110e077eb16c5e30))
+* **ci:** prevent skipped release-please ancestor from skipping repair jobs ([b4c7b11](https://github.com/dcc-mcp/agent-buddy/commit/b4c7b11130bdc77d2afd50700c5ade631bce223f))
+* **cursor:** gate windows-only contract helpers for non-windows clippy ([96d0363](https://github.com/dcc-mcp/agent-buddy/commit/96d03637f1a59de78bb6bd3119334cc620216497))
+* **cursor:** load cursor:&lt;role&gt; skins and wire contract to overlay renderer ([ecbcb9d](https://github.com/dcc-mcp/agent-buddy/commit/ecbcb9d354edabdc24a883bc2a266b80bc9d51f7))
+
 ## [0.3.11](https://github.com/dcc-mcp/agent-buddy/compare/v0.3.10...v0.3.11) (2026-12-30)
 
 
